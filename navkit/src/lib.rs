@@ -8,6 +8,7 @@ pub mod application;
 pub mod capabilities;
 pub mod console;
 pub mod events;
+pub mod glyphs;
 pub mod process;
 pub mod reactive;
 pub mod screen;

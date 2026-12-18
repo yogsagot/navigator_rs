@@ -49,8 +49,12 @@ impl Cell {
     }
 }
 
-pub const SINGLE_BOX: [char; 6] = ['┌', '┐', '└', '┘', '─', '│'];
-pub const DOUBLE_BOX: [char; 6] = ['╔', '╗', '╚', '╝', '═', '║'];
+// Re-exported so that a caller already holding a `Surface` need not reach for
+// another module to name the commonest two.  They live in `crate::glyphs` with
+// the rest of the vocabulary, because deciding *which* set to draw is a
+// question about the terminal and this module is deliberately innocent of
+// those.
+pub use crate::glyphs::{BoxCharset, DOUBLE_BOX, SINGLE_BOX};
 
 /// Return how many terminal cells `char` occupies (0, 1 or 2).
 pub fn char_width(char: char) -> i32 {
@@ -64,6 +68,11 @@ pub fn char_width(char: char) -> i32 {
         // table lookup below is far from free.
         return 1;
     }
+    // The Private Use Area measures one cell, which is what a Nerd Font
+    // *Mono* build patches its icons to.  The plain build draws some of them
+    // two cells wide and there is no table that would say so, which is why a
+    // widget reserves the second cell rather than trusting this -- see the
+    // navigator's icon gutter.
     char.width().unwrap_or(0) as i32
 }
 
@@ -223,6 +232,12 @@ pub trait Surface {
     }
 
     /// Draw a box frame, optionally filling its interior with `fill`.
+    ///
+    /// `charset` is the six characters themselves -- top-left, top-right,
+    /// bottom-left, bottom-right, horizontal, vertical -- and not a name for
+    /// them.  Which set a widget asks for is a question about the stylesheet
+    /// and the terminal's font, and both are answered before this is called;
+    /// see [`crate::glyphs::charset`].
     #[allow(clippy::too_many_arguments)]
     fn draw_box(
         &mut self,
@@ -231,7 +246,7 @@ pub trait Surface {
         width: i32,
         height: i32,
         style: Style,
-        double: bool,
+        charset: BoxCharset,
         fill: Option<char>,
     ) {
         if width < 2 || height < 2 {
@@ -244,7 +259,7 @@ pub trait Surface {
             bottom_right,
             horizontal,
             vertical,
-        ] = if double { DOUBLE_BOX } else { SINGLE_BOX };
+        ] = charset;
         let right = x + width - 1;
         let bottom = y + height - 1;
         if let Some(fill) = fill {

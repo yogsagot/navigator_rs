@@ -16,7 +16,8 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use navkit::capabilities::{
-    ANSI, ANSI_BRIGHT, EXTENDED, FULL, MONOCHROME, Palette, TRUECOLOR, TerminalInfo, VGA_PALETTE,
+    ANSI, ANSI_BRIGHT, EXTENDED, FULL, GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE, MONOCHROME,
+    Palette, TRUECOLOR, TerminalInfo, VGA_PALETTE,
 };
 use navkit::screen::{ScreenBuffer, Surface, render_diff};
 use navkit::style::{BLUE, CYAN, Color, LIGHT_CYAN, Style, WHITE};
@@ -31,6 +32,15 @@ fn detected_with(
     is_tty: bool,
     palette: Option<Palette>,
 ) -> TerminalInfo {
+    detected_full(environment, is_tty, palette, None)
+}
+
+fn detected_full(
+    environment: &[(&str, &str)],
+    is_tty: bool,
+    palette: Option<Palette>,
+    glyphs: Option<u8>,
+) -> TerminalInfo {
     TerminalInfo::detect_from(
         |name| {
             environment
@@ -40,6 +50,7 @@ fn detected_with(
         },
         is_tty,
         palette,
+        glyphs,
     )
 }
 
@@ -490,4 +501,132 @@ fn a_terminal_writing_elsewhere_is_not_a_tty() {
     // So it never puts the real tty into raw mode on a test's behalf.
     let (terminal, _output) = terminal(FULL);
     assert!(!terminal.is_tty());
+}
+
+// -- the glyph tier -----------------------------------------------------------
+//
+// The character half of the same question the colour depth asks, and detected
+// the same way: from the environment, conservatively, with one variable that
+// overrides the guess.  What cannot be detected is the *font*, so the Nerd tier
+// is granted only to terminals that ship the fallback themselves.
+
+#[test]
+fn the_glyph_tier_is_read_from_the_environment() {
+    let utf8 = ("LANG", "en_US.UTF-8");
+    let cases: [(&[(&str, &str)], u8); 14] = [
+        // A terminal that bundles a Nerd Font symbol fallback, by each of the
+        // three routes it can be recognised through.
+        (&[("TERM", "xterm-kitty"), utf8], GLYPHS_NERD),
+        (&[("TERM", "xterm-ghostty"), utf8], GLYPHS_NERD),
+        (
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "WezTerm"),
+                utf8,
+            ],
+            GLYPHS_NERD,
+        ),
+        (
+            &[("TERM", "screen-256color"), ("KITTY_WINDOW_ID", "1"), utf8],
+            GLYPHS_NERD,
+        ),
+        // ...and the variable a user sets to say so outright.
+        (
+            &[("TERM", "xterm-256color"), ("NERD_FONT", "1"), utf8],
+            GLYPHS_NERD,
+        ),
+        // An ordinary terminal on a UTF-8 locale gets box drawing and no more.
+        (&[("TERM", "xterm-256color"), utf8], GLYPHS_UNICODE),
+        // A locale that is not UTF-8 cannot be sent box drawing at all.
+        (
+            &[("TERM", "xterm-256color"), ("LANG", "en_US.ISO-8859-1")],
+            GLYPHS_ASCII,
+        ),
+        (&[("TERM", "xterm-256color")], GLYPHS_ASCII),
+        // LC_ALL outranks LANG, as POSIX orders them.
+        (
+            &[("TERM", "xterm-256color"), ("LC_ALL", "C"), utf8],
+            GLYPHS_ASCII,
+        ),
+        // A terminal that cannot be assumed to do anything gets nothing.
+        (&[("TERM", "dumb"), utf8], GLYPHS_ASCII),
+        // The override outranks every one of those, in both directions.
+        (&[("TERM", "dumb"), ("NAVKIT_GLYPHS", "nerd")], GLYPHS_NERD),
+        (
+            &[("TERM", "xterm-kitty"), utf8, ("NAVKIT_GLYPHS", "ascii")],
+            GLYPHS_ASCII,
+        ),
+        (
+            &[("TERM", "xterm-kitty"), utf8, ("NAVKIT_GLYPHS", "unicode")],
+            GLYPHS_UNICODE,
+        ),
+        // A typo is ignored rather than fatal, as with NAVKIT_COLORS.
+        (
+            &[("TERM", "xterm-kitty"), utf8, ("NAVKIT_GLYPHS", "lots")],
+            GLYPHS_NERD,
+        ),
+    ];
+    for (environment, expected) in cases {
+        assert_eq!(
+            detected(environment, true).glyphs,
+            expected,
+            "{environment:?}"
+        );
+    }
+}
+
+#[test]
+fn a_caller_may_state_the_glyph_tier_outright() {
+    let plain = [("TERM", "xterm"), ("LANG", "en_US.UTF-8")];
+    type Case<'a> = (&'a [(&'a str, &'a str)], u8, u8);
+    let cases: [Case; 3] = [
+        // Nothing said: the caller's own answer stands.
+        (&plain, GLYPHS_NERD, GLYPHS_NERD),
+        (&plain, GLYPHS_ASCII, GLYPHS_ASCII),
+        // ...and the variable outranks it, as it does for the palette.
+        (
+            &[("TERM", "xterm"), ("NAVKIT_GLYPHS", "unicode")],
+            GLYPHS_NERD,
+            GLYPHS_UNICODE,
+        ),
+    ];
+    for (environment, stated, expected) in cases {
+        let info = detected_full(environment, true, None, Some(stated));
+        assert_eq!(info.glyphs, expected, "{environment:?}");
+    }
+}
+
+/// A documented limit rather than a defect.
+///
+/// Inside tmux `TERM` becomes `screen-256color` and the marker variables are
+/// not forwarded, so there is nothing left to recognise -- which is what
+/// `NAVKIT_GLYPHS` is for.
+#[test]
+fn a_multiplexer_hides_the_terminal_underneath() {
+    let mut environment = vec![
+        ("TERM", "screen-256color"),
+        ("LANG", "en_US.UTF-8"),
+        ("TMUX", "/tmp/sock"),
+    ];
+    assert_eq!(detected(&environment, true).glyphs, GLYPHS_UNICODE);
+    environment.push(("NAVKIT_GLYPHS", "nerd"));
+    assert_eq!(detected(&environment, true).glyphs, GLYPHS_NERD);
+}
+
+#[test]
+fn the_convenience_methods_follow_the_tier() {
+    let at = |glyphs| TerminalInfo {
+        glyphs,
+        ..TerminalInfo::default()
+    };
+    assert!(at(GLYPHS_NERD).is_nerd_font());
+    assert!(at(GLYPHS_NERD).is_unicode());
+    assert!(!at(GLYPHS_UNICODE).is_nerd_font());
+    assert!(at(GLYPHS_UNICODE).is_unicode());
+    assert!(!at(GLYPHS_ASCII).is_unicode());
+}
+
+#[test]
+fn everything_on_includes_the_top_glyph_tier() {
+    assert_eq!(FULL.glyphs, GLYPHS_NERD);
 }

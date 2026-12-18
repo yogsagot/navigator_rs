@@ -35,6 +35,11 @@
 //! incapable one is a screenful of unreadable escape sequences.
 //! `NAVKIT_COLORS` overrides the guess when the guess is wrong.
 
+// The glyph tiers are re-exported so that a caller reading one kind of
+// capability off this module can read the other from it too.  They are
+// defined in `crate::glyphs`, with the character sets they govern.
+use crate::glyphs::tier_named;
+pub use crate::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE};
 use crate::style::{Color, Style};
 
 /// Colour depths, as the number of distinct colours the terminal can name.
@@ -185,6 +190,11 @@ pub struct TerminalInfo {
     /// What a palette index *means* -- sixteen `(r, g, b)` triples, or `None`
     /// to leave that to the terminal's own theme.  See [`TerminalInfo::adapt`].
     pub palette: Option<Palette>,
+    /// Which characters will arrive as shapes: one of the `GLYPHS_*` tiers,
+    /// compared with `>=`.  Unicode is the assumption when nobody has said
+    /// otherwise, box drawing being safe on any terminal of the last thirty
+    /// years that reads UTF-8.
+    pub glyphs: u8,
 }
 
 impl Default for TerminalInfo {
@@ -196,8 +206,60 @@ impl Default for TerminalInfo {
             bracketed_paste: true,
             title: true,
             palette: None,
+            glyphs: GLYPHS_UNICODE,
         }
     }
+}
+
+/// Terminals that **bundle** a Nerd Font symbol fallback, so the icons render
+/// whatever font the user configured.  That is a fact about the emulator
+/// rather than a guess about the font, which is what makes it safe to act on;
+/// every other terminal has to say so itself.
+const NERD_TERM_PROGRAMS: [&str; 2] = ["wezterm", "ghostty"];
+const NERD_TERM_FRAGMENTS: [&str; 2] = ["kitty", "ghostty"];
+const NERD_MARKERS: [&str; 3] = ["KITTY_WINDOW_ID", "WEZTERM_PANE", "GHOSTTY_RESOURCES_DIR"];
+
+/// Whether Nerd Font glyphs can be expected to arrive as shapes.
+///
+/// Two kinds of evidence, and neither is a guess about which font the user
+/// picked.  `NERD_FONT` is the de-facto variable a user already sets to say
+/// so; the rest name terminals that ship the symbol fallback themselves.
+///
+/// A multiplexer hides all of it -- inside tmux or screen `TERM` becomes
+/// `screen-256color` and the marker variables are not forwarded -- so a
+/// session there reports Unicode and `NAVKIT_GLYPHS=nerd` is the answer.
+fn is_nerd_font(get: &impl Fn(&str) -> String) -> bool {
+    if matches!(
+        get("NERD_FONT").trim().to_lowercase().as_str(),
+        "1" | "true" | "yes"
+    ) {
+        return true;
+    }
+    if NERD_TERM_PROGRAMS.contains(&get("TERM_PROGRAM").trim().to_lowercase().as_str()) {
+        return true;
+    }
+    let term = get("TERM");
+    if NERD_TERM_FRAGMENTS
+        .iter()
+        .any(|fragment| term.contains(fragment))
+    {
+        return true;
+    }
+    NERD_MARKERS.iter().any(|marker| !get(marker).is_empty())
+}
+
+/// Whether the locale says this terminal is reading UTF-8.
+///
+/// Most specific first, as POSIX orders them: `LC_ALL` overrides `LC_CTYPE`,
+/// which overrides `LANG`.
+fn is_utf8(get: &impl Fn(&str) -> String) -> bool {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        let value = get(name).to_lowercase();
+        if !value.is_empty() {
+            return value.contains("utf-8") || value.contains("utf8");
+        }
+    }
+    false
 }
 
 /// Everything on, for a caller that has no terminal to ask -- rendering to a
@@ -209,6 +271,7 @@ pub const FULL: TerminalInfo = TerminalInfo {
     bracketed_paste: true,
     title: true,
     palette: None,
+    glyphs: GLYPHS_NERD,
 };
 
 impl TerminalInfo {
@@ -228,10 +291,18 @@ impl TerminalInfo {
         self.colors < ANSI
     }
 
+    pub fn is_nerd_font(&self) -> bool {
+        self.glyphs >= GLYPHS_NERD
+    }
+
+    pub fn is_unicode(&self) -> bool {
+        self.glyphs >= GLYPHS_UNICODE
+    }
+
     /// Read the process environment for what this terminal admits to; see
     /// [`TerminalInfo::detect_from`].
-    pub fn detect(is_tty: bool, palette: Option<Palette>) -> TerminalInfo {
-        TerminalInfo::detect_from(|name| std::env::var(name).ok(), is_tty, palette)
+    pub fn detect(is_tty: bool, palette: Option<Palette>, glyphs: Option<u8>) -> TerminalInfo {
+        TerminalInfo::detect_from(|name| std::env::var(name).ok(), is_tty, palette, glyphs)
     }
 
     /// Read `environment` for what this terminal admits to.
@@ -254,10 +325,19 @@ impl TerminalInfo {
     /// `NAVKIT_PALETTE` overrides it either way: `dos` or `vga` pins the VGA
     /// registers, `terminal` (or `none`, `off`) hands the question back to
     /// the terminal's own theme.
+    ///
+    /// `glyphs` is the same arrangement for the character repertoire, and
+    /// `NAVKIT_GLYPHS` (`ascii`, `unicode`, `nerd`) overrides it.  Left to
+    /// itself the guess runs: a plain terminal gets ASCII, one of the
+    /// emulators [`is_nerd_font`] knows gets the Nerd tier, a UTF-8 locale
+    /// gets Unicode, and anything else gets ASCII -- conservative in the same
+    /// direction as the colour guess, since a missing glyph is a replacement
+    /// box on every line of the frame.
     pub fn detect_from(
         environment: impl Fn(&str) -> Option<String>,
         is_tty: bool,
         palette: Option<Palette>,
+        glyphs: Option<u8>,
     ) -> TerminalInfo {
         let get = |name: &str| environment(name).unwrap_or_default();
         let term = get("TERM");
@@ -287,6 +367,19 @@ impl TerminalInfo {
             colors = requested.parse().unwrap_or(u32::MAX);
         }
 
+        let glyphs = glyphs.unwrap_or_else(|| {
+            if is_plain {
+                GLYPHS_ASCII
+            } else if is_nerd_font(&get) {
+                GLYPHS_NERD
+            } else if is_utf8(&get) {
+                GLYPHS_UNICODE
+            } else {
+                GLYPHS_ASCII
+            }
+        });
+        let glyphs = tier_named(&get("NAVKIT_GLYPHS")).unwrap_or(glyphs);
+
         let palette = match get("NAVKIT_PALETTE").trim().to_lowercase().as_str() {
             "dos" | "vga" => Some(VGA_PALETTE),
             "terminal" | "none" | "off" => None,
@@ -296,6 +389,7 @@ impl TerminalInfo {
         TerminalInfo {
             colors,
             palette,
+            glyphs,
             alt_screen: !is_plain,
             mouse: !is_plain,
             bracketed_paste: !is_plain,

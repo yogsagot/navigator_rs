@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use navkit::capabilities::FULL;
 use navkit::events::{MouseAction, MouseButton};
+use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE};
+use navkit::screen::char_width;
 use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
 use navkit::terminal::encode_key;
@@ -21,7 +24,7 @@ use navkit::{
 use tempfile::TempDir;
 
 use super::{
-    Console, DirEntry, Manager, Navigator, Panel, THEMES, desktop_style, load_scheme,
+    Console, DirEntry, Manager, Navigator, Panel, THEMES, desktop_style, icons, load_scheme,
     parse_arguments, scheme, theme_names,
 };
 
@@ -930,4 +933,178 @@ fn the_console_runs_a_real_child() {
     let wait = || Action::now(|| std::thread::sleep(std::time::Duration::from_millis(150)));
     run_app(&mut app, vec![start_child, wait(), wait()]).unwrap();
     assert!(row_of(&desktop(&mut app), 1).contains("captured"));
+}
+
+// -- glyphs: what the terminal's font can actually draw ------------------------
+//
+// The sheet says which character set is *wanted* and the terminal says which
+// can be *shown*; a panel owes both a look.  These go through a live
+// application rather than the detached `panel` helper, because the tier is
+// read off the terminal and a detached widget has none to read.
+
+/// A Navigator whose terminal admits to exactly `glyphs`.
+fn navigator_with(path: &Path, glyphs: u8) -> Application<Navigator> {
+    let info = navkit::TerminalInfo { glyphs, ..FULL };
+    Navigator::application(path.to_path_buf(), path.to_path_buf(), scheme())
+        .unwrap()
+        .with_terminal(FakeTerminal::with_info(80, 24, info))
+}
+
+/// The frame degrades wholesale rather than arriving as replacement boxes.
+#[test]
+fn an_ascii_terminal_gets_a_plus_and_minus_frame() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_ASCII);
+    run_app(&mut app, vec![]).unwrap();
+    let buffer = desktop(&mut app);
+    assert!(row_of(&buffer, 1).starts_with('+')); // a corner
+    assert!(row_of(&buffer, 2).starts_with('|')); // and a side
+    // Nothing above US-ASCII survives anywhere on the desktop, which is the
+    // whole point: one replacement box per line is worse than a plain frame.
+    let painted: String = (0..24).map(|y| row_of(&buffer, y)).collect();
+    assert!(!painted.chars().any(|char| "┌┐└┘─│╔╗╚╝═║".contains(char)));
+}
+
+/// The default look is unchanged by any of this.
+#[test]
+fn a_unicode_terminal_still_gets_the_dos_frame() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![]).unwrap();
+    assert!(row_of(&desktop(&mut app), 1).contains('╔')); // the active panel's double frame
+}
+
+/// A Nerd Font glyph is a replacement box without the font, so it waits.
+#[test]
+fn icons_appear_only_when_the_font_can_draw_them() {
+    let (_directory, root) = fixture();
+    let mut plain = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut plain, vec![]).unwrap();
+    assert!(!left(&plain).show_icons());
+    assert_eq!(left(&plain).gutter(), 0);
+
+    let mut fancy = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut fancy, vec![]).unwrap();
+    assert!(left(&fancy).show_icons());
+    assert_eq!(left(&fancy).gutter(), 2);
+}
+
+/// Two cells go to the icon; the size column is where it always was.
+#[test]
+fn the_icon_gutter_shifts_the_name_without_touching_the_size_column() {
+    let (_directory, root) = fixture();
+    let mut plain = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut plain, vec![]).unwrap();
+    let without = row_of(&desktop(&mut plain), 2);
+
+    let mut fancy = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut fancy, vec![]).unwrap();
+    let with_icons = row_of(&desktop(&mut fancy), 2);
+
+    // ".." is the first entry either way, and moves right by exactly the
+    // gutter.  (Columns, not bytes: the icon is three bytes long.)
+    let column = |row: &str| row.chars().position(|char| char == '.').unwrap();
+    assert_eq!(column(&without) + 2, column(&with_icons));
+    // The size column is drawn from the right edge and does not move.
+    let tail = |row: &str| row.chars().skip(68).collect::<String>();
+    assert_eq!(tail(&without), tail(&with_icons));
+    // A name has that much less room, so the two agree on the total width.
+    assert_eq!(left(&fancy).name_width.get(), left(&plain).name_width.get());
+}
+
+/// `icons: none` is the escape hatch for strict DOS fidelity.
+#[test]
+fn a_sheet_may_refuse_icons_on_a_terminal_that_could_draw_them() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut app, vec![]).unwrap();
+    let panel = left(&app);
+    assert!(panel.show_icons());
+    panel
+        .geometry
+        .set_stylesheet(with_theme("Panel { icons: none }"));
+    settle();
+    assert_eq!(
+        panel.geometry.style_property("icons"),
+        Some(Value::Keyword("none".to_string()))
+    );
+    assert!(!panel.show_icons());
+    assert_eq!(panel.gutter(), 0);
+}
+
+#[test]
+fn a_directory_and_a_file_get_different_icons() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut app, vec![]).unwrap();
+    let buffer = desktop(&mut app);
+    let entries = left(&app).entries.get();
+    // Row 2 is the first listing line; ".." leads, then the directories.
+    let drawn: Vec<String> = (0..entries.len() as i32)
+        .map(|row| buffer.get(1, 2 + row).text.to_string())
+        .collect();
+    let at =
+        |test: &dyn Fn(&DirEntry) -> bool| drawn[entries.iter().position(test).unwrap()].clone();
+    assert_eq!(drawn[0], icons::PARENT.to_string());
+    assert_eq!(
+        at(&|entry| entry.is_dir && entry.name != ".."),
+        icons::FOLDER.to_string()
+    );
+    assert_eq!(
+        at(&|entry| !entry.is_dir),
+        icons::by_extension("txt").unwrap().to_string()
+    );
+}
+
+#[test]
+fn the_icon_table_reads_a_name() {
+    let extension = |name| icons::by_extension(name).unwrap();
+    let cases = [
+        ("..", true, icons::PARENT),
+        ("src", true, icons::FOLDER),
+        ("main.py", false, extension("py")),
+        ("MAIN.PY", false, extension("py")), // extensions fold case
+        ("README", false, icons::FILE),
+        (".gitignore", false, icons::FILE), // a leading dot is not an extension
+        ("archive.tar.gz", false, extension("gz")),
+        ("thing.unheardof", false, icons::FILE),
+    ];
+    for (name, is_dir, expected) in cases {
+        assert_eq!(icons::icon_for(name, is_dir), expected, "{name}");
+    }
+}
+
+/// The gutter is two columns wide and the second is a space by design.
+///
+/// A Nerd Font *Mono* build patches its icons to one cell and `char_width`
+/// agrees, the Private Use Area measuring as ambiguous.  If one of these ever
+/// measured two, the name would be shoved along on the Mono build too.
+#[test]
+fn every_icon_is_a_single_cell() {
+    let every = [icons::FOLDER, icons::PARENT, icons::FILE]
+        .into_iter()
+        .chain(icons::BY_EXTENSION.iter().map(|(_, glyph)| *glyph));
+    let widths: BTreeSet<i32> = every.map(char_width).collect();
+    assert_eq!(widths, BTreeSet::from([1]));
+}
+
+#[test]
+fn the_command_line_names_a_glyph_tier() {
+    let arguments = |line: &[&str]| {
+        parse_arguments(&line.iter().map(|word| word.to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(arguments(&[]).unwrap().glyphs, None);
+    assert_eq!(arguments(&["--glyphs", "auto"]).unwrap().glyphs, None);
+    assert_eq!(
+        arguments(&["--glyphs", "ascii"]).unwrap().glyphs,
+        Some(GLYPHS_ASCII)
+    );
+    assert_eq!(
+        arguments(&["--glyphs=nerd"]).unwrap().glyphs,
+        Some(GLYPHS_NERD)
+    );
+    assert_eq!(
+        arguments(&["--glyphs", "bad"]).unwrap_err(),
+        "argument --glyphs: invalid choice: 'bad' (choose from 'auto', 'ascii', 'unicode', 'nerd')"
+    );
 }

@@ -37,6 +37,7 @@ use std::rc::Rc;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::events::{KeyEvent, MouseEvent};
+use crate::glyphs::{BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
 use crate::reactive::{Computed, Reactive, revision};
 use crate::screen::Surface;
 use crate::style::{DEFAULT_STYLE, Style};
@@ -133,6 +134,9 @@ pub struct Geometry {
     pub stylesheet: Computed<Rc<Stylesheet>>,
     /// The tree's sheet, shared by every widget in it.
     tree_stylesheet: Reactive<Rc<Stylesheet>>,
+    /// The tree's glyph tier -- what its terminal's font can draw -- shared
+    /// the same way.  See [`Geometry::glyphs`].
+    tree_glyphs: Reactive<u8>,
     /// Everything the cascade says about this widget: matching rules in
     /// `(specificity, order)`, then the inline declarations on top.
     ///
@@ -229,13 +233,22 @@ impl Geometry {
     /// Observable values starting from `frame`, without a parent and with a
     /// stylesheet of its own that says nothing.
     pub fn new(frame: Frame) -> Geometry {
-        Geometry::with_stylesheet(frame, stylesheet_value(Stylesheet::default()))
+        Geometry::with_stylesheet(
+            frame,
+            stylesheet_value(Stylesheet::default()),
+            Reactive::new(GLYPHS_UNICODE).named("Widget.glyphs"),
+        )
     }
 
     /// Observable values starting from `frame`, resolving against
     /// `tree_stylesheet` unless a sheet nearer to the widget says otherwise
-    /// -- which is how a [`Tree`] hands every widget its sheet.
-    pub fn with_stylesheet(frame: Frame, tree_stylesheet: Reactive<Rc<Stylesheet>>) -> Geometry {
+    /// -- which is how a [`Tree`] hands every widget its sheet -- and drawing
+    /// with what `tree_glyphs` admits to.
+    pub fn with_stylesheet(
+        frame: Frame,
+        tree_stylesheet: Reactive<Rc<Stylesheet>>,
+        tree_glyphs: Reactive<u8>,
+    ) -> Geometry {
         let parent = Reactive::new(None::<Geometry>).named("Widget.parent");
         let own_stylesheet =
             Reactive::with_equal(None::<Rc<Stylesheet>>, |old, new| match (old, new) {
@@ -312,6 +325,7 @@ impl Geometry {
             own_stylesheet,
             stylesheet,
             tree_stylesheet,
+            tree_glyphs,
             style_declarations,
             style,
             type_names: target.type_names,
@@ -433,6 +447,35 @@ impl Geometry {
         }
         self.style_declarations
             .with(|declarations| declarations.get(name).cloned())
+    }
+
+    /// Which characters this widget may draw with -- a `GLYPHS_*` tier.
+    ///
+    /// A stylesheet says which character set is *wanted* and this says which
+    /// can be *shown*; a widget that draws anything above ASCII owes both a
+    /// look, the way [`crate::Terminal`] takes the caller's wish for a mouse
+    /// and the terminal's ability to report one and lets either veto.
+    ///
+    /// The tree's, which the application sets from its terminal.  A detached
+    /// widget assumes Unicode, which is what the kit assumes whenever it has
+    /// no terminal to ask.
+    pub fn glyphs(&self) -> u8 {
+        self.tree_glyphs.get()
+    }
+
+    /// The six characters this widget's `border` asks for and can have;
+    /// `default` names the set when the sheet says nothing.
+    pub fn box_charset(&self, default: &str) -> BoxCharset {
+        let name = match self.style_property("border") {
+            Some(Value::Keyword(name)) => name,
+            _ => default.to_string(),
+        };
+        charset(&name, self.glyphs())
+    }
+
+    /// [`Geometry::box_charset`] with the kit's default set.
+    pub fn default_box_charset(&self) -> BoxCharset {
+        self.box_charset(DEFAULT_BOX)
     }
 
     /// Tag this widget, so `.name` selectors match it.
@@ -571,6 +614,9 @@ pub struct Tree {
     /// which is what makes loading a theme restyle the tree: each widget's
     /// style is derived from this, so replacing it marks all of them stale.
     stylesheet: Reactive<Rc<Stylesheet>>,
+    /// What the tree's terminal can draw, as a `GLYPHS_*` tier.  Set by the
+    /// application from its terminal; Unicode until then.
+    glyphs: Reactive<u8>,
 }
 
 impl Default for Tree {
@@ -581,6 +627,7 @@ impl Default for Tree {
             dirty: false,
             clean_revision: 0,
             stylesheet: stylesheet_value(Stylesheet::default()),
+            glyphs: Reactive::new(GLYPHS_UNICODE).named("Tree.glyphs"),
         }
     }
 }
@@ -602,6 +649,15 @@ impl Tree {
         self.stylesheet.get()
     }
 
+    /// Say what the tree's terminal can draw: a `GLYPHS_*` tier.
+    pub fn set_glyphs(&self, tier: u8) {
+        self.glyphs.set(tier);
+    }
+
+    pub fn glyphs(&self) -> u8 {
+        self.glyphs.get()
+    }
+
     // -- tree ---------------------------------------------------------------
 
     /// Put `widget` into the arena, unattached, and return its id.
@@ -616,7 +672,7 @@ impl Tree {
         frame: Frame,
         make: impl FnOnce(Geometry) -> W,
     ) -> WidgetId {
-        let geometry = Geometry::with_stylesheet(frame, self.stylesheet);
+        let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
         let widget = make(geometry);
         geometry.set_type_names(widget.type_names());
         self.nodes.insert(Node {

@@ -204,7 +204,7 @@ impl Terminal {
     /// The process's own tty, its capabilities read from the environment
     /// with `palette` as the caller's own answer to what an index means.
     pub fn detected(mouse: bool, palette: Option<Palette>) -> Terminal {
-        Terminal::with_info(mouse, TerminalInfo::detect(is_a_tty(), palette))
+        Terminal::with_info(mouse, TerminalInfo::detect(is_a_tty(), palette, None))
     }
 
     /// The process's own tty, with `info` stated rather than detected.

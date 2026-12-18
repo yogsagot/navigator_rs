@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use navkit::capabilities::{TerminalInfo, VGA_PALETTE};
 use navkit::console::{ConsoleScreen, seed_from_host};
+use navkit::glyphs::{GLYPHS_NERD, tier_named};
 use navkit::process::PtyProcess;
 use navkit::reactive::{Computed, Reactive, effect};
 use navkit::stylesheet::{
@@ -62,7 +63,13 @@ fn load_scheme(theme: &str, extra: &[Source<'_>]) -> Result<Stylesheet, String> 
             theme_names().join(", ")
         ));
     };
-    register_property(&["border"]);
+    // `border` is not a field of `Style` -- a box-drawing character set is an
+    // input to a drawing operation, not an appearance a cell can carry -- and
+    // neither is `icons`, which says whether a listing shows a Nerd Font glyph
+    // beside each name: `auto`, the default, means "whenever the terminal can
+    // draw one", and `none` refuses even then, which is what a sheet aiming at
+    // strict DOS fidelity sets.
+    register_property(&["border", "icons"]);
     let theme_file = format!("themes/{theme}.nss");
     let mut sources = vec![
         Source::Text {
@@ -388,6 +395,26 @@ impl Panel {
         surface.draw_text(x, 0, &label, style, None);
     }
 
+    /// Whether to reserve the icon gutter.
+    ///
+    /// Both halves have to agree, the way a terminal's mouse support and the
+    /// caller's wish for it do: the sheet says whether icons are wanted and
+    /// the terminal says whether its font could draw one.
+    fn show_icons(&self) -> bool {
+        self.geometry.style_property("icons") != Some(Value::Keyword("none".to_string()))
+            && self.geometry.glyphs() >= GLYPHS_NERD
+    }
+
+    /// Columns held back at the left of a row for the icon.
+    ///
+    /// Two, not one.  A Nerd Font *Mono* build patches its icons to a single
+    /// cell but the plain build does not, and no width table records which is
+    /// installed; spending the second cell on a space means a glyph that comes
+    /// out double-width covers it instead of shoving the name along.
+    fn gutter(&self) -> i32 {
+        if self.show_icons() { 2 } else { 0 }
+    }
+
     fn render_entries(&self, frame: &Frame, surface: &mut dyn Surface) {
         if let Some(error) = self.error.get() {
             let style = self.geometry.part_style("error", &[], &[]);
@@ -396,8 +423,9 @@ impl Panel {
         }
         // Still an explicit limit: the name stops where the size column
         // begins, which is nearer than the edge the surface would clip at.
+        let gutter = self.gutter();
         let (name_width, scroll, cursor, active) = (
-            self.name_width.get(),
+            (self.name_width.get() - gutter).max(1),
             self.scroll.get(),
             self.cursor.get(),
             self.active.get(),
@@ -424,7 +452,11 @@ impl Panel {
                 if selected {
                     surface.fill(1, y, frame.width - 2, 1, ' ', style);
                 }
-                surface.draw_text(1, y, &entry.name, style, Some(name_width));
+                if gutter > 0 {
+                    let icon = icons::icon_for(&entry.name, entry.is_dir).to_string();
+                    surface.draw_text(1, y, &icon, style, Some(gutter));
+                }
+                surface.draw_text(1 + gutter, y, &entry.name, style, Some(name_width));
                 surface.draw_text(frame.width - 9, y, &entry.display_size(), style, Some(8));
             }
         });
@@ -446,7 +478,7 @@ impl Widget for Panel {
             frame.width,
             frame.height,
             frame.style,
-            self.geometry.style_property("border") == Some(Value::Keyword("double".to_string())),
+            self.geometry.default_box_charset(),
             Some(' '),
         );
         self.render_title(frame, surface);
@@ -990,7 +1022,8 @@ fn resolve(argument: &str) -> PathBuf {
 
 const USAGE: &str = "\
 usage: nav [-h] [--theme NAME] [--list-themes] [--palette {dos,terminal}]
-           [--reprogram-palette] [left] [right]";
+           [--glyphs {auto,ascii,unicode,nerd}] [--reprogram-palette]
+           [left] [right]";
 
 const HELP: &str = "\
 Navigator -- a recreation of DOS Navigator for POSIX terminals.
@@ -1007,6 +1040,10 @@ options:
                  what a colour name in a theme means: the VGA register
                  value DOS Navigator asked for (default), or whatever the
                  terminal's own scheme paints for it
+  --glyphs {auto,ascii,unicode,nerd}
+                 which characters the terminal's font can draw: `ascii' for
+                 plain +-| frames, `unicode' for box drawing, `nerd' to add a
+                 Nerd Font icon beside each name (default: detect)
   --reprogram-palette
                  rewrite the terminal's sixteen colour registers to the DOS
                  palette for as long as Navigator runs -- the only thing
@@ -1021,6 +1058,8 @@ struct Arguments {
     list_themes: bool,
     /// `--palette`: `Some(true)` for `dos`, `Some(false)` for `terminal`.
     is_dos_palette: Option<bool>,
+    /// `--glyphs`: a `GLYPHS_*` tier, or `None` for `auto`.
+    glyphs: Option<u8>,
     reprogram_palette: bool,
     help: bool,
 }
@@ -1042,6 +1081,13 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
             },
             option if option.starts_with("--palette=") => {
                 parsed.is_dos_palette = Some(palette_choice(&option["--palette=".len()..])?);
+            }
+            "--glyphs" => match rest.next() {
+                Some(choice) => parsed.glyphs = glyphs_choice(choice)?,
+                None => return Err("argument --glyphs: expected one argument".to_string()),
+            },
+            option if option.starts_with("--glyphs=") => {
+                parsed.glyphs = glyphs_choice(&option["--glyphs=".len()..])?;
             }
             "--theme" => match rest.next() {
                 Some(theme) => parsed.theme = Some(theme.clone()),
@@ -1076,6 +1122,17 @@ fn palette_choice(choice: &str) -> Result<bool, String> {
         "terminal" => Ok(false),
         _ => Err(format!(
             "argument --palette: invalid choice: '{choice}' (choose from 'dos', 'terminal')"
+        )),
+    }
+}
+
+/// `--glyphs`'s value: a tier, or `None` for `auto` -- whatever was detected.
+fn glyphs_choice(choice: &str) -> Result<Option<u8>, String> {
+    match choice {
+        "auto" => Ok(None),
+        "ascii" | "unicode" | "nerd" => Ok(tier_named(choice)),
+        _ => Err(format!(
+            "argument --glyphs: invalid choice: '{choice}' (choose from 'auto', 'ascii', 'unicode', 'nerd')"
         )),
     }
 }
@@ -1120,9 +1177,15 @@ fn main() -> ExitCode {
     // default where navkit, knowing nothing of DOS, does not.  Precedence runs
     // flag, then NAVKIT_PALETTE, then that default; `detect` handles the last
     // two, and an explicit flag is applied over its answer.
-    let mut info = TerminalInfo::detect(is_a_tty(), Some(VGA_PALETTE));
+    let mut info = TerminalInfo::detect(is_a_tty(), Some(VGA_PALETTE), None);
     if let Some(is_dos) = arguments.is_dos_palette {
         info.palette = is_dos.then_some(VGA_PALETTE);
+    }
+    // Same three-step precedence for the character repertoire, and the same
+    // reason for spelling it out: `detect` has already weighed NAVKIT_GLYPHS
+    // against what it found, so the flag is applied over that answer.
+    if let Some(glyphs) = arguments.glyphs {
+        info.glyphs = glyphs;
     }
     let terminal =
         Terminal::with_info(true, info).reprogramming_palette(arguments.reprogram_palette);
@@ -1140,5 +1203,6 @@ fn main() -> ExitCode {
     }
 }
 
+mod icons;
 #[cfg(test)]
 mod tests;

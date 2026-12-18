@@ -32,6 +32,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `TerminalInfo::palette` pins what an index means (`VGA_PALETTE`; `NAVKIT_PALETTE` overrides the caller): navkit
   leaves it unset, `nav` pins it unless `--palette terminal`. `Terminal::reprogramming_palette` (opt-in,
   `--reprogram-palette`) rewrites the sixteen registers with OSC 4 and resets them with OSC 104 on stop.
+- Glyphs: `TerminalInfo::glyphs` is a tier (`navkit::glyphs::GLYPHS_ASCII` < `GLYPHS_UNICODE` < `GLYPHS_NERD`),
+  detected from the locale and the few emulators that bundle a Nerd Font, `NAVKIT_GLYPHS` overriding and `--glyphs`
+  outranking that. The `Tree` carries it (`Tree::set_glyphs`, set by the application from its terminal) and a widget
+  reads it with `Geometry::glyphs()`; `Geometry::box_charset` resolves the sheet's `border` against it, and
+  `draw_box` takes the six characters. One known difference: Python's interpreter coerces a `C` locale to
+  `LC_CTYPE=C.UTF-8` (PEP 538) before detection runs, so under `LANG=C` Python draws Unicode where Rust draws ASCII.
 - Ctrl+O: `navkit::console::ConsoleScreen` wraps a `vt100::Parser` (Python's pyte) and mirrors it into a
   `ScreenBuffer` that `Surface::blit` copies by rows; `color_of` folds a triple equal to one of the sixteen back onto
   its index, as pyte's hex lookup did. `navkit::process::PtyProcess` runs a child on a pty (libc `openpty`, `setsid` +
@@ -55,14 +61,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d789d49aa` "md". Next: `7d5756125` "Nerd font glyphs".
+Last ported Python commit: `7d5756125` "Nerd font glyphs". Next: `7c4b47ad9` "design.md".
 
 ## Commands
 
 - `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
 - Run: `cargo run -p navigator --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10, Ctrl+Q or Alt+X quits); `--theme NAME` picks a
   colour scheme, `--list-themes` names them, `--palette {dos,terminal}` and `--reprogram-palette` decide what a colour name
-  paints
+  paints, `--glyphs {auto,ascii,unicode,nerd}` what the terminal's font is assumed to draw
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
   navigator/styles/themes`; `--dump ONE.PAL` prints one palette's decoded slots instead; `--names path/to/DN.DNR` re-derives the entry table
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;

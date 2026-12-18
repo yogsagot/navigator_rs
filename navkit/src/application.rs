@@ -193,10 +193,14 @@ impl<H: Hooks> Application<H> {
         let (sender, receiver) = unbounded_channel();
         let terminal = Terminal::new(true);
         let (width, height) = terminal.size();
+        // What the terminal's font can draw is the tree's to know, so a
+        // widget can read it without reaching for the application.
+        let tree = Tree::new();
+        tree.set_glyphs(terminal.info().glyphs);
         Application {
             hooks,
             context: AppContext {
-                tree: Tree::new(),
+                tree,
                 running: false,
                 size: (width, height),
                 sender,
@@ -263,6 +267,7 @@ impl<H: Hooks> Application<H> {
     /// Draw on `terminal` instead of the real tty -- what tests do.
     pub fn with_terminal(mut self, terminal: impl TerminalDevice + 'static) -> Self {
         self.context.size = terminal.size();
+        self.context.tree.set_glyphs(terminal.info().glyphs);
         self.terminal = Box::new(terminal);
         if let Some(root) = self.context.tree.root() {
             self.set_root(Some(root));

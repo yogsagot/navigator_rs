@@ -1,5 +1,6 @@
 //! Painting into the screen buffer and diffing it against the last frame.
 
+use navkit::glyphs::{ASCII_BOX, DOUBLE_BOX, SINGLE_BOX};
 use navkit::screen::{Cell, Region, ScreenBuffer, Surface, char_width, render_diff};
 use navkit::style::{Color, DEFAULT_STYLE, RESET_SGR, Style};
 
@@ -116,26 +117,33 @@ fn fill_rectangle() {
 #[test]
 fn draw_box_single_and_double() {
     let mut buffer = buffer(4, 3);
-    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, false, None);
+    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, SINGLE_BOX, None);
     assert_eq!(text_of(&buffer, 0), "┌──┐");
     assert_eq!(text_of(&buffer, 1), "│  │");
     assert_eq!(text_of(&buffer, 2), "└──┘");
 
-    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, true, None);
+    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, DOUBLE_BOX, None);
     assert_eq!(text_of(&buffer, 0), "╔══╗");
+
+    // The set is the six characters themselves, so a caller may pass one the
+    // kit has never heard of -- which is what keeps `screen' free of any
+    // vocabulary for naming them.
+    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, ASCII_BOX, None);
+    assert_eq!(text_of(&buffer, 0), "+--+");
+    assert_eq!(text_of(&buffer, 1), "|  |");
 }
 
 #[test]
 fn draw_box_fills_its_interior() {
     let mut buffer = buffer(4, 3);
-    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, false, Some('#'));
+    buffer.draw_box(0, 0, 4, 3, DEFAULT_STYLE, SINGLE_BOX, Some('#'));
     assert_eq!(text_of(&buffer, 1), "│##│");
 }
 
 #[test]
 fn draw_box_ignores_degenerate_sizes() {
     let mut buffer = buffer(4, 3);
-    buffer.draw_box(0, 0, 1, 3, DEFAULT_STYLE, false, None);
+    buffer.draw_box(0, 0, 1, 3, DEFAULT_STYLE, SINGLE_BOX, None);
     assert_eq!(text_of(&buffer, 0), "    ");
 }
 
@@ -328,7 +336,7 @@ fn a_view_draws_a_box_in_its_own_coordinates() {
     let mut buffer = buffer(8, 4);
     buffer
         .view(2, 1, 4, 3)
-        .draw_box(0, 0, 4, 3, DEFAULT_STYLE, false, None);
+        .draw_box(0, 0, 4, 3, DEFAULT_STYLE, SINGLE_BOX, None);
     assert_eq!(text_of(&buffer, 0), "        ");
     assert_eq!(text_of(&buffer, 1), "  ┌──┐  ");
     assert_eq!(text_of(&buffer, 3), "  └──┘  ");
