@@ -1,9 +1,18 @@
 [package]
-name = "navigator"
-description = "Navigator -- a recreation of DOS Navigator for POSIX terminals."
+# The package name, which is what `cargo install` and crates.io see.  It is not
+# the command: the binary below stays `nav`, and the directory stays
+# `navigator/`.  Plain `navigator` was taken on crates.io before this project
+# existed -- the same reason the Python distribution is `navigator-fm`.
+name = "navigator-fm"
+description = "A recreation of the DOS Navigator two-panel file manager for POSIX terminals"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["file-manager", "dos-navigator", "tui", "terminal", "console"]
+categories = ["command-line-utilities", "filesystem"]
 
 [[bin]]
 name = "nav"

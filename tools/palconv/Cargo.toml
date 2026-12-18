@@ -4,6 +4,7 @@ description = "Convert DOS Navigator .PAL colour palettes into navkit .nss sheet
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 publish = false
 
 [dependencies]

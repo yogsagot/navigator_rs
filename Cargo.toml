@@ -3,12 +3,20 @@ resolver = "3"
 members = ["navkit", "navigator", "tools/palconv"]
 
 [workspace.package]
-version = "0.1.0"
+# 0.0.x is deliberately the placeholder series: crates.io never lets a version
+# be re-used or replaced (a yank hides it, it does not free the number), so the
+# first real release keeps 0.1.0.
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
+authors = ["Juris Krumgolds <juris@wivvies.com>"]
+homepage = "https://github.com/yogsagot/navigator"
+repository = "https://github.com/yogsagot/navigator"
 
 [workspace.dependencies]
-navkit = { path = "navkit" }
+# A version beside the path, which is what lets `nav` be published: crates.io
+# resolves a dependency by version and drops the path.
+navkit = { path = "navkit", version = "0.0.1" }
 crossterm = "0.29"
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "signal"] }
 unicode-width = "0.2"
