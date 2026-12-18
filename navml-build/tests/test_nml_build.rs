@@ -235,3 +235,18 @@ fn the_shipped_components_build() {
         ]
     );
 }
+
+/// The application's screens are a component package too: a test that built
+/// only navml's would pass while `manager.nml` broke.
+#[test]
+fn the_application_s_components_build() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../navigator/src");
+    let out = tempfile::tempdir().unwrap();
+    let written = generate_directory(
+        &source,
+        out.path(),
+        vec![Root::new(&["crate"], &source, "crate")],
+    )
+    .unwrap();
+    assert_eq!(names(&written, out.path()), ["widgets/manager_nml.rs"]);
+}

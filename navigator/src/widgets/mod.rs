@@ -1,0 +1,25 @@
+//! The file manager's own widgets.
+//!
+//! Python's `navigator/widgets` package: the screens `nav` paints, one module
+//! each, moved out of the entry point.  Python's reason is that a widget a
+//! document names has to be importable by its own name, and `__main__` is
+//! not; Rust's is the same in its own terms -- a `use` line in `manager.nml`
+//! names a module path, which a build script can follow to the source.
+//!
+//! Python's lazy re-exports have no counterpart: a `pub use` costs nothing at
+//! run time.
+
+pub mod console;
+pub mod keybar;
+pub mod manager;
+pub mod menubar;
+pub mod panel;
+
+pub use manager::Manager;
+pub use panel::Panel;
+
+/// The number of characters in `text`: the panels lay out by character, not
+/// by cell width, as the original did.
+pub fn char_count(text: &str) -> i32 {
+    text.chars().count() as i32
+}

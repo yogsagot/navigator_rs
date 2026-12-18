@@ -226,6 +226,19 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   keyring files are not copied; the maintainer runs `make-signing-key.sh` (with a different `NAME=`, since Python's
   key holds the default name) and commits the two public files it writes to `packaging/linux/repo/`. The apt half is verified locally like Python's -- real `apt-get` with private
   `Dir::State`/`Dir::Cache` and a `file://` source, using a throwaway `GNUPGHOME` -- and the rpm half only in CI.
+- nav's own layout (Python's `navigator/` package after `4f64a7867`): `main.rs` keeps the command line and the
+  `Navigator` hooks; `scheme.rs` the sheet (`load_scheme`, `default_scheme` -- parsed once per thread, Python's
+  `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a module per screen (`panel`, `console`, `menubar`,
+  `keybar`) and the desktop as markup, `manager.nml` + `manager.rs`. nav's `build.rs` runs navml-build over `src`
+  (Python's `python -m navml build navml navigator`) with `crate` as its only root: a `use navml::..` line in nav's
+  markup would be an unknown widget, left to rustc. `Manager::desktop(tree, left, right, scheme)` is its only
+  constructor (the root, so no `insert`); `Manager` is no longer `Copy`, so tests and hooks borrow it from the tree.
+  **A property a widget navigates is seeded, never bound**: a markup line is a binding, and `Panel::enter` assigns
+  `path` on every descent, so `desktop` sets `left.path`, `right.path` and `console.cwd` after the build.
+  `load_scheme` registers `Panel::ICONS` itself so no caller has to (tested in a fresh process, re-running the test
+  binary on one ignored test, since the registry is process-wide). A `#:` doc in markup lands on the item its line
+  becomes, with a blank line above it. The generated module is `#[allow(dead_code)]` at its `include!` in a binary,
+  where no one reads the menu bar's or key bar's id. `.deb`/`.rpm` need nothing for it: the markup is compiled in.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -237,7 +250,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9166797d9` "parser builder". Next: `4f64a7867` "Navigator widgets".
+Last ported Python commit: `4f64a7867` "Navigator widgets". Next: `09cfcb6d0` "one widget per directory rule".
 
 ## Commands
 
@@ -279,3 +292,5 @@ produces for each byte sequence (crossterm's parser is private). For what a fake
 escape output, the real parser -- drive `nav` on a pty against the Python code at the same commit, comparing text
 and cell attributes (pyte from the Python venv). Python's application is `navigator/__main__.py` from `b388e1606` on
 (run `python -m navigator` from an export of that commit; `nav.py` before it), the counterpart of `navigator/src/main.rs`.
+The binary to drive is `target/debug/nav` under the directory `cargo metadata` names; check its timestamp, as a stale
+one from an earlier target directory compares the wrong code.

@@ -25,10 +25,12 @@ use navkit::{
 };
 use tempfile::TempDir;
 
-use super::{
-    Console, DirEntry, Manager, Navigator, Panel, THEMES, USAGE, icons, load_scheme,
-    parse_arguments, scheme, theme_names, version_banner,
-};
+use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
+use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
+use crate::widgets::console::Console;
+use crate::widgets::manager::ManagerMarkup;
+use crate::widgets::panel::DirEntry;
+use crate::widgets::{Manager, Panel};
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -62,7 +64,7 @@ fn sized_panel(path: &Path, width: i32, height: i32) -> (Panel, Geometry) {
         height,
         ..Frame::default()
     });
-    geometry.set_stylesheet(scheme());
+    geometry.set_stylesheet(default_scheme());
     let panel = Panel::new(path.to_path_buf(), geometry);
     // What the tree does on insert, so `Panel` rules match.
     geometry.set_type_names(panel.type_names());
@@ -106,12 +108,12 @@ fn painted(panel: &Panel, geometry: Geometry) -> ScreenBuffer {
 
 /// A Navigator on an 80x24 fake terminal, both panels showing `path`.
 fn navigator(path: &Path) -> Application<Navigator> {
-    Navigator::application(path.to_path_buf(), path.to_path_buf(), scheme())
+    Navigator::application(path.to_path_buf(), path.to_path_buf(), default_scheme())
         .unwrap()
         .with_terminal(FakeTerminal::new(80, 24))
 }
 
-fn manager(app: &Application<Navigator>) -> Manager {
+fn manager(app: &Application<Navigator>) -> &Manager {
     app.hooks.manager(&app.context.tree)
 }
 
@@ -316,17 +318,21 @@ fn reload_picks_up_new_files() {
 }
 
 /// A desktop on the current directory, laid out to `width` x `height`.
-fn laid_out_manager(width: i32, height: i32) -> (Tree, Manager, WidgetId) {
+fn laid_out_manager(width: i32, height: i32) -> (Tree, WidgetId) {
     let mut tree = Tree::new();
-    let id = Manager::build(&mut tree, PathBuf::from("."), PathBuf::from("."), scheme());
+    let id = Manager::desktop(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
     tree.layout(id, width, height);
-    let manager = *tree.get::<Manager>(id).unwrap();
-    (tree, manager, id)
+    (tree, id)
+}
+
+fn desktop_of(tree: &Tree, id: WidgetId) -> &Manager {
+    tree.get::<Manager>(id).unwrap()
 }
 
 #[test]
 fn manager_layout_splits_the_screen() {
-    let (tree, manager, _) = laid_out_manager(80, 24);
+    let (tree, id) = laid_out_manager(80, 24);
+    let manager = desktop_of(&tree, id);
     let (left, right) = (tree.frame(manager.left), tree.frame(manager.right));
     assert_eq!((left.x, left.width), (0, 40));
     assert_eq!((right.x, right.width), (40, 40));
@@ -337,7 +343,8 @@ fn manager_layout_splits_the_screen() {
 
 #[test]
 fn manager_layout_survives_an_odd_width() {
-    let (tree, manager, _) = laid_out_manager(81, 24);
+    let (tree, id) = laid_out_manager(81, 24);
+    let manager = desktop_of(&tree, id);
     assert_eq!(
         tree.frame(manager.left).width + tree.frame(manager.right).width,
         81
@@ -346,17 +353,91 @@ fn manager_layout_survives_an_odd_width() {
 
 #[test]
 fn the_panels_follow_the_desktop_without_a_layout_method() {
-    // Manager declares its children's geometry once and uses the default
-    // layout; only the root's size is imperative, and everything else
-    // derives.  (Python also checked that Manager defines no layout; in Rust
-    // that is visible in its `impl Widget`, which overrides only `render`.)
-    let (mut tree, manager, id) = laid_out_manager(80, 24);
+    // Manager's markup declares its children's geometry once, and its layout
+    // sizes only itself; only the root's size is imperative, and everything
+    // else derives.
+    let (mut tree, id) = laid_out_manager(80, 24);
     tree.layout(id, 120, 40);
+    let manager = desktop_of(&tree, id);
     assert_eq!(
         (tree.frame(manager.left).width, tree.frame(manager.right).x),
         (60, 60)
     );
     assert_eq!(tree.frame(manager.keybar).y, 39);
+}
+
+// -- the desktop is markup ---------------------------------------------------
+
+/// `Manager` is the first screen converted, and says so.
+#[test]
+fn the_desktop_is_built_from_its_document() {
+    use navml::component::{Component, TYPE_NAME};
+    assert_eq!(<ManagerMarkup as Component>::SOURCE, "manager.nml");
+    assert_eq!(ManagerMarkup::TYPE_NAMES, ["Manager", TYPE_NAME]);
+}
+
+/// Every line of the old `place()` is now a line of `manager.nml`.
+#[test]
+fn the_geometry_in_the_document_is_what_places_the_children() {
+    let (tree, id) = laid_out_manager(100, 30);
+    let manager = desktop_of(&tree, id);
+    let (left, console) = (tree.geometry(manager.left), tree.geometry(manager.console));
+    assert!(left.width.is_bound());
+    assert!(console.visible.is_bound());
+    assert_eq!((left.width.get(), console.height.get()), (50, 28));
+}
+
+/// The one rule converting this screen turned up.
+///
+/// A markup property line compiles to a binding, and `Panel::enter` assigns
+/// `path` on every descent -- so binding `path` would have the binding and the
+/// panel fighting over it.  A property a widget *navigates* takes a starting
+/// value from its parent and cannot be bound to one, which is why the
+/// document declares nothing about these three.
+#[test]
+fn a_panel_s_path_is_seeded_rather_than_bound() {
+    let (_directory, root) = fixture();
+    let mut tree = Tree::new();
+    let id = Manager::desktop(&mut tree, root.clone(), root.clone(), None);
+    let manager = desktop_of(&tree, id);
+    let left = tree.get::<Panel>(manager.left).unwrap();
+    assert!(!left.path.is_bound());
+    settle();
+    assert_eq!(left.path.get(), root);
+    assert_eq!(tree.get::<Console>(manager.console).unwrap().cwd, root);
+    let alpha = names(left).iter().position(|name| name == "alpha").unwrap();
+    left.cursor.set(alpha as i32);
+    left.enter();
+    settle();
+    assert_eq!(left.path.get(), root.join("alpha"));
+}
+
+/// `load_scheme` registers the properties the sheet names.
+///
+/// A sheet is checked against the properties widgets declare, so
+/// `navigator.nss`'s `icons: auto` is an unknown property until `Panel::ICONS`
+/// is registered.  While every screen lived in one module that was a rule
+/// about where to put the parse; now the registration is inside `load_scheme`
+/// so that no caller has to know.  The registry is process-wide and every
+/// other test has filled it, so this runs the one below in a process of its
+/// own, as Python's test runs a fresh interpreter.
+#[test]
+fn a_scheme_parses_without_the_caller_registering_anything_first() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::a_scheme_parses_in_a_fresh_process"])
+        .args(["--ignored", "--test-threads=1"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+/// Only meaningful alone in its process; see the test above.
+#[test]
+#[ignore = "run in a fresh process by a_scheme_parses_without_the_caller_registering_anything_first"]
+fn a_scheme_parses_in_a_fresh_process() {
+    assert!(!default_scheme().rules.is_empty());
 }
 
 #[test]
@@ -373,7 +454,8 @@ fn the_panel_title_and_footer_follow_the_width() {
 
 #[test]
 fn the_left_panel_starts_active() {
-    let (_tree, manager, _) = laid_out_manager(80, 24);
+    let (tree, id) = laid_out_manager(80, 24);
+    let manager = desktop_of(&tree, id);
     assert_eq!(manager.active_panel.get(), manager.left);
     manager.switch_panel();
     assert_eq!(manager.active_panel.get(), manager.right);
@@ -674,19 +756,18 @@ fn the_border_comes_from_the_sheet_not_from_active() {
 // asked for it.
 
 /// A desktop on `path` in `theme`, laid out at 80x24 and painted.
-fn themed_desktop(path: &Path, theme: &str) -> (Tree, Manager) {
+fn themed_desktop(path: &Path, theme: &str) -> (Tree, WidgetId) {
     let mut tree = Tree::new();
-    let id = Manager::build(
+    let id = Manager::desktop(
         &mut tree,
         path.to_path_buf(),
         path.to_path_buf(),
-        load_scheme(theme, &[]).unwrap_or_else(|error| panic!("{theme}: {error}")),
+        Some(load_scheme(theme, &[]).unwrap_or_else(|error| panic!("{theme}: {error}"))),
     );
     tree.layout(id, 80, 24);
     let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
     tree.render_tree(id, &mut buffer);
-    let manager = *tree.get::<Manager>(id).unwrap();
-    (tree, manager)
+    (tree, id)
 }
 
 #[test]
@@ -695,8 +776,8 @@ fn every_theme_completes_the_scheme() {
     let (_directory, root) = fixture();
     assert!(theme_names().contains(&"default"));
     for theme in theme_names() {
-        let (tree, manager) = themed_desktop(&root, theme);
-        let style = tree.frame(manager.left).style;
+        let (tree, id) = themed_desktop(&root, theme);
+        let style = tree.frame(desktop_of(&tree, id).left).style;
         assert!(style.fg.is_some() && style.bg.is_some(), "{theme}");
     }
 }
@@ -782,8 +863,8 @@ fn a_theme_only_ever_sets_colours() {
 fn directories_are_bold_by_the_sheet_alone() {
     // The one property navigator.nss sets that no palette could.
     let (_directory, root) = fixture();
-    let (tree, manager) = themed_desktop(&root, "default");
-    let panel = tree.geometry(manager.left);
+    let (tree, id) = themed_desktop(&root, "default");
+    let panel = tree.geometry(desktop_of(&tree, id).left);
     assert!(panel.part_style("row", &["directory"], &[]).bold);
     assert!(!panel.part_style("row", &[], &[]).bold);
 }
@@ -1054,7 +1135,7 @@ fn the_console_runs_a_real_child() {
     let mut app = navigator(&root);
     let start_child = Action::call(|context| {
         let root = context.tree.root().unwrap();
-        let manager = *context.tree.get::<Manager>(root).unwrap();
+        let manager = context.tree.get::<Manager>(root).unwrap();
         // Started before the toggle, so `toggle_console' finds a child
         // already running and does not lay a shell over it.
         let argv = ["/bin/sh", "-c", "printf 'captured\\r\\n'; sleep 5"];
@@ -1080,7 +1161,7 @@ fn the_console_runs_a_real_child() {
 /// A Navigator whose terminal admits to exactly `glyphs`.
 fn navigator_with(path: &Path, glyphs: u8) -> Application<Navigator> {
     let info = navkit::TerminalInfo { glyphs, ..FULL };
-    Navigator::application(path.to_path_buf(), path.to_path_buf(), scheme())
+    Navigator::application(path.to_path_buf(), path.to_path_buf(), default_scheme())
         .unwrap()
         .with_terminal(FakeTerminal::with_info(80, 24, info))
 }
@@ -1307,7 +1388,7 @@ fn quiet_navigator_on(path: &Path, terminal: &FakeTerminal) -> Application<Navig
 fn show_console_with(output: &'static [u8]) -> Action {
     Action::call(move |context| {
         let root = context.tree.root().unwrap();
-        let manager = *context.tree.get::<Manager>(root).unwrap();
+        let manager = context.tree.get::<Manager>(root).unwrap();
         manager.toggle_console(context);
         let console = context.tree.get::<Console>(manager.console).unwrap();
         console.on_output(output);

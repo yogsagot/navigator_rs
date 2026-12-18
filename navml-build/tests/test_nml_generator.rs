@@ -228,6 +228,39 @@ fn a_doc_comment_survives_the_move_into_markup() {
     assert!(source.contains("    /// Whether the console is up.\n    pub shown:"));
 }
 
+/// A blank line above, so the comment reads as the next field's and not as a
+/// trailer on the one before.
+#[test]
+fn a_doc_comment_is_set_apart_from_the_line_before() {
+    let source = generated(
+        "Panel:\n    property width_hint: 0\n    #: Whether the console is up.\n    property shown: false\n",
+    );
+    assert!(source.contains(
+        "    pub width_hint: ::navkit::reactive::Reactive<i32>, // panel.nml:2\n\n    /// Whether the console is up.\n"
+    ));
+}
+
+/// Each doc lands on the item its line becomes, not on the struct's fields.
+#[test]
+fn a_doc_comment_lands_on_the_item_its_line_becomes() {
+    let source = generated(
+        "Panel:\n    #: The user said yes.\n    event Accepted\n    #: How listings are drawn.\n    style_property icons: auto | none\n",
+    );
+    assert!(source.contains("/// The user said yes.\n#[derive("));
+    assert!(source.contains("    /// How listings are drawn.\n    pub const ICONS:"));
+    let fields = source
+        .split("pub struct PanelMarkup")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    assert!(
+        !fields.contains("The user said") && !fields.contains("How listings"),
+        "{fields}"
+    );
+}
+
 #[test]
 fn a_style_property_is_declared_as_one() {
     let source = generated("Panel:\n    style_property icons: auto | none\n");

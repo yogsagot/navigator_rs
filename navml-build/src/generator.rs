@@ -439,8 +439,25 @@ impl<'a> Build<'a> {
         let mut constants: Vec<Line> = Vec::new();
         let mut events: Vec<(String, usize, Vec<String>)> = Vec::new();
         for directive in &root.declarations {
-            for doc in directive.doc() {
-                fields.push(doc_line(doc));
+            // A `#:` run is re-emitted as the `///` of the item the line
+            // becomes -- a field, a const, or an event's own struct -- with a
+            // blank line above it, so it reads as that item's and not as a
+            // trailer on the one before.  (Every field follows the geometry,
+            // so a field's doc never opens the struct.)
+            let doc: Vec<Line> = directive.doc().iter().map(|text| doc_line(text)).collect();
+            match directive {
+                Directive::Property(_) | Directive::Alias(_) if !doc.is_empty() => {
+                    fields.push(plain(String::new()));
+                    fields.extend(doc);
+                }
+                Directive::StyleProperty(_) if !doc.is_empty() => {
+                    if !constants.is_empty() {
+                        constants.push(plain(String::new()));
+                    }
+                    constants.extend(doc);
+                }
+                // An event's doc is written above its struct, below.
+                _ => {}
             }
             match directive {
                 Directive::Property(declaration) => {
@@ -773,7 +790,10 @@ impl<'a> Build<'a> {
                 format!("let geometry = {tree_param}.geometry({id_param});"),
             );
         }
-        for constant in &constants {
+        for constant in constants
+            .iter()
+            .filter(|line| line.code.starts_with("pub const "))
+        {
             let name = constant
                 .code
                 .split_whitespace()

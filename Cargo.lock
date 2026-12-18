@@ -203,6 +203,8 @@ name = "navigator-fm"
 version = "0.0.4"
 dependencies = [
  "navkit",
+ "navml",
+ "navml-build",
  "tempfile",
 ]
 

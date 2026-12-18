@@ -20,6 +20,11 @@ path = "src/main.rs"
 
 [dependencies]
 navkit.workspace = true
+# The desktop is markup: its generated half names `::navml::component`.
+navml.workspace = true
+
+[build-dependencies]
+navml-build.workspace = true
 
 [dev-dependencies]
 navkit = { workspace = true, features = ["testing"] }
