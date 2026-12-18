@@ -868,18 +868,34 @@ impl<T: Clone + 'static> Reactive<T> {
     /// Make this value follow `expression` from now on.
     ///
     /// This is what markup compiles to: `width: parent.width // 2` becomes a
-    /// binding on that one widget.  Binding again replaces the expression,
-    /// but a plain assignment while a binding is live is an error rather than
-    /// a silent override -- call [`Reactive::unbind`] to take the value back.
+    /// binding on that one widget.  The expression is not run until the value
+    /// is read, so it may be attached before what it reads is in place.
+    /// Binding again replaces the expression, but a plain assignment while a
+    /// binding is live is an error rather than a silent override -- call
+    /// [`Reactive::unbind`] to take the value back.
+    ///
+    /// Panics when called from inside a computed, as an assignment does; see
+    /// [`Reactive::try_bind`].
     pub fn bind(&self, expression: impl Fn() -> T + 'static) {
+        if let Err(error) = self.try_bind(expression) {
+            panic!("{error}");
+        }
+    }
+
+    /// [`Reactive::bind`], or say why the binding may not be installed.
+    pub fn try_bind(&self, expression: impl Fn() -> T + 'static) -> Result<(), ReactiveError> {
         with_runtime(|runtime| {
+            // Installing an expression changes the value as surely as
+            // assigning one, so a computed may not do it either.
+            runtime.check_writable(self.id)?;
             runtime.unlink(self.id);
             if let Some(node) = runtime.cells.borrow_mut().get_mut(self.id) {
                 node.compute = Some(wrap(expression));
                 node.state = State::Dirty;
             }
             runtime.notify(self.id);
-        });
+            Ok(())
+        })
     }
 
     /// Detach the binding, keeping the value it last produced.

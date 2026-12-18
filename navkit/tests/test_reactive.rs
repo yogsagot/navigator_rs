@@ -5,7 +5,9 @@
 //! become tests of two handles.  Python tests with no counterpart: a class
 //! without `__dict__`, a mutable default shared between instances, assigning
 //! a computed, binding a non-reactive attribute and a computed's docstring --
-//! the type system rules each of them out.  Python's garbage-collection
+//! the type system rules each of them out, as it does naming an attribute by
+//! a string or by another class's declaration (Python's `bind()` commit made
+//! those errors; a handle names its own value).  Python's garbage-collection
 //! tests become tests of `dispose()`.
 
 use std::cell::{Cell, RefCell};
@@ -377,6 +379,18 @@ fn only_one_value_is_affected_by_a_binding() {
 }
 
 #[test]
+fn a_binding_can_be_attached_before_the_expression_can_run() {
+    // The expression is not called until somebody reads the value.
+    let child = node();
+    let divisor = Reactive::new(0);
+    child.width.bind(move || 1 / divisor.get());
+    let message = panic_message(|| {
+        child.width.get();
+    });
+    assert!(message.contains("divide by zero"), "{message}");
+}
+
+#[test]
 fn assigning_over_a_binding_is_refused() {
     let child = node();
     child.width.bind(|| 7);
@@ -441,6 +455,32 @@ fn a_binding_on_an_orphan_resolves_once_it_is_parented() {
     assert!(message.contains("orphan"), "{message}");
     child.parent.set(Some(root));
     assert_eq!(child.width.get(), 40);
+}
+
+#[test]
+fn a_computed_may_not_install_a_binding() {
+    let a = Reactive::new(1);
+    let target = Reactive::new(0).named("Sneak.target");
+    let impure = Computed::new(move || {
+        target.bind(|| 5);
+        a.get()
+    })
+    .named("Sneak.impure");
+    let message = panic_message(|| {
+        impure.get();
+    });
+    assert!(message.contains("may not assign"), "{message}");
+    assert!(!target.is_bound());
+}
+
+#[test]
+fn try_bind_reports_a_refused_binding() {
+    let target = Reactive::new(0);
+    let refused = Computed::new(move || target.try_bind(|| 5));
+    assert!(matches!(
+        refused.get(),
+        Err(ReactiveError::ComputedWrite { .. })
+    ));
 }
 
 // -- effects ------------------------------------------------------------------
