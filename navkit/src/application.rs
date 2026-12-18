@@ -27,9 +27,13 @@
 //! Application::new(Hello).run().unwrap();
 //! ```
 
+use std::future::Future;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -40,16 +44,21 @@ use tokio::time::Instant;
 use crate::events::{Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
-use crate::terminal::{Terminal, from_crossterm};
+use crate::terminal::{Terminal, TerminalDevice, from_crossterm};
 use crate::widget::{Tree, WidgetId};
 
 /// How often the input thread looks up from the tty to see whether the
 /// application is shutting down.
 const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Something to run on the event loop, with the application's context.
+type Call = Box<dyn FnOnce(&mut AppContext) + Send>;
+
 /// What reaches the event loop's queue.
 enum Message {
     Event(Event),
+    /// Run a closure on the loop, as part of the current batch.
+    Call(Call),
     /// The tty went away: there is nothing left to do.
     InputClosed,
 }
@@ -65,8 +74,23 @@ impl Waker {
     }
 
     /// Queue `event` as if the terminal had reported it.
+    ///
+    /// The event joins the current batch, so it is dispatched before the
+    /// next frame rather than after it.
     pub fn post(&self, event: Event) {
         let _ = self.0.send(Message::Event(event));
+    }
+
+    /// Run `call` on the event loop with the application's context, as part
+    /// of the current batch.
+    pub fn call(&self, call: impl FnOnce(&mut AppContext) + Send + 'static) {
+        let _ = self.0.send(Message::Call(Box::new(call)));
+    }
+
+    /// Report that the input went away, as the tty does when it closes: the
+    /// application exits.
+    pub fn close_input(&self) {
+        let _ = self.0.send(Message::InputClosed);
     }
 }
 
@@ -74,10 +98,30 @@ impl Waker {
 pub struct AppContext {
     pub tree: Tree,
     running: bool,
+    size: (i32, i32),
     sender: UnboundedSender<Message>,
 }
 
 impl AppContext {
+    /// True between the first frame and [`AppContext::exit`].
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// The screen's `(width, height)`.
+    pub fn size(&self) -> (i32, i32) {
+        self.size
+    }
+
+    /// Make `root` the widget filling the screen, laid out to its size.
+    pub fn set_root(&mut self, root: Option<WidgetId>) {
+        self.tree.set_root(root);
+        if let Some(root) = root {
+            let (width, height) = self.size;
+            self.tree.layout(root, width, height);
+        }
+    }
+
     /// Ask the event loop to stop after the current batch of events.
     pub fn exit(&mut self) {
         self.running = false;
@@ -125,7 +169,7 @@ pub trait Hooks {
 pub struct Application<H: Hooks> {
     pub hooks: H,
     pub context: AppContext,
-    pub terminal: Terminal,
+    pub terminal: Box<dyn TerminalDevice>,
     pub title: Option<String>,
     pub background: Style,
     receiver: UnboundedReceiver<Message>,
@@ -145,9 +189,10 @@ impl<H: Hooks> Application<H> {
             context: AppContext {
                 tree: Tree::new(),
                 running: false,
+                size: (width, height),
                 sender,
             },
-            terminal,
+            terminal: Box::new(terminal),
             title: None,
             background: DEFAULT_STYLE,
             receiver,
@@ -178,18 +223,39 @@ impl<H: Hooks> Application<H> {
         self
     }
 
-    pub fn with_mouse(mut self, mouse: bool) -> Self {
-        self.terminal.mouse = mouse;
+    /// Use the real tty, with mouse reporting on or off.
+    pub fn with_mouse(self, mouse: bool) -> Self {
+        self.with_terminal(Terminal::new(mouse))
+    }
+
+    /// Draw on `terminal` instead of the real tty -- what tests do.
+    pub fn with_terminal(mut self, terminal: impl TerminalDevice + 'static) -> Self {
+        self.context.size = terminal.size();
+        self.terminal = Box::new(terminal);
+        if let Some(root) = self.context.tree.root() {
+            self.set_root(Some(root));
+        }
         self
     }
 
     /// Make `root` the widget filling the screen.
     pub fn set_root(&mut self, root: Option<WidgetId>) {
-        self.context.tree.set_root(root);
-        if let Some(root) = root {
-            let (width, height) = self.terminal.size();
-            self.context.tree.layout(root, width, height);
-        }
+        self.context.set_root(root);
+    }
+
+    /// True between the first frame and [`AppContext::exit`].
+    pub fn is_running(&self) -> bool {
+        self.context.running
+    }
+
+    /// Queue `event` as if it had arrived from the terminal.
+    pub fn post_event(&self, event: Event) {
+        self.context.waker().post(event);
+    }
+
+    /// A handle that wakes the loop, posts events or runs closures on it.
+    pub fn waker(&self) -> Waker {
+        self.context.waker()
     }
 
     // -- lifecycle ----------------------------------------------------------
@@ -203,6 +269,9 @@ impl<H: Hooks> Application<H> {
     }
 
     /// Run the application on the current tokio runtime.
+    ///
+    /// A panic in a hook or a widget stops the application: the terminal is
+    /// restored and the panic carries on.
     pub async fn run_async(&mut self) -> io::Result<()> {
         self.context.running = true;
         self.terminal.start();
@@ -215,19 +284,25 @@ impl<H: Hooks> Application<H> {
             .is_tty()
             .then(|| spawn_input_thread(self.context.sender.clone(), stop.clone()));
 
-        let (width, height) = self.terminal.size();
-        self.resize(width, height);
-        self.hooks.on_start(&mut self.context);
-        let result = self.main_loop().await;
+        let outcome = CatchUnwind(Box::pin(async {
+            let (width, height) = self.terminal.size();
+            self.resize(width, height);
+            self.hooks.on_start(&mut self.context);
+            self.main_loop().await
+        }))
+        .await;
 
         self.context.running = false;
         stop.store(true, Ordering::Relaxed);
         if let Some(input) = input {
             let _ = input.join();
         }
-        self.hooks.on_stop(&mut self.context);
+        let _ = catch_unwind(AssertUnwindSafe(|| self.hooks.on_stop(&mut self.context)));
         self.terminal.stop();
-        result
+        match outcome {
+            Ok(result) => result,
+            Err(panic) => resume_unwind(panic),
+        }
     }
 
     // -- painting -----------------------------------------------------------
@@ -258,6 +333,7 @@ impl<H: Hooks> Application<H> {
     }
 
     fn resize(&mut self, width: i32, height: i32) {
+        self.context.size = (width, height);
         self.back.resize(width, height, self.background);
         self.front = None; // sizes differ -- force a full repaint
         if let Some(root) = self.context.tree.root() {
@@ -296,6 +372,7 @@ impl<H: Hooks> Application<H> {
     fn receive(&mut self, message: Option<Message>) {
         match message {
             Some(Message::Event(event)) => self.handle(event),
+            Some(Message::Call(call)) => call(&mut self.context),
             Some(Message::InputClosed) | None => self.context.exit(),
         }
     }
@@ -357,4 +434,21 @@ fn spawn_input_thread(sender: UnboundedSender<Message>, stop: Arc<AtomicBool>) -
             }
         }
     })
+}
+
+/// A future that turns a panic while polling `F` into an `Err`, so the
+/// terminal can be restored before the panic carries on.
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = std::thread::Result<F::Output>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match catch_unwind(AssertUnwindSafe(|| inner.poll(context))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
 }

@@ -1,0 +1,239 @@
+//! Shared test helpers (feature `testing`).
+//!
+//! The application takes over a real tty, which a test cannot provide, so
+//! tests run it against [`FakeTerminal`] and drive it with [`run_app`].
+
+use std::cell::Cell;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::application::{AppContext, Application, Hooks};
+use crate::events::{Event, KeyEvent, MouseEvent};
+use crate::screen::ScreenBuffer;
+use crate::terminal::TerminalDevice;
+use crate::widget::{Frame, Tree, Widget, WidgetId};
+
+/// What a [`FakeTerminal`] recorded.
+#[derive(Debug, Default)]
+pub struct FakeState {
+    pub size: (i32, i32),
+    /// One entry per flush, so its length is the number of repaints that
+    /// produced output.
+    pub frames: Vec<String>,
+    pub started: bool,
+    pub stopped: bool,
+    pub title: Option<String>,
+    pending: String,
+}
+
+impl FakeState {
+    /// Everything painted so far, as one string.
+    pub fn painted(&self) -> String {
+        self.frames.concat()
+    }
+}
+
+/// A terminal that records what would have been written.  Clones share one
+/// record, so a test keeps a clone to inspect after the application ran.
+#[derive(Debug, Clone)]
+pub struct FakeTerminal(Arc<Mutex<FakeState>>);
+
+impl FakeTerminal {
+    pub fn new(width: i32, height: i32) -> FakeTerminal {
+        FakeTerminal(Arc::new(Mutex::new(FakeState {
+            size: (width, height),
+            ..FakeState::default()
+        })))
+    }
+
+    /// The record, for reading or changing (such as the size).
+    pub fn state(&self) -> MutexGuard<'_, FakeState> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Default for FakeTerminal {
+    fn default() -> FakeTerminal {
+        FakeTerminal::new(40, 10)
+    }
+}
+
+impl TerminalDevice for FakeTerminal {
+    fn is_tty(&self) -> bool {
+        false
+    }
+
+    fn size(&self) -> (i32, i32) {
+        self.state().size
+    }
+
+    fn start(&mut self) {
+        self.state().started = true;
+    }
+
+    fn stop(&mut self) {
+        self.state().stopped = true;
+    }
+
+    fn set_title(&mut self, title: &str) {
+        self.state().title = Some(title.to_string());
+    }
+
+    fn write(&mut self, text: &str) {
+        self.state().pending.push_str(text);
+    }
+
+    fn flush(&mut self) {
+        let mut state = self.state();
+        if !state.pending.is_empty() {
+            let frame = std::mem::take(&mut state.pending);
+            state.frames.push(frame);
+        }
+    }
+}
+
+/// A widget that fills its area and remembers the events it received.
+pub struct RecordingWidget {
+    /// What it fills with; `None` paints nothing.
+    pub fill: Option<char>,
+    pub keys: Vec<String>,
+    pub mice: Vec<(i32, i32)>,
+    pub renders: Cell<u32>,
+    /// Whether it reports the events it receives as handled.
+    pub handles: bool,
+    /// Whether receiving an event asks for a repaint.
+    pub invalidates: bool,
+}
+
+impl RecordingWidget {
+    pub fn new(fill: char) -> RecordingWidget {
+        RecordingWidget {
+            fill: Some(fill),
+            keys: Vec::new(),
+            mice: Vec::new(),
+            renders: Cell::new(0),
+            handles: true,
+            invalidates: true,
+        }
+    }
+}
+
+impl Default for RecordingWidget {
+    fn default() -> RecordingWidget {
+        RecordingWidget::new('.')
+    }
+}
+
+impl Widget for RecordingWidget {
+    fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
+        self.renders.set(self.renders.get() + 1);
+        if let Some(fill) = self.fill {
+            buffer.fill(
+                frame.x,
+                frame.y,
+                frame.width,
+                frame.height,
+                fill,
+                frame.style,
+            );
+        }
+    }
+
+    fn on_key(&mut self, _id: WidgetId, tree: &mut Tree, event: &KeyEvent) -> bool {
+        self.keys.push(event.name());
+        if self.invalidates {
+            tree.invalidate();
+        }
+        self.handles
+    }
+
+    fn on_mouse(&mut self, _id: WidgetId, tree: &mut Tree, event: &MouseEvent) -> bool {
+        self.mice.push((event.x, event.y));
+        if self.invalidates {
+            tree.invalidate();
+        }
+        self.handles
+    }
+}
+
+/// Hooks that do nothing: the widgets get every event.
+pub struct NoHooks;
+
+impl Hooks for NoHooks {}
+
+/// One step of [`run_app`].
+pub enum Action {
+    /// Post an event.
+    Event(Event),
+    /// Post several events at once, so they form one batch.
+    Batch(Vec<Event>),
+    /// Run a closure on the loop with the application's context.
+    Call(Box<dyn FnOnce(&mut AppContext) + Send>),
+}
+
+impl Action {
+    pub fn call(call: impl FnOnce(&mut AppContext) + Send + 'static) -> Action {
+        Action::Call(Box::new(call))
+    }
+}
+
+impl From<Event> for Action {
+    fn from(event: Event) -> Action {
+        Action::Event(event)
+    }
+}
+
+impl From<KeyEvent> for Action {
+    fn from(event: KeyEvent) -> Action {
+        Action::Event(Event::Key(event))
+    }
+}
+
+impl From<MouseEvent> for Action {
+    fn from(event: MouseEvent) -> Action {
+        Action::Event(Event::Mouse(event))
+    }
+}
+
+/// How long the driver waits for the loop between actions.
+pub const SETTLE: Duration = Duration::from_millis(20);
+
+/// Run `app` until it exits, applying `actions` once the loop is live, with
+/// a pause after each.  The application is asked to exit after the last
+/// action unless it already stopped on its own.  Everything runs under a
+/// timeout, so a stuck loop fails the test instead of hanging it.
+pub fn run_app<H: Hooks>(app: &mut Application<H>, actions: Vec<Action>) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let waker = app.waker();
+    let drive = async move {
+        tokio::time::sleep(SETTLE).await;
+        for action in actions {
+            match action {
+                Action::Event(event) => waker.post(event),
+                Action::Batch(events) => events.into_iter().for_each(|event| waker.post(event)),
+                Action::Call(call) => waker.call(call),
+            }
+            tokio::time::sleep(SETTLE).await;
+        }
+        waker.call(|context| context.exit());
+    };
+    runtime.block_on(async {
+        let run = async {
+            let (result, ()) = tokio::join!(app.run_async(), drive);
+            result
+        };
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the application did not stop"))?
+    })
+}
+
+/// Convenience: a key press.
+pub fn key(name: &str) -> KeyEvent {
+    KeyEvent::new(name)
+}

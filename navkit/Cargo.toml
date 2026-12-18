@@ -11,3 +11,11 @@ tokio.workspace = true
 unicode-width.workspace = true
 slotmap.workspace = true
 compact_str.workspace = true
+
+[features]
+# navkit::testing: the fake terminal and the run_app driver, for tests here
+# and in the crates built on navkit.
+testing = []
+
+[dev-dependencies]
+navkit = { path = ".", features = ["testing"] }

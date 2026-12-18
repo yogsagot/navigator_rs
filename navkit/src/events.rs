@@ -145,38 +145,3 @@ pub struct ResizeEvent {
 pub struct PasteEvent {
     pub text: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_orders_and_lowercases_modifiers() {
-        assert_eq!(normalize("Shift+Ctrl+F10"), "ctrl+shift+f10");
-        assert_eq!(normalize(" alt + X "), "alt+x");
-        assert_eq!(normalize("ctrl+ctrl+q"), "ctrl+q");
-        assert_eq!(normalize(""), "");
-    }
-
-    #[test]
-    fn matches_any_spec() {
-        let event = KeyEvent {
-            ctrl: true,
-            ..KeyEvent::new("q")
-        };
-        assert!(event.matches(&["f10", "Ctrl+Q"]));
-        assert!(!event.matches(&["q"]));
-        assert_eq!(event.name(), "ctrl+q");
-    }
-
-    #[test]
-    fn printable() {
-        let event = KeyEvent {
-            char: Some('a'),
-            ..KeyEvent::new("a")
-        };
-        assert!(event.is_printable());
-        assert!(!KeyEvent { alt: true, ..event }.is_printable());
-        assert!(!KeyEvent::new("f1").is_printable());
-    }
-}

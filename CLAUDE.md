@@ -19,9 +19,32 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1fe8d7e6e` "navkit core". Next: `781c276d0` "tests".
+Last ported Python commit: `781c276d0` "tests". Next: `0b93e9797` "Alt+X".
 
 ## Commands
 
-- `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
+- `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
 - Run: `cargo run -p navigator --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10 or Ctrl+Q quits)
+- One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;
+  navigator's: `cargo test -p navigator`
+
+## Testing
+
+Python's `tests/test_X.py` is `navkit/tests/test_X.rs` (one integration test per file); `test_nav.py` is
+`navigator/src/tests.rs`. `conftest.py` is `navkit::testing`, behind the `testing` feature (navkit turns it on for its
+own tests by depending on itself; navigator in its dev-dependencies):
+
+- `FakeTerminal` implements `TerminalDevice` and records one `frames` entry per flush; clones share the record, so a
+  test keeps one to inspect after the run. `frames.len()` counts repaints that wrote output, a `RecordingWidget`'s
+  `renders` counts render passes: an unchanged frame renders but writes nothing.
+- `run_app(&mut app, actions)` runs the app on a current-thread runtime, applying each `Action` (an event, a batch of
+  events posted together, or a closure run on the loop with `&mut AppContext`) with a 20ms pause after each, then
+  exits; a 5s timeout fails a stuck loop. Closures must be `Send` (they go through the loop's queue): share state
+  with `Arc<Mutex<_>>`.
+- A Python application subclass in a test becomes a small `Hooks` struct; read its state afterwards through
+  `app.hooks`.
+
+crossterm decodes input, so `test_input_parser.py` became `test_input.rs`: it feeds `from_crossterm` the event crossterm
+produces for each byte sequence (crossterm's parser is private). For what a fake cannot cover -- raw mode, real
+escape output, the real parser -- drive `nav` on a pty against the Python code at the same commit, comparing text
+and cell attributes (pyte from the Python venv).

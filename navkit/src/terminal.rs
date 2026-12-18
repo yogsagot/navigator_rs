@@ -33,6 +33,28 @@ pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 const RESTORE_ALL: &str =
     "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[0m\x1b[?1049l";
 
+/// What the application draws on and reads its size from.
+///
+/// [`Terminal`] is the real tty; tests put a fake in its place.
+pub trait TerminalDevice {
+    /// True if input comes from a tty, so the application reads it.
+    fn is_tty(&self) -> bool;
+
+    /// Current `(columns, lines)`.
+    fn size(&self) -> (i32, i32);
+
+    fn start(&mut self);
+
+    fn stop(&mut self);
+
+    fn set_title(&mut self, title: &str);
+
+    /// Queue `text` for output; nothing reaches the tty until `flush`.
+    fn write(&mut self, text: &str);
+
+    fn flush(&mut self);
+}
+
 /// The tty the application draws on.
 ///
 /// [`Terminal::start`] switches to the alternate screen in raw mode;
@@ -55,20 +77,22 @@ impl Terminal {
             pending: String::new(),
         }
     }
+}
 
-    pub fn is_tty(&self) -> bool {
+impl TerminalDevice for Terminal {
+    fn is_tty(&self) -> bool {
         io::stdin().is_terminal() && io::stdout().is_terminal()
     }
 
     /// Current `(columns, lines)`, falling back to 80x24.
-    pub fn size(&self) -> (i32, i32) {
+    fn size(&self) -> (i32, i32) {
         match crossterm::terminal::size() {
             Ok((columns, lines)) => (i32::from(columns).max(1), i32::from(lines).max(1)),
             Err(_) => (80, 24),
         }
     }
 
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         if self.started {
             return;
         }
@@ -85,7 +109,7 @@ impl Terminal {
         self.flush();
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         if !self.started {
             return;
         }
@@ -102,16 +126,16 @@ impl Terminal {
         }
     }
 
-    pub fn set_title(&mut self, title: &str) {
+    fn set_title(&mut self, title: &str) {
         self.write(&format!("\x1b]0;{title}\x07"));
     }
 
     /// Queue `text` for output; nothing reaches the tty until [`Terminal::flush`].
-    pub fn write(&mut self, text: &str) {
+    fn write(&mut self, text: &str) {
         self.pending.push_str(text);
     }
 
-    pub fn flush(&mut self) {
+    fn flush(&mut self) {
         if self.pending.is_empty() {
             return;
         }
@@ -184,7 +208,14 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
     let event = match key.code {
         ct::KeyCode::Char(c) if ctrl => {
             // crossterm reports the C0 bytes 0x1C-0x1F as Ctrl+4..7 and NUL
-            // as Ctrl+Space; navkit names them by the symbol on the key.
+            // as Ctrl+Space; navkit names them by the symbol on the key.  In
+            // raw mode BS (0x08) and LF (0x0A) arrive as Ctrl+H and Ctrl+J;
+            // navkit reads them as backspace and enter, as the keys send.
+            match c {
+                'h' => return Some(named("backspace", None).without_ctrl()),
+                'j' => return Some(named("enter", Some('\n')).without_ctrl()),
+                _ => {}
+            }
             let key = match c {
                 ' ' => "space".to_string(),
                 '4' => "\\".to_string(),
@@ -263,5 +294,14 @@ fn mouse_event(mouse: ct::MouseEvent) -> MouseEvent {
         ctrl: mouse.modifiers.contains(ct::KeyModifiers::CONTROL),
         alt: mouse.modifiers.contains(ct::KeyModifiers::ALT),
         shift: mouse.modifiers.contains(ct::KeyModifiers::SHIFT),
+    }
+}
+
+impl KeyEvent {
+    fn without_ctrl(self) -> KeyEvent {
+        KeyEvent {
+            ctrl: false,
+            ..self
+        }
     }
 }

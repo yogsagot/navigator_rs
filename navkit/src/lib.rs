@@ -9,11 +9,13 @@ pub mod events;
 pub mod screen;
 pub mod style;
 pub mod terminal;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod widget;
 
 pub use application::{AppContext, Application, Hooks, Waker};
 pub use events::{Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent};
 pub use screen::ScreenBuffer;
 pub use style::{Color, DEFAULT_STYLE, Style};
-pub use terminal::Terminal;
+pub use terminal::{Terminal, TerminalDevice};
 pub use widget::{Container, Frame, Tree, Widget, WidgetId};

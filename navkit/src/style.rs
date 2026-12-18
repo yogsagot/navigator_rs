@@ -131,29 +131,3 @@ pub const DEFAULT_STYLE: Style = Style {
 };
 
 pub const RESET_SGR: &str = "\x1b[0m";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_style_is_a_plain_reset() {
-        assert_eq!(DEFAULT_STYLE.sgr(), "\x1b[0m");
-    }
-
-    #[test]
-    fn sgr_matches_python() {
-        let style = Style {
-            bold: true,
-            reverse: true,
-            ..Style::new(LIGHT_CYAN, BLUE)
-        };
-        assert_eq!(style.sgr(), "\x1b[0;1;7;96;44m");
-        let style = Style {
-            fg: Some(Color::Indexed(200)),
-            bg: Some(Color::Rgb(1, 2, 3)),
-            ..DEFAULT_STYLE
-        };
-        assert_eq!(style.sgr(), "\x1b[0;38;5;200;48;2;1;2;3m");
-    }
-}

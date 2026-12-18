@@ -1,0 +1,403 @@
+//! The application lifecycle and its event loop.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex};
+
+use navkit::events::{MouseAction, MouseButton};
+use navkit::style::{BLUE, DEFAULT_STYLE};
+use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, key, run_app};
+use navkit::{
+    AppContext, Application, Event, Frame, Hooks, KeyEvent, MouseEvent, PasteEvent, ResizeEvent,
+    Style, WidgetId,
+};
+
+/// An application on `terminal` whose root is `root`.
+fn application<H: Hooks>(
+    hooks: H,
+    root: RecordingWidget,
+    terminal: &FakeTerminal,
+) -> (Application<H>, WidgetId) {
+    let mut app = Application::new(hooks).with_terminal(terminal.clone());
+    let id = app.context.tree.insert(root, Frame::default());
+    app.set_root(Some(id));
+    (app, id)
+}
+
+fn recording<H: Hooks>(app: &Application<H>, id: WidgetId) -> &RecordingWidget {
+    app.context
+        .tree
+        .get::<RecordingWidget>(id)
+        .expect("a RecordingWidget")
+        .0
+}
+
+fn set_fill(context: &mut AppContext, id: WidgetId, fill: char) {
+    if let Some((widget, _)) = context.tree.get_mut::<RecordingWidget>(id) {
+        widget.fill = Some(fill);
+    }
+}
+
+#[test]
+fn run_starts_and_restores_the_terminal() {
+    let terminal = FakeTerminal::default();
+    let (app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let mut app = app.with_title("Navigator");
+    run_app(&mut app, vec![]).unwrap();
+    let state = terminal.state();
+    assert_eq!((state.started, state.stopped), (true, true));
+    assert_eq!(state.title.as_deref(), Some("Navigator"));
+}
+
+#[test]
+fn exit_stops_the_loop_before_later_events() {
+    // Python's exit("bye") also returned a result from run(); in Rust the
+    // hooks keep whatever result the application produces.
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(
+        &mut app,
+        vec![Action::call(|context| context.exit()), key("a").into()],
+    )
+    .unwrap();
+    assert!(!app.is_running());
+    assert!(recording(&app, root).keys.is_empty());
+}
+
+#[test]
+fn the_first_frame_is_painted_before_any_event() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::new('#'), &terminal);
+    run_app(&mut app, vec![]).unwrap();
+    assert!(recording(&app, root).renders.get() >= 1);
+    let state = terminal.state();
+    assert_eq!(state.frames.len(), 1);
+    assert!(state.frames[0].contains('#'));
+}
+
+#[test]
+fn keys_reach_the_root_widget() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let a = KeyEvent {
+        char: Some('a'),
+        ..key("a")
+    };
+    let ctrl_q = KeyEvent {
+        ctrl: true,
+        ..key("q")
+    };
+    run_app(&mut app, vec![a.into(), ctrl_q.into()]).unwrap();
+    assert_eq!(recording(&app, root).keys, ["a", "ctrl+q"]);
+}
+
+#[test]
+fn mouse_events_reach_the_root_widget() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let click = MouseEvent {
+        x: 3,
+        y: 4,
+        button: MouseButton::Left,
+        action: MouseAction::Press,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    run_app(&mut app, vec![click.into()]).unwrap();
+    assert_eq!(recording(&app, root).mice, [(3, 4)]);
+}
+
+#[derive(Default)]
+struct Watching {
+    seen: Vec<String>,
+}
+
+impl Hooks for Watching {
+    fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
+        let kind = match event {
+            Event::Key(_) => "Key",
+            Event::Mouse(_) => "Mouse",
+            Event::Resize(_) => "Resize",
+            Event::Paste(_) => "Paste",
+            Event::Wake => "Wake",
+        };
+        self.seen.push(kind.to_string());
+        matches!(event, Event::Key(key) if key.key == "swallowed")
+    }
+
+    fn on_key(&mut self, _context: &mut AppContext, event: &KeyEvent) -> bool {
+        event.key == "handled"
+    }
+
+    fn on_paste(&mut self, _context: &mut AppContext, event: &PasteEvent) {
+        self.seen.push(event.text.clone());
+    }
+}
+
+#[test]
+fn application_hooks_see_events_before_the_widgets() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(Watching::default(), RecordingWidget::default(), &terminal);
+    let paste = Event::Paste(PasteEvent {
+        text: "text".to_string(),
+    });
+    run_app(
+        &mut app,
+        vec![
+            key("swallowed").into(),
+            key("handled").into(),
+            key("passed").into(),
+            paste.into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(recording(&app, root).keys, ["passed"]); // the other two never got there
+    assert!(app.hooks.seen.contains(&"Paste".to_string()));
+    assert!(app.hooks.seen.contains(&"text".to_string()));
+}
+
+#[test]
+fn a_batch_of_events_costs_a_single_frame() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    // All five are queued before the loop wakes, so they form one batch.
+    let burst = (0..5)
+        .map(|index| Event::Key(key(&index.to_string())))
+        .collect();
+    run_app(&mut app, vec![Action::Batch(burst)]).unwrap();
+    assert_eq!(recording(&app, root).keys, ["0", "1", "2", "3", "4"]);
+    // One render for the initial paint, one for the whole batch.
+    assert_eq!(recording(&app, root).renders.get(), 2);
+}
+
+#[test]
+fn an_unchanged_frame_writes_nothing() {
+    // The widget asks for a repaint, but paints the same thing.
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(&mut app, vec![key("a").into()]).unwrap();
+    assert_eq!(recording(&app, root).renders.get(), 2);
+    assert_eq!(terminal.state().frames.len(), 1); // the diff was empty, so nothing was sent
+}
+
+#[test]
+fn nothing_is_rendered_when_no_repaint_was_asked_for() {
+    let terminal = FakeTerminal::default();
+    let silent = RecordingWidget {
+        invalidates: false, // handled, and does not invalidate
+        ..RecordingWidget::default()
+    };
+    let (mut app, root) = application(NoHooks, silent, &terminal);
+    run_app(&mut app, vec![key("a").into()]).unwrap();
+    assert_eq!(recording(&app, root).renders.get(), 1);
+}
+
+#[test]
+fn invalidate_wakes_an_idle_loop() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::new('a'), &terminal);
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            set_fill(context, root, 'b');
+            context.invalidate();
+        })],
+    )
+    .unwrap();
+    let state = terminal.state();
+    assert_eq!(state.frames.len(), 2);
+    assert!(state.frames[1].contains('b'));
+}
+
+#[test]
+fn resize_relayouts_and_fully_repaints() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let resize = Event::Resize(ResizeEvent {
+        width: 80,
+        height: 24,
+    });
+    run_app(&mut app, vec![resize.into()]).unwrap();
+    let frame = app.context.tree.frame(root);
+    assert_eq!((frame.width, frame.height), (80, 24));
+    assert!(terminal.state().frames.last().unwrap().contains("\x1b[2J")); // a full clear, not a partial diff
+}
+
+#[derive(Default)]
+struct Sizes(Vec<(i32, i32)>);
+
+impl Hooks for Sizes {
+    fn on_resize(&mut self, _context: &mut AppContext, event: &ResizeEvent) {
+        self.0.push((event.width, event.height));
+    }
+}
+
+#[test]
+fn resize_hook_is_called() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(Sizes::default(), RecordingWidget::default(), &terminal);
+    let resize = Event::Resize(ResizeEvent {
+        width: 100,
+        height: 40,
+    });
+    run_app(&mut app, vec![resize.into()]).unwrap();
+    assert_eq!(app.hooks.0, [(100, 40)]);
+}
+
+#[test]
+fn root_can_be_replaced_while_running() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::new('1'), &terminal);
+    let second = app
+        .context
+        .tree
+        .insert(RecordingWidget::new('2'), Frame::default());
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| context.set_root(Some(second)))],
+    )
+    .unwrap();
+    assert_eq!(app.context.tree.root(), Some(second));
+    let frame = app.context.tree.frame(second);
+    assert_eq!((frame.width, frame.height), terminal.state().size);
+    assert!(terminal.state().painted().contains('2'));
+}
+
+#[test]
+fn widget_changes_reach_the_application() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::new('x'), &terminal);
+    let child = app.context.tree.insert_child(
+        root,
+        RecordingWidget::new('y'),
+        Frame {
+            width: 2,
+            height: 1,
+            ..Frame::default()
+        },
+    );
+    // Changing a widget through the tree asks for a repaint by itself.
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| set_fill(context, child, 'z'))],
+    )
+    .unwrap();
+    assert!(terminal.state().painted().contains('z'));
+}
+
+#[test]
+fn is_running_tracks_the_loop() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let record = states.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            record.lock().unwrap().push(context.is_running())
+        })],
+    )
+    .unwrap();
+    assert_eq!(*states.lock().unwrap(), [true]);
+    assert!(!app.is_running());
+}
+
+#[test]
+fn the_background_style_fills_unpainted_cells() {
+    let terminal = FakeTerminal::default();
+    let empty = RecordingWidget {
+        fill: None,
+        ..RecordingWidget::default()
+    };
+    let background = Style {
+        bg: Some(BLUE),
+        ..DEFAULT_STYLE
+    };
+    let (app, _) = application(NoHooks, empty, &terminal);
+    let mut app = app.with_background(background);
+    run_app(&mut app, vec![]).unwrap();
+    assert!(terminal.state().frames[0].contains(&background.sgr()));
+}
+
+struct Boom;
+
+impl Hooks for Boom {
+    fn on_key(&mut self, _context: &mut AppContext, _event: &KeyEvent) -> bool {
+        panic!("boom");
+    }
+}
+
+#[test]
+fn a_panic_in_a_handler_stops_the_application() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(Boom, RecordingWidget::default(), &terminal);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        run_app(&mut app, vec![key("a").into()])
+    }));
+    let panic = outcome.expect_err("the panic should have propagated");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"boom"));
+    // The terminal is still restored, so the tty is left usable.
+    assert!(terminal.state().stopped);
+}
+
+#[test]
+fn end_of_input_exits() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| context.waker().close_input()), // the tty went away
+            key("a").into(),
+        ],
+    )
+    .unwrap();
+    assert!(!app.is_running());
+    assert!(recording(&app, root).keys.is_empty());
+}
+
+#[test]
+fn max_fps_throttles_repaints() {
+    // Frames are paced, so a flood of repaints cannot outrun the terminal;
+    // what matters is that every paint was serialised, not dropped.
+    let terminal = FakeTerminal::default();
+    let (app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let mut app = app.with_max_fps(20);
+    let actions = ['0', '1', '2', '3']
+        .into_iter()
+        .map(|fill| {
+            Action::call(move |context| {
+                set_fill(context, root, fill);
+                context.invalidate();
+            })
+        })
+        .collect();
+    run_app(&mut app, actions).unwrap();
+    let state = terminal.state();
+    assert!(state.frames.len() >= 2);
+    assert!(state.frames.last().unwrap().contains('3'));
+    // A change arrives every 20ms but a frame only every 50ms: the changes
+    // that queue up while a frame waits share the next one.  Unpaced, each of
+    // the four would have had a frame of its own after the first.
+    assert!(state.frames.len() < 5, "{} frames", state.frames.len());
+}
+
+#[test]
+fn a_second_terminal_size_is_picked_up_on_resize() {
+    let terminal = FakeTerminal::new(20, 5);
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let shared = terminal.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            shared.state().size = (60, 20);
+            context.waker().post(Event::Resize(ResizeEvent {
+                width: 60,
+                height: 20,
+            }));
+        })],
+    )
+    .unwrap();
+    let frame = app.context.tree.frame(root);
+    assert_eq!((frame.width, frame.height), (60, 20));
+}

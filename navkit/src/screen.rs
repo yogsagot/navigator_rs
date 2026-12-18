@@ -277,30 +277,3 @@ pub fn render_diff(previous: Option<&ScreenBuffer>, current: &ScreenBuffer) -> S
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wide_character_takes_two_cells() {
-        let mut buffer = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
-        assert_eq!(buffer.draw_text(0, 0, "日本語", DEFAULT_STYLE, None), 4);
-        assert_eq!(buffer.get(0, 0).text, "日");
-        assert_eq!(buffer.get(1, 0).text, "");
-        assert_eq!(buffer.get(2, 0).text, "本");
-    }
-
-    #[test]
-    fn diff_of_identical_buffers_is_empty() {
-        let mut buffer = ScreenBuffer::new(3, 2, DEFAULT_STYLE);
-        buffer.draw_text(0, 0, "ab", DEFAULT_STYLE, None);
-        assert_eq!(render_diff(Some(&buffer.clone()), &buffer), "");
-        let mut next = buffer.clone();
-        next.set_cell(1, 1, 'x', DEFAULT_STYLE);
-        assert_eq!(
-            render_diff(Some(&buffer), &next),
-            "\x1b[2;2H\x1b[0mx\x1b[0m"
-        );
-    }
-}

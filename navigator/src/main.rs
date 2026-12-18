@@ -329,6 +329,7 @@ impl Widget for KeyBar {
 }
 
 /// The Navigator desktop: menu bar, two panels and the key bar.
+#[derive(Clone, Copy)]
 struct Manager {
     menu: WidgetId,
     left: WidgetId,
@@ -365,6 +366,22 @@ impl Manager {
         }
         id
     }
+
+    /// The panel the keyboard drives.
+    fn active_panel(&self, tree: &Tree) -> WidgetId {
+        match tree.get::<Panel>(self.left) {
+            Some((panel, _)) if panel.active => self.left,
+            _ => self.right,
+        }
+    }
+
+    fn switch_panel(&self, tree: &mut Tree) {
+        for id in [self.left, self.right] {
+            if let Some((panel, _)) = tree.get_mut::<Panel>(id) {
+                panel.active = !panel.active;
+            }
+        }
+    }
 }
 
 impl Widget for Manager {
@@ -394,28 +411,26 @@ struct Navigator {
 }
 
 impl Navigator {
-    fn panels(&self, tree: &Tree) -> (WidgetId, WidgetId) {
+    /// The application, both panels built, titled and coloured; callers may
+    /// still change its terminal.
+    fn application(left: PathBuf, right: PathBuf) -> Application<Navigator> {
+        let mut application = Application::new(Navigator {
+            manager: WidgetId::default(),
+        })
+        .with_title("Navigator")
+        .with_background(DESKTOP);
+        let manager = Manager::build(&mut application.context.tree, left, right);
+        application.hooks.manager = manager;
+        application.set_root(Some(manager));
+        application
+    }
+
+    /// The desktop: a copy of its ids, so the tree stays free to change.
+    fn manager(&self, tree: &Tree) -> Manager {
         let (manager, _) = tree
             .get::<Manager>(self.manager)
             .expect("the root is a Manager");
-        (manager.left, manager.right)
-    }
-
-    fn active_panel(&self, tree: &Tree) -> WidgetId {
-        let (left, right) = self.panels(tree);
-        match tree.get::<Panel>(left) {
-            Some((panel, _)) if panel.active => left,
-            _ => right,
-        }
-    }
-
-    fn switch_panel(&self, tree: &mut Tree) {
-        let (left, right) = self.panels(tree);
-        for id in [left, right] {
-            if let Some((panel, _)) = tree.get_mut::<Panel>(id) {
-                panel.active = !panel.active;
-            }
-        }
+        *manager
     }
 }
 
@@ -425,11 +440,12 @@ impl Hooks for Navigator {
             context.exit();
             return true;
         }
+        let manager = self.manager(&context.tree);
         if event.matches(&["tab"]) {
-            self.switch_panel(&mut context.tree);
+            manager.switch_panel(&mut context.tree);
             return true;
         }
-        let id = self.active_panel(&context.tree);
+        let id = manager.active_panel(&context.tree);
         let Some((panel, frame)) = context.tree.get_mut::<Panel>(id) else {
             return false;
         };
@@ -458,13 +474,13 @@ impl Hooks for Navigator {
     }
 
     fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
-        let (left, right) = self.panels(&context.tree);
-        for id in [left, right] {
+        let manager = self.manager(&context.tree);
+        for id in [manager.left, manager.right] {
             if !context.tree.frame(id).contains(event.x, event.y) {
                 continue;
             }
-            if self.active_panel(&context.tree) != id {
-                self.switch_panel(&mut context.tree);
+            if manager.active_panel(&context.tree) != id {
+                manager.switch_panel(&mut context.tree);
             }
             let Some((panel, frame)) = context.tree.get_mut::<Panel>(id) else {
                 return false;
@@ -514,15 +530,7 @@ fn main() -> ExitCode {
         .get(1)
         .map_or_else(|| left.clone(), |argument| resolve(argument));
 
-    let mut application = Application::new(Navigator {
-        manager: WidgetId::default(),
-    })
-    .with_title("Navigator")
-    .with_background(DESKTOP);
-    let manager = Manager::build(&mut application.context.tree, left, right);
-    application.hooks.manager = manager;
-    application.set_root(Some(manager));
-    match application.run() {
+    match Navigator::application(left, right).run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("nav: {error}");
@@ -532,41 +540,4 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(size: u64) -> DirEntry {
-        DirEntry {
-            name: "f".to_string(),
-            is_dir: false,
-            size,
-        }
-    }
-
-    #[test]
-    fn display_size_matches_python() {
-        assert_eq!(file(1023).display_size(), "    1023");
-        assert_eq!(file(1536).display_size(), "      2K");
-        assert_eq!(file(5 * 1024 * 1024).display_size(), "      5M");
-    }
-
-    #[test]
-    fn dot_dot_then_directories_then_files() {
-        let mut entries = [
-            file(1),
-            DirEntry {
-                name: "Zed".into(),
-                is_dir: true,
-                size: 0,
-            },
-            DirEntry {
-                name: "..".into(),
-                is_dir: true,
-                size: 0,
-            },
-        ];
-        entries.sort_by_key(DirEntry::sort_key);
-        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["..", "Zed", "f"]);
-    }
-}
+mod tests;
