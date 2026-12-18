@@ -26,7 +26,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9e640db05` "nav ported to style engine, navigator.nss file" (moved to navigator/styles). Next: `b388e1606` "moved nav.py entry to navigator/__main__.py".
+Last ported Python commit: `b388e1606` "moved nav.py entry to navigator/__main__.py" (no Rust counterpart). Next: `dba2f6223` "DOS Navigator palettes transformed to .nss theme files".
 
 ## Commands
 
@@ -57,4 +57,5 @@ own tests by depending on itself; navigator in its dev-dependencies):
 crossterm decodes input, so `test_input_parser.py` became `test_input.rs`: it feeds `from_crossterm` the event crossterm
 produces for each byte sequence (crossterm's parser is private). For what a fake cannot cover -- raw mode, real
 escape output, the real parser -- drive `nav` on a pty against the Python code at the same commit, comparing text
-and cell attributes (pyte from the Python venv).
+and cell attributes (pyte from the Python venv). Python's application is `navigator/__main__.py` from `b388e1606` on
+(run `python -m navigator` from an export of that commit; `nav.py` before it), the counterpart of `navigator/src/main.rs`.
