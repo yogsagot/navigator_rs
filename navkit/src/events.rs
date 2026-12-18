@@ -122,6 +122,15 @@ pub struct MouseEvent {
 }
 
 impl MouseEvent {
+    /// The same action, moved into another widget's coordinates.
+    pub fn translated(&self, dx: i32, dy: i32) -> MouseEvent {
+        MouseEvent {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..*self
+        }
+    }
+
     pub fn is_wheel(&self) -> bool {
         matches!(
             self.button,

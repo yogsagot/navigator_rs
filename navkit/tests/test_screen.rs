@@ -1,6 +1,6 @@
 //! Painting into the screen buffer and diffing it against the last frame.
 
-use navkit::screen::{ScreenBuffer, char_width, render_diff};
+use navkit::screen::{Cell, ScreenBuffer, Surface, char_width, render_diff};
 use navkit::style::{Color, DEFAULT_STYLE, RESET_SGR, Style};
 
 const RED: Style = Style {
@@ -226,4 +226,123 @@ fn wide_characters_are_emitted_once() {
     assert_eq!(output.matches('日').count(), 1);
     // The cursor already sits after the wide character: no move between.
     assert!(output.contains("日本"));
+}
+
+// -- views --------------------------------------------------------------------
+
+#[test]
+fn a_view_shifts_what_is_painted_through_it() {
+    let mut buffer = buffer(10, 3);
+    buffer.view(3, 1, 4, 2).draw_text(0, 0, "ab", RED, None);
+    assert_eq!(text_of(&buffer, 0), "          ");
+    assert_eq!(text_of(&buffer, 1), "   ab     ");
+}
+
+#[test]
+fn a_view_reports_its_own_size() {
+    let mut buffer = buffer(10, 3);
+    let view = buffer.view(3, 1, 4, 2);
+    assert_eq!((view.width(), view.height()), (4, 2));
+}
+
+#[test]
+fn a_view_clips_what_would_land_outside_it() {
+    let mut buffer = buffer(10, 1);
+    buffer.draw_text(0, 0, "..........", DEFAULT_STYLE, None);
+    // Twice as much text as there is room for.
+    buffer
+        .view(3, 0, 4, 1)
+        .draw_text(0, 0, "abcdefgh", DEFAULT_STYLE, None);
+    assert_eq!(text_of(&buffer, 0), "...abcd...");
+}
+
+#[test]
+fn a_view_ignores_paint_at_negative_coordinates() {
+    let mut buffer = buffer(6, 1);
+    buffer.draw_text(0, 0, "......", DEFAULT_STYLE, None);
+    buffer
+        .view(2, 0, 2, 1)
+        .draw_text(-2, 0, "xy", DEFAULT_STYLE, None);
+    assert_eq!(text_of(&buffer, 0), "......");
+}
+
+#[test]
+fn a_view_of_a_view_intersects_both_clips() {
+    let mut buffer = buffer(12, 1);
+    buffer.draw_text(0, 0, "............", DEFAULT_STYLE, None);
+    buffer
+        .view(2, 0, 6, 1)
+        .view(1, 0, 3, 1)
+        .draw_text(0, 0, "abcdef", DEFAULT_STYLE, None);
+    assert_eq!(text_of(&buffer, 0), "...abc......");
+}
+
+#[test]
+fn a_view_clips_a_fill() {
+    let mut buffer = buffer(8, 3);
+    buffer
+        .view(2, 1, 3, 1)
+        .fill(0, 0, 99, 99, '#', DEFAULT_STYLE);
+    assert_eq!(text_of(&buffer, 0), "        ");
+    assert_eq!(text_of(&buffer, 1), "  ###   ");
+    assert_eq!(text_of(&buffer, 2), "        ");
+}
+
+#[test]
+fn a_view_reads_through_to_the_buffer() {
+    let mut buffer = buffer(6, 1);
+    buffer.draw_text(4, 0, "z", RED, None);
+    let view = buffer.view(3, 0, 3, 1);
+    assert_eq!(view.get(1, 0), Cell::new('z', RED));
+    assert_eq!(view.get(9, 0), Cell::new(' ', DEFAULT_STYLE)); // outside the view
+}
+
+#[test]
+fn a_wide_character_cannot_spill_out_of_a_view() {
+    let mut buffer = buffer(6, 1);
+    buffer.draw_text(0, 0, "......", DEFAULT_STYLE, None);
+    // The last cell of the view has no room for the trailing half, so the
+    // neighbour keeps its own content rather than being half overwritten.
+    assert_eq!(
+        buffer.view(1, 0, 3, 1).set_cell(2, 0, '漢', DEFAULT_STYLE),
+        2
+    );
+    assert_eq!(text_of(&buffer, 0), "... .."); // the view's last cell went blank
+    assert_eq!(buffer.get(4, 0).text, "."); // and the neighbour is untouched
+}
+
+#[test]
+fn a_wide_character_fits_inside_a_view_with_room() {
+    let mut buffer = buffer(6, 1);
+    assert_eq!(
+        buffer.view(1, 0, 4, 1).set_cell(1, 0, '漢', DEFAULT_STYLE),
+        2
+    );
+    assert_eq!(buffer.get(2, 0).text, "漢");
+    assert_eq!(buffer.get(3, 0).text, ""); // the continuation cell
+}
+
+#[test]
+fn a_view_draws_a_box_in_its_own_coordinates() {
+    let mut buffer = buffer(8, 4);
+    buffer
+        .view(2, 1, 4, 3)
+        .draw_box(0, 0, 4, 3, DEFAULT_STYLE, false, None);
+    assert_eq!(text_of(&buffer, 0), "        ");
+    assert_eq!(text_of(&buffer, 1), "  ┌──┐  ");
+    assert_eq!(text_of(&buffer, 3), "  └──┘  ");
+}
+
+// -- the row prefilter --------------------------------------------------------
+
+#[test]
+fn an_untouched_row_is_not_re_emitted() {
+    let previous = buffer(6, 3);
+    let mut current = buffer(6, 3);
+    current.draw_text(0, 1, "x", DEFAULT_STYLE, None);
+    let output = render_diff(Some(&previous), &current);
+    // Only row 2 is addressed, and only its one changed cell is sent.
+    assert_eq!(output.matches("\x1b[").count(), 3); // position, style, final reset
+    assert!(output.contains("\x1b[2;1H"));
+    assert!(!output.contains("\x1b[1;1H") && !output.contains("\x1b[3;1H"));
 }

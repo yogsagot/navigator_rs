@@ -16,7 +16,7 @@ pub mod widget;
 
 pub use application::{AppContext, Application, Hooks, Waker};
 pub use events::{Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent};
-pub use screen::ScreenBuffer;
+pub use screen::{ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};
 pub use terminal::{Terminal, TerminalDevice};
 pub use widget::{Container, Frame, Tree, Widget, WidgetId};

@@ -11,7 +11,7 @@ use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, key, run_app};
 use navkit::{
     AppContext, Application, Event, Frame, Hooks, KeyEvent, MouseEvent, PasteEvent, ResizeEvent,
-    ScreenBuffer, Style, Tree, Widget, WidgetId,
+    Style, Surface, Tree, Widget, WidgetId,
 };
 
 /// An application on `terminal` whose root is `root`.
@@ -433,7 +433,7 @@ impl ReactingWidget {
 }
 
 impl Widget for ReactingWidget {
-    fn render(&self, _frame: &Frame, _buffer: &mut ScreenBuffer) {
+    fn render(&self, _frame: &Frame, _surface: &mut dyn Surface) {
         self.painted.borrow_mut().push(self.label.get_untracked());
     }
 

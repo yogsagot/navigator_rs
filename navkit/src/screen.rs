@@ -1,9 +1,16 @@
-//! The screen buffer.
+//! The screen buffer and the views widgets paint through.
 //!
 //! Widgets never write to the terminal.  They paint cells into a
-//! [`ScreenBuffer`], and once a frame is complete [`render_diff`] compares it
-//! against the previously flushed buffer and emits only the escape sequences
-//! needed to turn one into the other.
+//! [`Surface`], and once a frame is complete [`render_diff`] compares the
+//! finished [`ScreenBuffer`] against the previously flushed one and emits only
+//! the escape sequences needed to turn one into the other.
+//!
+//! There are two kinds of surface.  [`ScreenBuffer`] owns a grid of cells; a
+//! [`View`] owns nothing and forwards to another surface, shifting coordinates
+//! and clipping to a rectangle.  A widget is handed a view of its own area, so
+//! it paints from `0, 0` in its own size and physically cannot draw outside
+//! itself -- no widget needs to know where on the screen it ended up, and none
+//! can scribble on its neighbours.
 
 use std::fmt::Write;
 
@@ -50,6 +57,12 @@ pub fn char_width(char: char) -> i32 {
     if code < 0x20 || (0x7F..0xA0).contains(&code) {
         return 0;
     }
+    if code < 0x7F {
+        // Printable ASCII is always one cell and never combining.  Worth
+        // saying so: this runs for every character of every frame, and the
+        // table lookup below is far from free.
+        return 1;
+    }
     char.width().unwrap_or(0) as i32
 }
 
@@ -58,10 +71,199 @@ fn text_width(text: &str) -> i32 {
     text.chars().next().map_or(0, char_width)
 }
 
-/// A grid of cells that widgets render into.
+/// Somewhere a widget can paint, in its own coordinates.
 ///
-/// All drawing methods clip silently against the buffer's bounds, so a widget
-/// may paint at negative or oversized coordinates without checking first.
+/// Implementations provide [`Surface::get`], [`Surface::set_cell`] and
+/// [`Surface::fill`]; the rest is written in terms of those, so it works the
+/// same whether the cells are really there or the calls are being forwarded
+/// to a parent.
+///
+/// All drawing clips silently against `width` x `height`, so a widget may
+/// paint at negative or oversized coordinates without checking first.
+pub trait Surface {
+    /// The width of the area available, starting at `0`.
+    fn width(&self) -> i32;
+
+    /// The height of the area available, starting at `0`.
+    fn height(&self) -> i32;
+
+    /// Return the cell at `x`, `y`, or a blank cell if out of bounds.
+    fn get(&self, x: i32, y: i32) -> Cell;
+
+    /// Paint a single character and return how many cells it consumed.
+    fn set_cell(&mut self, x: i32, y: i32, char: char, style: Style) -> i32;
+
+    /// Fill a rectangle with `char`.
+    fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, char: char, style: Style);
+
+    /// A surface onto the `width` x `height` area at `x`, `y`.
+    ///
+    /// Painting through it is offset by `x`, `y` and clipped to the
+    /// rectangle, so what the caller sees is a surface of its own.  Views
+    /// nest: taking a view of a view intersects the two clips.
+    fn view(&mut self, x: i32, y: i32, width: i32, height: i32) -> View<'_> {
+        View::new(self.as_surface(), x, y, width, height)
+    }
+
+    /// This surface as a trait object; every implementation returns `self`.
+    /// It is what lets [`Surface::view`] work on a `&mut dyn Surface` too,
+    /// which is how every widget receives one.
+    fn as_surface(&mut self) -> &mut dyn Surface;
+
+    /// Paint `text` starting at `x`, `y`; return the cells consumed.
+    fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        style: Style,
+        max_width: Option<i32>,
+    ) -> i32 {
+        let limit = match max_width {
+            None => self.width() - x,
+            Some(max_width) => max_width.min(self.width() - x),
+        };
+        let mut used = 0;
+        for char in text.chars() {
+            let width = char_width(char);
+            if width == 0 {
+                continue;
+            }
+            if used + width > limit {
+                break;
+            }
+            self.set_cell(x + used, y, char, style);
+            used += width;
+        }
+        used
+    }
+
+    /// Draw a box frame, optionally filling its interior with `fill`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_box(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        style: Style,
+        double: bool,
+        fill: Option<char>,
+    ) {
+        if width < 2 || height < 2 {
+            return;
+        }
+        let [
+            top_left,
+            top_right,
+            bottom_left,
+            bottom_right,
+            horizontal,
+            vertical,
+        ] = if double { DOUBLE_BOX } else { SINGLE_BOX };
+        let right = x + width - 1;
+        let bottom = y + height - 1;
+        if let Some(fill) = fill {
+            self.fill(x + 1, y + 1, width - 2, height - 2, fill, style);
+        }
+        for col in x + 1..right {
+            self.set_cell(col, y, horizontal, style);
+            self.set_cell(col, bottom, horizontal, style);
+        }
+        for row in y + 1..bottom {
+            self.set_cell(x, row, vertical, style);
+            self.set_cell(right, row, vertical, style);
+        }
+        self.set_cell(x, y, top_left, style);
+        self.set_cell(right, y, top_right, style);
+        self.set_cell(x, bottom, bottom_left, style);
+        self.set_cell(right, bottom, bottom_right, style);
+    }
+}
+
+/// A shifted, clipped window onto another surface.
+///
+/// It holds no cells of its own, so handing one to every widget on every
+/// frame costs a borrow and nothing else -- there is no second copy of the
+/// screen to composite afterwards.
+pub struct View<'a> {
+    target: &'a mut dyn Surface,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+impl<'a> View<'a> {
+    pub fn new(target: &'a mut dyn Surface, x: i32, y: i32, width: i32, height: i32) -> View<'a> {
+        View {
+            target,
+            x,
+            y,
+            // The declared size, not what survives clipping against the
+            // target: a widget hanging off the edge of the screen should
+            // still lay its own contents out as though it were whole.
+            width: width.max(0),
+            height: height.max(0),
+        }
+    }
+
+    fn contains(&self, x: i32, y: i32) -> bool {
+        (0..self.width).contains(&x) && (0..self.height).contains(&y)
+    }
+}
+
+impl Surface for View<'_> {
+    fn as_surface(&mut self) -> &mut dyn Surface {
+        self
+    }
+
+    fn width(&self) -> i32 {
+        self.width
+    }
+
+    fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn get(&self, x: i32, y: i32) -> Cell {
+        if !self.contains(x, y) {
+            return Cell::blank();
+        }
+        self.target.get(self.x + x, self.y + y)
+    }
+
+    fn set_cell(&mut self, x: i32, y: i32, char: char, style: Style) -> i32 {
+        if !self.contains(x, y) {
+            return char_width(char).max(1);
+        }
+        if char_width(char) == 2 && x + 1 >= self.width {
+            // The trailing half would land on whatever is beside this
+            // widget, so show a blank rather than let it escape -- the same
+            // bargain ScreenBuffer makes at the edge of the screen.
+            self.target.set_cell(self.x + x, self.y + y, ' ', style);
+            return 2;
+        }
+        self.target.set_cell(self.x + x, self.y + y, char, style)
+    }
+
+    fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, char: char, style: Style) {
+        let (left, top) = (x.max(0), y.max(0));
+        let (right, bottom) = ((x + width).min(self.width), (y + height).min(self.height));
+        if right > left && bottom > top {
+            self.target.fill(
+                self.x + left,
+                self.y + top,
+                right - left,
+                bottom - top,
+                char,
+                style,
+            );
+        }
+    }
+}
+
+/// A grid of cells: the surface a whole frame is composed in.
 #[derive(Debug, Clone)]
 pub struct ScreenBuffer {
     pub width: i32,
@@ -103,20 +305,47 @@ impl ScreenBuffer {
         }
     }
 
+    fn cell(&self, x: i32, y: i32) -> Option<&Cell> {
+        self.index(x, y).map(|index| &self.cells[index])
+    }
+
+    /// Make this buffer an independent copy of `other`.
+    pub fn copy_from(&mut self, other: &ScreenBuffer) {
+        self.width = other.width;
+        self.height = other.height;
+        self.cells.clone_from(&other.cells);
+    }
+
+    /// The cells of row `y`.
+    fn row(&self, y: i32) -> &[Cell] {
+        let start = (y * self.width) as usize;
+        &self.cells[start..start + self.width as usize]
+    }
+}
+
+impl Surface for ScreenBuffer {
+    fn as_surface(&mut self) -> &mut dyn Surface {
+        self
+    }
+
+    fn width(&self) -> i32 {
+        self.width
+    }
+
+    fn height(&self) -> i32 {
+        self.height
+    }
+
     /// Return the cell at `x`, `y`, or a blank cell if out of bounds.
-    pub fn get(&self, x: i32, y: i32) -> Cell {
+    fn get(&self, x: i32, y: i32) -> Cell {
         match self.index(x, y) {
             Some(index) => self.cells[index].clone(),
             None => Cell::blank(),
         }
     }
 
-    fn cell(&self, x: i32, y: i32) -> Option<&Cell> {
-        self.index(x, y).map(|index| &self.cells[index])
-    }
-
     /// Paint a single character and return how many cells it consumed.
-    pub fn set_cell(&mut self, x: i32, y: i32, char: char, style: Style) -> i32 {
+    fn set_cell(&mut self, x: i32, y: i32, char: char, style: Style) -> i32 {
         let width = char_width(char);
         let Some(index) = self.index(x, y) else {
             return width.max(1);
@@ -137,92 +366,16 @@ impl ScreenBuffer {
         width
     }
 
-    /// Paint `text` starting at `x`, `y`; return the cells consumed.
-    pub fn draw_text(
-        &mut self,
-        x: i32,
-        y: i32,
-        text: &str,
-        style: Style,
-        max_width: Option<i32>,
-    ) -> i32 {
-        let limit = match max_width {
-            None => self.width - x,
-            Some(max_width) => max_width.min(self.width - x),
-        };
-        let mut used = 0;
-        for char in text.chars() {
-            let width = char_width(char);
-            if width == 0 {
-                continue;
-            }
-            if used + width > limit {
-                break;
-            }
-            self.set_cell(x + used, y, char, style);
-            used += width;
-        }
-        used
-    }
-
-    /// Fill a rectangle with `char`.
-    pub fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, char: char, style: Style) {
-        let cell = Cell::new(char, style);
-        for row in y.max(0)..(y + height).min(self.height) {
-            for col in x.max(0)..(x + width).min(self.width) {
-                let index = (row * self.width + col) as usize;
-                self.cells[index] = cell.clone();
-            }
-        }
-    }
-
-    /// Draw a box frame, optionally filling its interior with `fill`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_box(
-        &mut self,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        style: Style,
-        double: bool,
-        fill: Option<char>,
-    ) {
-        if width < 2 || height < 2 {
+    fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, char: char, style: Style) {
+        let (left, right) = (x.max(0), (x + width).min(self.width));
+        if right <= left {
             return;
         }
-        let [
-            top_left,
-            top_right,
-            bottom_left,
-            bottom_right,
-            horizontal,
-            vertical,
-        ] = if double { DOUBLE_BOX } else { SINGLE_BOX };
-        let right = x + width - 1;
-        let bottom = y + height - 1;
-        if let Some(fill) = fill {
-            self.fill(x + 1, y + 1, width - 2, height - 2, fill, style);
+        let cell = Cell::new(char, style);
+        for row in y.max(0)..(y + height).min(self.height) {
+            let start = (row * self.width) as usize;
+            self.cells[start + left as usize..start + right as usize].fill(cell.clone());
         }
-        for col in x + 1..right {
-            self.set_cell(col, y, horizontal, style);
-            self.set_cell(col, bottom, horizontal, style);
-        }
-        for row in y + 1..bottom {
-            self.set_cell(x, row, vertical, style);
-            self.set_cell(right, row, vertical, style);
-        }
-        self.set_cell(x, y, top_left, style);
-        self.set_cell(right, y, top_right, style);
-        self.set_cell(x, bottom, bottom_left, style);
-        self.set_cell(right, bottom, bottom_right, style);
-    }
-
-    /// Make this buffer an independent copy of `other`.
-    pub fn copy_from(&mut self, other: &ScreenBuffer) {
-        self.width = other.width;
-        self.height = other.height;
-        self.cells.clone_from(&other.cells);
     }
 }
 
@@ -230,6 +383,10 @@ impl ScreenBuffer {
 ///
 /// Passing `None` -- or a buffer of a different size, as happens right after
 /// a resize -- forces a full repaint.
+///
+/// Most frames change a handful of rows, so each row is first compared whole:
+/// one slice comparison rules out a row that nobody touched, and only the
+/// survivors are walked cell by cell.
 pub fn render_diff(previous: Option<&ScreenBuffer>, current: &ScreenBuffer) -> String {
     let previous = previous
         .filter(|previous| previous.width == current.width && previous.height == current.height);
@@ -244,6 +401,14 @@ pub fn render_diff(previous: Option<&ScreenBuffer>, current: &ScreenBuffer) -> S
     let mut cursor: Option<(i32, i32)> = None;
 
     for y in 0..current.height {
+        if let Some(previous) = previous
+            && previous.row(y) == current.row(y)
+        {
+            // Nothing on this row moved.  Skipping it is safe: emitting
+            // nothing leaves the terminal's cursor and pending SGR exactly
+            // where the rows above left them.
+            continue;
+        }
         let mut x = 0;
         while x < current.width {
             let cell = current.cell(x, y).expect("within bounds");

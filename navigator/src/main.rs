@@ -14,8 +14,8 @@ use navkit::reactive::{Computed, Reactive, effect};
 use navkit::style::{BLACK, BLUE, CYAN, LIGHT_CYAN, RED, WHITE};
 use navkit::widget::Geometry;
 use navkit::{
-    AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent,
-    ScreenBuffer, Style, Tree, Widget, WidgetId,
+    AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Style,
+    Surface, Tree, Widget, WidgetId,
 };
 
 const PANEL: Style = Style::new(LIGHT_CYAN, BLUE);
@@ -303,28 +303,24 @@ impl Panel {
 
     // -- painting ------------------------------------------------------------
 
-    fn render_title(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
+    fn render_title(&self, frame: &Frame, surface: &mut dyn Surface) {
         let label = self.title_text.get();
         let style = if self.active.get() {
             PANEL_TITLE
         } else {
             PANEL_TITLE_DIM
         };
-        let x = frame.x + ((frame.width - char_count(&label)) / 2).max(1);
-        buffer.draw_text(x, frame.y, &label, style, None);
+        let x = ((frame.width - char_count(&label)) / 2).max(1);
+        surface.draw_text(x, 0, &label, style, None);
     }
 
-    fn render_entries(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
+    fn render_entries(&self, frame: &Frame, surface: &mut dyn Surface) {
         if let Some(error) = self.error.get() {
-            buffer.draw_text(
-                frame.x + 2,
-                frame.y + 2,
-                &error,
-                PANEL_TEXT,
-                Some(frame.width - 4),
-            );
+            surface.draw_text(2, 2, &error, PANEL_TEXT, Some(frame.width - 4));
             return;
         }
+        // Still an explicit limit: the name stops where the size column
+        // begins, which is nearer than the edge the surface would clip at.
         let (name_width, scroll, cursor, active) = (
             self.name_width.get(),
             self.scroll.get(),
@@ -348,43 +344,37 @@ impl Panel {
                 } else {
                     PANEL_TEXT
                 };
-                let y = frame.y + 1 + row;
+                let y = 1 + row;
                 if selected {
-                    buffer.fill(frame.x + 1, y, frame.width - 2, 1, ' ', style);
+                    surface.fill(1, y, frame.width - 2, 1, ' ', style);
                 }
-                buffer.draw_text(frame.x + 1, y, &entry.name, style, Some(name_width));
-                buffer.draw_text(
-                    frame.x + frame.width - 9,
-                    y,
-                    &entry.display_size(),
-                    style,
-                    Some(8),
-                );
+                surface.draw_text(1, y, &entry.name, style, Some(name_width));
+                surface.draw_text(frame.width - 9, y, &entry.display_size(), style, Some(8));
             }
         });
     }
 
-    fn render_footer(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
+    fn render_footer(&self, frame: &Frame, surface: &mut dyn Surface) {
         let summary = self.footer_text.get();
-        let x = frame.x + ((frame.width - char_count(&summary)) / 2).max(1);
-        buffer.draw_text(x, frame.y + frame.height - 1, &summary, PANEL, None);
+        let x = ((frame.width - char_count(&summary)) / 2).max(1);
+        surface.draw_text(x, frame.height - 1, &summary, PANEL, None);
     }
 }
 
 impl Widget for Panel {
-    fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        buffer.draw_box(
-            frame.x,
-            frame.y,
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.draw_box(
+            0,
+            0,
             frame.width,
             frame.height,
             PANEL,
             self.active.get(),
             Some(' '),
         );
-        self.render_title(frame, buffer);
-        self.render_entries(frame, buffer);
-        self.render_footer(frame, buffer);
+        self.render_title(frame, surface);
+        self.render_entries(frame, surface);
+        self.render_footer(frame, surface);
     }
 }
 
@@ -392,13 +382,13 @@ impl Widget for Panel {
 struct MenuBar;
 
 impl Widget for MenuBar {
-    fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        buffer.fill(frame.x, frame.y, frame.width, 1, ' ', MENU);
-        let mut column = frame.x + 1;
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.fill(0, 0, frame.width, 1, ' ', MENU);
+        let mut column = 1;
         for item in MENU_ITEMS {
             let (hotkey, rest) = item.split_at(1);
-            buffer.draw_text(column, frame.y, hotkey, MENU_HOTKEY, None);
-            buffer.draw_text(column + 1, frame.y, rest, MENU, None);
+            surface.draw_text(column, 0, hotkey, MENU_HOTKEY, None);
+            surface.draw_text(column + 1, 0, rest, MENU, None);
             column += char_count(item) + 2;
         }
     }
@@ -408,21 +398,21 @@ impl Widget for MenuBar {
 struct KeyBar;
 
 impl Widget for KeyBar {
-    fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        buffer.fill(frame.x, frame.y, frame.width, 1, ' ', KEYBAR_LABEL);
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.fill(0, 0, frame.width, 1, ' ', KEYBAR_LABEL);
         let slot = (frame.width / FUNCTION_KEYS.len() as i32).max(3);
         for (index, label) in FUNCTION_KEYS.iter().enumerate() {
-            let column = frame.x + index as i32 * slot;
-            if column >= frame.x + frame.width {
+            let column = index as i32 * slot;
+            if column >= frame.width {
                 break;
             }
             let number = (index + 1).to_string();
             let number_width = char_count(&number);
-            buffer.draw_text(column, frame.y, &number, KEYBAR_NUMBER, None);
+            surface.draw_text(column, 0, &number, KEYBAR_NUMBER, None);
             let label_width = (slot - number_width).max(0) as usize;
-            buffer.draw_text(
+            surface.draw_text(
                 column + number_width,
-                frame.y,
+                0,
                 &format!("{label:<label_width$}"),
                 KEYBAR_LABEL,
                 Some(slot - number_width),
@@ -523,8 +513,8 @@ impl Manager {
 }
 
 impl Widget for Manager {
-    fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        buffer.fill(frame.x, frame.y, frame.width, frame.height, ' ', DESKTOP);
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.fill(0, 0, frame.width, frame.height, ' ', DESKTOP);
     }
 }
 

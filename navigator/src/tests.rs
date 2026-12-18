@@ -12,7 +12,9 @@ use navkit::events::{MouseAction, MouseButton};
 use navkit::style::DEFAULT_STYLE;
 use navkit::testing::{FakeTerminal, key, run_app, settle};
 use navkit::widget::Geometry;
-use navkit::{Application, Frame, KeyEvent, MouseEvent, ScreenBuffer, Tree, Widget, WidgetId};
+use navkit::{
+    Application, Frame, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget, WidgetId,
+};
 use tempfile::TempDir;
 
 use super::{DirEntry, Manager, Navigator, Panel};

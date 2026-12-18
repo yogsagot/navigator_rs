@@ -9,7 +9,8 @@ use navkit::events::{MouseAction, MouseButton};
 use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::{
-    Application, Container, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style, Tree, WidgetId,
+    Application, Container, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style, Surface, Tree,
+    Widget, WidgetId,
 };
 
 fn frame(x: i32, y: i32, width: i32, height: i32) -> Frame {
@@ -175,7 +176,8 @@ fn mouse_goes_to_the_widget_under_the_pointer() {
     let left = tree.insert_child(parent, RecordingWidget::default(), frame(0, 0, 5, 10));
     let right = tree.insert_child(parent, RecordingWidget::default(), frame(5, 0, 5, 10));
     tree.dispatch_mouse(parent, &click(7, 2));
-    assert_eq!(recording(&tree, right).mice, [(7, 2)]);
+    // Column 7 of the parent is column 2 of the right-hand child.
+    assert_eq!(recording(&tree, right).mice, [(2, 2)]);
     assert!(recording(&tree, left).mice.is_empty());
 }
 
@@ -298,4 +300,75 @@ fn reparenting_re_evaluates_a_binding() {
     assert_eq!(tree.frame(child).width, 10);
     tree.add(second, child);
     assert_eq!(tree.frame(child).width, 30);
+}
+
+/// Paints `text` at its own `0, 0`.
+struct Label(&'static str);
+
+impl Widget for Label {
+    fn render(&self, _frame: &Frame, surface: &mut dyn Surface) {
+        surface.draw_text(0, 0, self.0, DEFAULT_STYLE, None);
+    }
+}
+
+/// Tries to fill far more than its own area.
+struct Greedy;
+
+impl Widget for Greedy {
+    fn render(&self, _frame: &Frame, surface: &mut dyn Surface) {
+        surface.fill(-5, -5, 99, 99, '#', DEFAULT_STYLE);
+    }
+}
+
+fn rows(buffer: &ScreenBuffer) -> Vec<String> {
+    (0..buffer.height)
+        .map(|y| {
+            (0..buffer.width)
+                .map(|x| buffer.get(x, y).text.to_string())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_widget_paints_in_its_own_coordinates() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, frame(0, 0, 6, 2));
+    tree.insert_child(root, Label("X"), frame(4, 1, 1, 1));
+    let mut buffer = ScreenBuffer::new(6, 2, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    // The widget asked for 0, 0 and landed where it was placed.
+    assert_eq!(buffer.get(4, 1).text, "X");
+    assert_eq!(buffer.get(0, 0).text, " ");
+}
+
+#[test]
+fn a_widget_cannot_paint_outside_itself() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, frame(0, 0, 8, 3));
+    tree.insert_child(root, Greedy, frame(2, 1, 3, 1));
+    let mut buffer = ScreenBuffer::new(8, 3, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    assert_eq!(rows(&buffer), ["        ", "  ###   ", "        "]);
+}
+
+#[test]
+fn a_grandchild_is_placed_relative_to_its_parent() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, frame(0, 0, 10, 3));
+    let middle = tree.insert_child(root, Container, frame(3, 1, 6, 2));
+    tree.insert_child(middle, Label("*"), frame(2, 0, 1, 1));
+    let mut buffer = ScreenBuffer::new(10, 3, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    assert_eq!(buffer.get(5, 1).text, "*"); // 3 + 2 across, 1 + 0 down
+}
+
+#[test]
+fn a_mouse_position_is_relative_to_the_widget_that_handles_it() {
+    let mut tree = Tree::new();
+    let root = tree.insert(RecordingWidget::default(), frame(0, 0, 10, 6));
+    let middle = tree.insert_child(root, RecordingWidget::default(), frame(3, 1, 6, 4));
+    let leaf = tree.insert_child(middle, RecordingWidget::default(), frame(2, 1, 2, 2));
+    tree.dispatch_mouse(root, &click(6, 3));
+    assert_eq!(recording(&tree, leaf).mice, [(1, 1)]); // 6 - 3 - 2 across, 3 - 1 - 1 down
 }

@@ -13,13 +13,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   Dependencies point one way only. The `navml` crate is added at the first Python commit that puts code in `navml/`.
 - Allowed crates where std falls short: crossterm (raw mode, size, input decoding), tokio (event loop), unicode-width,
   slotmap, compact_str. Escape sequences that are written out stay hand-written, as in Python.
-- Widget tree: an arena (`navkit::widget::Tree`) keyed by `WidgetId`. Shared state (geometry, style, visibility)
-  lives in `Frame`; a widget's own state is a `Box<dyn Widget>`, reached with `tree.get/get_mut::<T>(id)`.
+- Widget tree: an arena (`navkit::widget::Tree`) keyed by `WidgetId`. Shared state (geometry, style, visibility,
+  parent) is reactive, in a `Copy` `Geometry` (`tree.geometry(id)`; `tree.frame(id)` is a plain snapshot); a widget's
+  own state is a `Box<dyn Widget>`, reached with `tree.get/get_mut::<T>(id)`. Widgets paint from `0, 0` into a
+  `&mut dyn Surface` (a `View` clipped to their area); positions are relative to the parent.
   Python's application subclass becomes an implementation of `navkit::Hooks`.
 
 ## Progress
 
-Last ported Python commit: `5178fd255` "Reactive properties". Next: `1da6f3120` "Widget surface".
+Last ported Python commit: `1da6f3120` "Widget surface". Next: `048bfdba0` "bind()".
 
 ## Commands
 

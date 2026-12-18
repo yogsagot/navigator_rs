@@ -1,8 +1,12 @@
 //! The widget base.
 //!
 //! A widget owns a rectangle of the screen and knows how to paint it.  It
-//! never touches the terminal: [`Widget::render`] receives the
-//! [`ScreenBuffer`] the frame is being composed in.
+//! never touches the terminal, and it never learns where on the screen it is:
+//! [`Widget::render`] receives a [`Surface`] covering the widget's own area,
+//! so it paints from `0, 0` in its own `width` x `height` and anything it
+//! aims outside itself is clipped away.  Positions -- `x`, `y` and the
+//! coordinates a [`MouseEvent`] carries -- are relative to the parent, not to
+//! the terminal.  Only the root sits in screen coordinates, at the origin.
 //!
 //! Widgets live in a [`Tree`], an arena addressed by [`WidgetId`].  The tree
 //! keeps what every widget has -- parent, children, and the [`Geometry`]
@@ -23,7 +27,7 @@ use slotmap::{SlotMap, new_key_type};
 
 use crate::events::{KeyEvent, MouseEvent};
 use crate::reactive::{Reactive, revision};
-use crate::screen::ScreenBuffer;
+use crate::screen::Surface;
 use crate::style::{DEFAULT_STYLE, Style};
 
 new_key_type! {
@@ -66,7 +70,7 @@ impl Frame {
         }
     }
 
-    /// True if screen position `x`, `y` falls inside this frame.
+    /// True if `x`, `y` -- in the parent's coordinates -- is inside this.
     pub fn contains(&self, x: i32, y: i32) -> bool {
         (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
     }
@@ -145,8 +149,12 @@ impl Geometry {
 /// Every method has a default, so a plain container is `struct Box; impl
 /// Widget for Box {}`.
 pub trait Widget: Any {
-    /// Paint this widget -- but not its children -- into `buffer`.
-    fn render(&self, _frame: &Frame, _buffer: &mut ScreenBuffer) {}
+    /// Paint this widget -- but not its children -- into `surface`.
+    ///
+    /// `surface` covers exactly this widget, so paint from `0, 0`; there is
+    /// no need to add `frame.x` and `frame.y`, and no way to reach a sibling.
+    /// `frame` gives the widget's size and style.
+    fn render(&self, _frame: &Frame, _surface: &mut dyn Surface) {}
 
     /// Fit this widget into `width` x `height`.
     ///
@@ -337,17 +345,22 @@ impl Tree {
     }
 
     /// Paint `id` and then, on top of it, its children.
-    pub fn render_tree(&self, id: WidgetId, buffer: &mut ScreenBuffer) {
+    ///
+    /// `surface` covers the parent, so the first thing to do is narrow it to
+    /// this widget.  Children are then painted through that, which is what
+    /// keeps every widget's coordinates relative to the one above it.
+    pub fn render_tree(&self, id: WidgetId, surface: &mut dyn Surface) {
         let node = &self.nodes[id];
         let frame = node.geometry.frame();
         if !frame.visible {
             return;
         }
+        let mut own = surface.view(frame.x, frame.y, frame.width, frame.height);
         if let Some(widget) = &node.behaviour {
-            widget.render(&frame, buffer);
+            widget.render(&frame, &mut own);
         }
         for &child in &node.children {
-            self.render_tree(child, buffer);
+            self.render_tree(child, &mut own);
         }
     }
 
@@ -398,17 +411,24 @@ impl Tree {
     }
 
     /// Offer a mouse action to the child under the pointer, then to `id`.
+    ///
+    /// `event` arrives in the parent's coordinates -- the same ones `id`'s
+    /// `x` and `y` are in -- and is shifted into `id`'s own before going any
+    /// further, so [`Widget::on_mouse`] always sees a position relative to
+    /// the widget handling it.
     pub fn dispatch_mouse(&mut self, id: WidgetId, event: &MouseEvent) -> bool {
+        let geometry = self.nodes[id].geometry;
+        let local = event.translated(-geometry.x.get(), -geometry.y.get());
         for child in self.nodes[id].children.clone().into_iter().rev() {
             let frame = self.nodes[child].geometry.frame();
             if frame.visible
-                && frame.contains(event.x, event.y)
-                && self.dispatch_mouse(child, event)
+                && frame.contains(local.x, local.y)
+                && self.dispatch_mouse(child, &local)
             {
                 return true;
             }
         }
-        self.with_widget(id, |widget, tree| widget.on_mouse(id, tree, event))
+        self.with_widget(id, |widget, tree| widget.on_mouse(id, tree, &local))
             .unwrap_or(false)
     }
 }

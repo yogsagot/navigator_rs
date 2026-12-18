@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::application::{AppContext, Application, Hooks};
 use crate::events::{Event, KeyEvent, MouseEvent};
-use crate::screen::ScreenBuffer;
+use crate::screen::Surface;
 use crate::terminal::TerminalDevice;
 use crate::widget::{Frame, Tree, Widget, WidgetId};
 
@@ -128,17 +128,11 @@ impl Default for RecordingWidget {
 }
 
 impl Widget for RecordingWidget {
-    fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         self.renders.set(self.renders.get() + 1);
         if let Some(fill) = self.fill {
-            buffer.fill(
-                frame.x,
-                frame.y,
-                frame.width,
-                frame.height,
-                fill,
-                frame.style,
-            );
+            // From 0, 0: the surface already covers exactly this widget.
+            surface.fill(0, 0, frame.width, frame.height, fill, frame.style);
         }
     }
 
