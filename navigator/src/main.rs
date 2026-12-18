@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use navkit::capabilities::{TerminalInfo, VGA_PALETTE};
 use navkit::reactive::{Computed, Reactive, effect};
 use navkit::stylesheet::{
     Source, Stylesheet, StylesheetError, Value, parse_value, read, register_property,
 };
+use navkit::terminal::{Terminal, is_a_tty};
 use navkit::widget::Geometry;
 use navkit::{
     AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Style,
@@ -717,7 +719,9 @@ fn resolve(argument: &str) -> PathBuf {
         .unwrap_or(path)
 }
 
-const USAGE: &str = "usage: nav [-h] [--theme NAME] [--list-themes] [left] [right]";
+const USAGE: &str = "\
+usage: nav [-h] [--theme NAME] [--list-themes] [--palette {dos,terminal}]
+           [--reprogram-palette] [left] [right]";
 
 const HELP: &str = "\
 Navigator -- a recreation of DOS Navigator for POSIX terminals.
@@ -729,7 +733,15 @@ positional arguments:
 options:
   -h, --help     show this help message and exit
   --theme NAME   a colour scheme from navigator/styles/themes (default: default)
-  --list-themes  print the theme names and exit";
+  --list-themes  print the theme names and exit
+  --palette {dos,terminal}
+                 what a colour name in a theme means: the VGA register
+                 value DOS Navigator asked for (default), or whatever the
+                 terminal's own scheme paints for it
+  --reprogram-palette
+                 rewrite the terminal's sixteen colour registers to the DOS
+                 palette for as long as Navigator runs -- the only thing
+                 that helps on a terminal that names no other colours";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -738,6 +750,9 @@ struct Arguments {
     right: Option<String>,
     theme: Option<String>,
     list_themes: bool,
+    /// `--palette`: `Some(true)` for `dos`, `Some(false)` for `terminal`.
+    is_dos_palette: Option<bool>,
+    reprogram_palette: bool,
     help: bool,
 }
 
@@ -751,6 +766,14 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
         match argument.as_str() {
             "-h" | "--help" => parsed.help = true,
             "--list-themes" => parsed.list_themes = true,
+            "--reprogram-palette" => parsed.reprogram_palette = true,
+            "--palette" => match rest.next() {
+                Some(choice) => parsed.is_dos_palette = Some(palette_choice(choice)?),
+                None => return Err("argument --palette: expected one argument".to_string()),
+            },
+            option if option.starts_with("--palette=") => {
+                parsed.is_dos_palette = Some(palette_choice(&option["--palette=".len()..])?);
+            }
             "--theme" => match rest.next() {
                 Some(theme) => parsed.theme = Some(theme.clone()),
                 None => return Err("argument --theme: expected one argument".to_string()),
@@ -775,6 +798,17 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
     parsed.left = positional.next();
     parsed.right = positional.next();
     Ok(parsed)
+}
+
+/// `--palette`'s value: `dos` pins the VGA registers, `terminal` does not.
+fn palette_choice(choice: &str) -> Result<bool, String> {
+    match choice {
+        "dos" => Ok(true),
+        "terminal" => Ok(false),
+        _ => Err(format!(
+            "argument --palette: invalid choice: '{choice}' (choose from 'dos', 'terminal')"
+        )),
+    }
 }
 
 /// Report a command-line mistake the way argparse does, with status 2.
@@ -811,7 +845,21 @@ fn main() -> ExitCode {
         .as_deref()
         .map_or_else(|| left.clone(), resolve);
 
+    // A theme that names its colours is transcribing a palette that left the
+    // VGA registers alone, so `blue` means the value that adapter held and
+    // not whatever this terminal calls blue -- which is why Navigator pins by
+    // default where navkit, knowing nothing of DOS, does not.  Precedence runs
+    // flag, then NAVKIT_PALETTE, then that default; `detect` handles the last
+    // two, and an explicit flag is applied over its answer.
+    let mut info = TerminalInfo::detect(is_a_tty(), Some(VGA_PALETTE));
+    if let Some(is_dos) = arguments.is_dos_palette {
+        info.palette = is_dos.then_some(VGA_PALETTE);
+    }
+    let terminal =
+        Terminal::with_info(true, info).reprogramming_palette(arguments.reprogram_palette);
+
     let outcome = Navigator::application(left, right, scheme)
+        .map(|application| application.with_terminal(terminal))
         .map_err(|error| error.to_string())
         .and_then(|mut application| application.run().map_err(|error| error.to_string()));
     match outcome {

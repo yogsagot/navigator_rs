@@ -47,6 +47,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
+use crate::capabilities::Palette;
 use crate::events::{Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
@@ -242,6 +243,21 @@ impl<H: Hooks> Application<H> {
     /// Use the real tty, with mouse reporting on or off.
     pub fn with_mouse(self, mouse: bool) -> Self {
         self.with_terminal(Terminal::new(mouse))
+    }
+
+    /// Use the real tty, stating the preferences for it: mouse reporting,
+    /// what a palette index means, and whether to rewrite the terminal's own
+    /// colour registers while running.  A caller handing in its own terminal
+    /// with [`Application::with_terminal`] has already stated them.
+    pub fn with_terminal_preferences(
+        self,
+        mouse: bool,
+        palette: Option<Palette>,
+        reprogram_palette: bool,
+    ) -> Self {
+        self.with_terminal(
+            Terminal::detected(mouse, palette).reprogramming_palette(reprogram_palette),
+        )
     }
 
     /// Draw on `terminal` instead of the real tty -- what tests do.

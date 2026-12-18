@@ -690,4 +690,25 @@ fn the_command_line_reads_like_argparse() {
     assert!(arguments(&["--theme"]).is_err());
     assert!(arguments(&["--colour"]).is_err());
     assert!(arguments(&["a", "b", "c"]).is_err());
+
+    // What a colour name means: unsaid is the DOS registers, decided later.
+    assert_eq!(arguments(&[]).unwrap().is_dos_palette, None);
+    assert_eq!(
+        arguments(&["--palette", "dos"]).unwrap().is_dos_palette,
+        Some(true)
+    );
+    assert_eq!(
+        arguments(&["--palette=terminal"]).unwrap().is_dos_palette,
+        Some(false)
+    );
+    assert_eq!(
+        arguments(&["--palette", "vga"]).unwrap_err(),
+        "argument --palette: invalid choice: 'vga' (choose from 'dos', 'terminal')"
+    );
+    assert!(arguments(&["--palette"]).is_err());
+    assert!(
+        arguments(&["--reprogram-palette"])
+            .unwrap()
+            .reprogram_palette
+    );
 }

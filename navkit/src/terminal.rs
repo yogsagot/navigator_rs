@@ -5,12 +5,13 @@
 //! [`from_crossterm`] turns what it reports into [`crate::events`] values
 //! with navkit's own key names.
 
+use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Mutex, Once};
 
 use crossterm::event as ct;
 
-use crate::capabilities::TerminalInfo;
+use crate::capabilities::{Palette, TerminalInfo};
 use crate::events::{
     Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent,
 };
@@ -28,6 +29,21 @@ pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 pub const PASTE_ON: &str = "\x1b[?2004h";
 pub const PASTE_OFF: &str = "\x1b[?2004l";
 pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
+// OSC 4 rewrites one of the sixteen colour registers, OSC 104 with no argument
+// puts all of them back.  This is the terminal's answer to what a DOS palette
+// did to the VGA DAC, and the only way to reach a terminal that names nothing
+// but the sixteen: pinning a colour cannot help when the terminal has no way
+// to be told what the colour is.
+pub const PALETTE_RESET: &str = "\x1b]104\x1b\\";
+
+/// The OSC 4 sequences setting the terminal's colour registers to `palette`.
+pub fn palette_sgr(palette: &Palette) -> String {
+    let mut out = String::new();
+    for (index, (r, g, b)) in palette.iter().enumerate() {
+        let _ = write!(out, "\x1b]4;{index};rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\");
+    }
+    out
+}
 
 /// What [`Terminal::stop`] would write for the terminal started last, for
 /// the panic hook, which cannot reach the terminal object.  Set by `start`,
@@ -76,6 +92,12 @@ pub struct Terminal {
     /// Asked for only if wanted *and* supported: a caller says whether it
     /// wants mouse input at all, `info` says whether asking is any use.
     pub mouse: bool,
+    /// Whether to rewrite the terminal's own sixteen colour registers, so
+    /// that even a terminal naming nothing else paints the pinned palette.
+    /// Off by default: it changes colours outside this application's cells
+    /// for as long as it runs, and a process killed outright leaves them
+    /// changed until something resets them.
+    pub reprogram_palette: bool,
     /// Where output goes instead of stdout; such a terminal is never a tty.
     output: Option<Box<dyn Write>>,
     started: bool,
@@ -86,8 +108,13 @@ pub struct Terminal {
 impl Terminal {
     /// The process's own tty, its capabilities read from the environment.
     pub fn new(mouse: bool) -> Terminal {
-        let info = TerminalInfo::detect(stdio_is_tty());
-        Terminal::with_info(mouse, info)
+        Terminal::detected(mouse, None)
+    }
+
+    /// The process's own tty, its capabilities read from the environment
+    /// with `palette` as the caller's own answer to what an index means.
+    pub fn detected(mouse: bool, palette: Option<Palette>) -> Terminal {
+        Terminal::with_info(mouse, TerminalInfo::detect(is_a_tty(), palette))
     }
 
     /// The process's own tty, with `info` stated rather than detected.
@@ -95,6 +122,7 @@ impl Terminal {
         Terminal {
             info,
             mouse: mouse && info.mouse,
+            reprogram_palette: false,
             output: None,
             started: false,
             raw: false,
@@ -110,12 +138,23 @@ impl Terminal {
         terminal
     }
 
+    /// Rewrite the terminal's colour registers while running, if `reprogram`
+    /// -- and only if there is a palette to write and a screen of our own to
+    /// write it for.
+    pub fn reprogramming_palette(mut self, reprogram: bool) -> Terminal {
+        self.reprogram_palette = reprogram && self.info.palette.is_some() && self.info.alt_screen;
+        self
+    }
+
     /// Everything [`Terminal::start`] turned on, turned off in the reverse
     /// order.  Each is guarded by the same flag, so a feature that was never
     /// asked for is never cancelled either -- sending the reset regardless
     /// would be harmless on a real terminal and noise in a pipe.
     fn restore_sequence(&self) -> String {
         let mut out = String::new();
+        if self.reprogram_palette {
+            out.push_str(PALETTE_RESET);
+        }
         if self.info.bracketed_paste {
             out.push_str(PASTE_OFF);
         }
@@ -131,13 +170,18 @@ impl Terminal {
 }
 
 /// True if both standard input and output are a terminal.
-fn stdio_is_tty() -> bool {
+///
+/// A free function and not only [`TerminalDevice::is_tty`], because the answer
+/// is wanted *before* a terminal exists: an application that states its own
+/// capabilities has to call [`TerminalInfo::detect`] first, and that needs to
+/// know.
+pub fn is_a_tty() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
 impl TerminalDevice for Terminal {
     fn is_tty(&self) -> bool {
-        self.output.is_none() && stdio_is_tty()
+        self.output.is_none() && is_a_tty()
     }
 
     /// Current `(columns, lines)`, falling back to 80x24.
@@ -175,6 +219,11 @@ impl TerminalDevice for Terminal {
         }
         if self.info.bracketed_paste {
             self.write(PASTE_ON);
+        }
+        if self.reprogram_palette
+            && let Some(palette) = self.info.palette
+        {
+            self.write(&palette_sgr(&palette));
         }
         self.flush();
     }

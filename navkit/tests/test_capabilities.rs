@@ -1,23 +1,36 @@
 //! What the terminal supports, and what the renderer does about it.
 //!
-//! The colour tests are mostly about one decision: a palette index is left
-//! alone so the user's own terminal theme still decides what `blue` looks
-//! like, while a colour the terminal cannot name at all is quantised against
-//! a fixed reference.  Getting that backwards is what makes a greyscale scheme
-//! come back in colour.
+//! The colour tests are mostly about one decision: what a colour the terminal
+//! cannot name at all becomes, quantised against a fixed reference.  Getting
+//! that backwards is what makes a greyscale scheme come back in colour.
+//!
+//! An *index* is the other half.  Left unpinned it reaches the terminal
+//! untouched, so the user's own theme decides what `blue` looks like; with a
+//! palette pinned it means the colour that palette holds, which is what a
+//! transcribed DOS scheme is actually asking for.  The test that matters most
+//! there is the one showing that pinning changes nothing on a terminal that
+//! names only sixteen colours.
 
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
 
 use navkit::capabilities::{
-    ANSI, ANSI_BRIGHT, EXTENDED, FULL, MONOCHROME, TRUECOLOR, TerminalInfo,
+    ANSI, ANSI_BRIGHT, EXTENDED, FULL, MONOCHROME, Palette, TRUECOLOR, TerminalInfo, VGA_PALETTE,
 };
 use navkit::screen::{ScreenBuffer, Surface, render_diff};
 use navkit::style::{BLUE, CYAN, Color, LIGHT_CYAN, Style, WHITE};
 use navkit::{Terminal, TerminalDevice};
 
 fn detected(environment: &[(&str, &str)], is_tty: bool) -> TerminalInfo {
+    detected_with(environment, is_tty, None)
+}
+
+fn detected_with(
+    environment: &[(&str, &str)],
+    is_tty: bool,
+    palette: Option<Palette>,
+) -> TerminalInfo {
     TerminalInfo::detect_from(
         |name| {
             environment
@@ -26,6 +39,7 @@ fn detected(environment: &[(&str, &str)], is_tty: bool) -> TerminalInfo {
                 .map(|(_, value)| value.to_string())
         },
         is_tty,
+        palette,
     )
 }
 
@@ -111,17 +125,121 @@ fn a_dumb_terminal_keeps_its_scrollback() {
 // -- colour -------------------------------------------------------------------
 
 #[test]
-fn a_nameable_index_is_never_touched() {
-    // The whole point of naming a colour rather than pinning it.  A sheet
-    // saying `blue` must reach the terminal as its own blue, whatever the
-    // user themed it to -- quantising it against our reference table would
-    // replace their theme with ours.
+fn a_nameable_index_is_never_touched_with_no_palette_pinned() {
+    // The whole point of naming a colour rather than pinning it.  With nothing
+    // pinned a sheet saying `blue` must reach the terminal as its own blue,
+    // whatever the user themed it to -- quantising it against our reference
+    // table would replace their theme with ours.
     for depth in [TRUECOLOR, EXTENDED, ANSI_BRIGHT] {
         let info = TerminalInfo::with_colors(depth);
         for index in 0..16 {
             let color = Some(Color::Indexed(index));
             assert_eq!(info.adapt(color), color, "{depth}: {index}");
         }
+    }
+}
+
+/// `TerminalInfo` at depth `colors` with the VGA palette pinned.
+fn pinned(colors: u32) -> TerminalInfo {
+    TerminalInfo {
+        palette: Some(VGA_PALETTE),
+        ..TerminalInfo::with_colors(colors)
+    }
+}
+
+#[test]
+fn a_pinned_index_means_the_colour_the_palette_holds() {
+    // What a transcribed DOS palette is actually asking for.  `norton.nss`
+    // says `blue` because NORTON.PAL left the VGA registers alone, not
+    // because it wanted the terminal's opinion.  Pinned, that reaches a
+    // capable terminal as the register value: #0000aa, and not the pale blue
+    // an IDE's own scheme might paint.
+    let info = pinned(TRUECOLOR);
+    assert_eq!(info.adapt(Some(BLUE)), Some(Color::Rgb(0, 0, 170)));
+    assert_eq!(
+        info.adapt(Some(Color::Indexed(7))),
+        Some(Color::Rgb(170, 170, 170))
+    );
+    assert_eq!(info.adapt(Some(WHITE)), Some(Color::Rgb(255, 255, 255)));
+}
+
+#[test]
+fn pinning_changes_nothing_a_sixteen_colour_terminal_could_show() {
+    // The property that makes pinning safe to do by default.  Resolving an
+    // index through the palette and quantising the result searches the very
+    // table the palette came from, so it hands back the index it started
+    // with.  A terminal that can do no better is therefore asked for exactly
+    // what it was asked for before -- only a terminal that *can* do better
+    // sees a difference.
+    for depth in [ANSI_BRIGHT, ANSI] {
+        let plain = TerminalInfo::with_colors(depth);
+        for index in 0..16 {
+            let color = Some(Color::Indexed(index));
+            assert_eq!(
+                pinned(depth).adapt(color),
+                plain.adapt(color),
+                "{depth}: {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pinned_index_quantises_into_the_cube_on_256_colours() {
+    // Still no target below 16: those are the ones the terminal themes.
+    let info = pinned(EXTENDED);
+    for index in 0..16 {
+        let Some(Color::Indexed(adapted)) = info.adapt(Some(Color::Indexed(index))) else {
+            panic!("a 256-colour terminal gets an index");
+        };
+        assert!(adapted >= 16, "{index} -> {adapted}");
+    }
+    // #0000af, the nearest cube blue.
+    assert_eq!(info.adapt(Some(BLUE)), Some(Color::Indexed(19)));
+}
+
+#[test]
+fn pinning_does_not_revive_colour_a_terminal_cannot_take() {
+    let info = pinned(MONOCHROME);
+    assert_eq!(info.adapt(Some(BLUE)), None);
+    assert_eq!(info.sgr(&Style::new(BLUE, WHITE)), "\x1b[0m");
+}
+
+#[test]
+fn pinning_is_about_indices_and_leaves_a_triple_alone() {
+    // A theme that reprograms the registers already says what it means.
+    let grey = Some(Color::Rgb(57, 57, 57));
+    assert_eq!(pinned(TRUECOLOR).adapt(grey), grey);
+    assert_eq!(pinned(ANSI_BRIGHT).adapt(grey), Some(Color::Indexed(8)));
+}
+
+#[test]
+fn the_environment_may_pin_the_palette_or_hand_it_back() {
+    let vga = Some(VGA_PALETTE);
+    // The environment, the caller's own answer, and what detection decides.
+    type Case<'a> = (&'a [(&'a str, &'a str)], Option<Palette>, Option<Palette>);
+    let cases: [Case; 7] = [
+        // Nothing said: the caller's own answer stands, either way round.
+        (&[("TERM", "xterm")], None, None),
+        (&[("TERM", "xterm")], vga, vga),
+        // ...and the variable outranks it, either way round.
+        (&[("TERM", "xterm"), ("NAVKIT_PALETTE", "dos")], None, vga),
+        (&[("TERM", "xterm"), ("NAVKIT_PALETTE", "vga")], None, vga),
+        (
+            &[("TERM", "xterm"), ("NAVKIT_PALETTE", "terminal")],
+            vga,
+            None,
+        ),
+        (&[("TERM", "xterm"), ("NAVKIT_PALETTE", "off")], vga, None),
+        // A typo is ignored rather than fatal, as with NAVKIT_COLORS.
+        (&[("TERM", "xterm"), ("NAVKIT_PALETTE", "ega")], vga, vga),
+    ];
+    for (environment, default, expected) in cases {
+        assert_eq!(
+            detected_with(environment, true, default).palette,
+            expected,
+            "{environment:?}"
+        );
     }
 }
 
@@ -308,6 +426,52 @@ fn a_caller_may_decline_a_supported_feature() {
     assert!(!terminal.mouse);
     terminal.start();
     assert!(!output.text().contains("?1000h"));
+}
+
+#[test]
+fn the_colour_registers_are_rewritten_only_when_asked() {
+    // Opt-in, because it repaints colours outside this application's cells.
+    // It is the one thing that helps a terminal naming nothing but the
+    // sixteen, which is exactly the terminal a pinned palette cannot reach.
+    let output = Output::default();
+    let info = TerminalInfo {
+        palette: Some(VGA_PALETTE),
+        ..TerminalInfo::default()
+    };
+    let mut terminal =
+        Terminal::with_output(output.clone(), true, info).reprogramming_palette(true);
+    terminal.start();
+    let written = output.text();
+    assert_eq!(written.matches("\x1b]4;").count(), 16);
+    assert!(written.contains("\x1b]4;4;rgb:00/00/aa\x1b\\"));
+
+    terminal.stop();
+    assert!(output.text()[written.len()..].contains("\x1b]104"));
+}
+
+#[test]
+fn the_registers_are_left_alone_by_default() {
+    let (mut terminal, output) = terminal(TerminalInfo {
+        palette: Some(VGA_PALETTE),
+        ..TerminalInfo::default()
+    });
+    terminal.start();
+    terminal.stop();
+    let text = output.text();
+    assert!(!text.contains("\x1b]4;") && !text.contains("\x1b]104"));
+}
+
+#[test]
+fn reprogramming_needs_a_palette_to_program_with() {
+    // Nothing to say, so nothing is said -- and nothing is reset either.
+    let output = Output::default();
+    let mut terminal = Terminal::with_output(output.clone(), true, TerminalInfo::default())
+        .reprogramming_palette(true);
+    assert!(!terminal.reprogram_palette);
+    terminal.start();
+    terminal.stop();
+    let text = output.text();
+    assert!(!text.contains("\x1b]4;") && !text.contains("\x1b]104"));
 }
 
 #[test]

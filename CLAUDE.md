@@ -28,6 +28,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   current, Some(&info))` is the only place a colour is quantised; `None` emits what the styles say. `Terminal` gates
   the alternate screen, mouse, bracketed paste and title on it, and so does the panic hook. `Terminal::with_output`
   writes into any `Write` (never a tty), which is how its escapes are tested; `FakeTerminal` claims `FULL`.
+  `TerminalInfo::palette` pins what an index means (`VGA_PALETTE`; `NAVKIT_PALETTE` overrides the caller): navkit
+  leaves it unset, `nav` pins it unless `--palette terminal`. `Terminal::reprogramming_palette` (opt-in,
+  `--reprogram-palette`) rewrites the sixteen registers with OSC 4 and resets them with OSC 104 on stop.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -39,13 +42,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `7e3f2da62` "TerminalInfo: decide colour depth and features at the edge". Next: `8a1e1d99b` "Reprogram palette so app looks the same on all terminals".
+Last ported Python commit: `8a1e1d99b` "Reprogram palette so app looks the same on all terminals". Next: `a30688457` "Ctrl+O handling via Console and Process".
 
 ## Commands
 
 - `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
 - Run: `cargo run -p navigator --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10, Ctrl+Q or Alt+X quits); `--theme NAME` picks a
-  colour scheme, `--list-themes` names them
+  colour scheme, `--list-themes` names them, `--palette {dos,terminal}` and `--reprogram-palette` decide what a colour name
+  paints
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
   navigator/styles/themes`; `--dump ONE.PAL` prints one palette's decoded slots instead; `--names path/to/DN.DNR` re-derives the entry table
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;

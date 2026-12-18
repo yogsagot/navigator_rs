@@ -17,6 +17,18 @@
 //! it, for nothing.  Keeping the palette exact and quantising here gives the
 //! same result on a sixteen-colour terminal and the right one everywhere else.
 //!
+//! An *index* is the other half of the same question.  A sheet that says
+//! `blue` is not asking for whatever blue the terminal's own theme paints: it
+//! is the transcription of a palette that left the VGA colour registers alone,
+//! and those registers held values.  [`TerminalInfo::palette`] is where a
+//! caller says so.  Set it and an index resolves to the colour the adapter
+//! really held, before the quantiser runs -- which costs nothing on a
+//! sixteen-colour terminal, where the result quantises straight back to the
+//! index it came from, and is what makes a theme look the same everywhere
+//! rather than only on terminals whose own palette happens to resemble a VGA
+//! one.  Left unset -- the default, because the kit knows nothing about DOS
+//! -- an index is passed through as it always was.
+//!
 //! Detection is deliberately conservative.  A terminal that does not say it
 //! supports more is assumed to do sixteen colours, because being downgraded
 //! on a capable terminal is a disappointment and being upgraded on an
@@ -47,7 +59,11 @@ const DEPTH_NAMES: [(&str, u32); 10] = [
     ("full", TRUECOLOR),
 ];
 
-type Rgb = (u8, u8, u8);
+/// A colour as `(r, g, b)`, eight bits per channel.
+pub type Rgb = (u8, u8, u8);
+
+/// Sixteen colours: what each of the terminal's palette indices means.
+pub type Palette = [Rgb; 16];
 
 /// The sixteen ANSI colours as most terminals render them, in **navkit's**
 /// index order -- which is ANSI's, where 1 is red and 4 is blue, and not the
@@ -72,6 +88,15 @@ const ANSI_RGB: [Rgb; 16] = [
     (85, 255, 255),
     (255, 255, 255),
 ];
+
+/// The same sixteen under the name that says what they *are*: the IBM VGA
+/// adapter's default DAC.  A DOS palette that reprograms no register is asking
+/// for exactly these.  `tools/palconv` carries them too, as the six-bit values
+/// a `.PAL` stores and in DOS's index order; here they are widened (`42 ->
+/// 170`, `21 -> 85`, `63 -> 255`) and in ANSI's.  One table serves both jobs
+/// -- the reference the quantiser measures against, and the meaning an index
+/// has when a caller pins one.
+pub const VGA_PALETTE: Palette = ANSI_RGB;
 
 /// The 6x6x6 colour cube's per-channel levels.
 const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
@@ -157,6 +182,9 @@ pub struct TerminalInfo {
     pub bracketed_paste: bool,
     /// Whether `OSC 0` sets something a user can see.
     pub title: bool,
+    /// What a palette index *means* -- sixteen `(r, g, b)` triples, or `None`
+    /// to leave that to the terminal's own theme.  See [`TerminalInfo::adapt`].
+    pub palette: Option<Palette>,
 }
 
 impl Default for TerminalInfo {
@@ -167,6 +195,7 @@ impl Default for TerminalInfo {
             mouse: true,
             bracketed_paste: true,
             title: true,
+            palette: None,
         }
     }
 }
@@ -179,6 +208,7 @@ pub const FULL: TerminalInfo = TerminalInfo {
     mouse: true,
     bracketed_paste: true,
     title: true,
+    palette: None,
 };
 
 impl TerminalInfo {
@@ -198,9 +228,10 @@ impl TerminalInfo {
         self.colors < ANSI
     }
 
-    /// Read the process environment for what this terminal admits to.
-    pub fn detect(is_tty: bool) -> TerminalInfo {
-        TerminalInfo::detect_from(|name| std::env::var(name).ok(), is_tty)
+    /// Read the process environment for what this terminal admits to; see
+    /// [`TerminalInfo::detect_from`].
+    pub fn detect(is_tty: bool, palette: Option<Palette>) -> TerminalInfo {
+        TerminalInfo::detect_from(|name| std::env::var(name).ok(), is_tty, palette)
     }
 
     /// Read `environment` for what this terminal admits to.
@@ -216,7 +247,18 @@ impl TerminalInfo {
     ///   anything, and the interactive features are switched off with it.
     /// - Anything else gets sixteen colours, which has been safe since about
     ///   1990 and is the conservative half of a guess that has to be made.
-    pub fn detect_from(environment: impl Fn(&str) -> Option<String>, is_tty: bool) -> TerminalInfo {
+    ///
+    /// `palette` is the caller's own answer to what an index means -- an
+    /// application that transcribes a fixed palette states it here rather
+    /// than discovering it, since no environment variable could say.
+    /// `NAVKIT_PALETTE` overrides it either way: `dos` or `vga` pins the VGA
+    /// registers, `terminal` (or `none`, `off`) hands the question back to
+    /// the terminal's own theme.
+    pub fn detect_from(
+        environment: impl Fn(&str) -> Option<String>,
+        is_tty: bool,
+        palette: Option<Palette>,
+    ) -> TerminalInfo {
         let get = |name: &str| environment(name).unwrap_or_default();
         let term = get("TERM");
         let is_plain = !is_tty || term.is_empty() || term == "dumb";
@@ -245,8 +287,15 @@ impl TerminalInfo {
             colors = requested.parse().unwrap_or(u32::MAX);
         }
 
+        let palette = match get("NAVKIT_PALETTE").trim().to_lowercase().as_str() {
+            "dos" | "vga" => Some(VGA_PALETTE),
+            "terminal" | "none" | "off" => None,
+            _ => palette,
+        };
+
         TerminalInfo {
             colors,
+            palette,
             alt_screen: !is_plain,
             mouse: !is_plain,
             bracketed_paste: !is_plain,
@@ -256,18 +305,30 @@ impl TerminalInfo {
 
     /// `color` as the nearest thing this terminal can actually name.
     ///
-    /// An index the terminal can name is returned untouched, so a sheet that
-    /// says `blue` keeps whatever blue the user's own theme paints.  Only a
-    /// colour it cannot name -- a truecolor triple on a sixteen-colour tty, a
-    /// 256-palette index on an eight-colour one -- is quantised, and then
-    /// against a fixed reference.
+    /// With no [`TerminalInfo::palette`] set, an index the terminal can name
+    /// is returned untouched, so a sheet that says `blue` keeps whatever blue
+    /// the user's own theme paints.  Only a colour it cannot name -- a
+    /// truecolor triple on a sixteen-colour tty, a 256-palette index on an
+    /// eight-colour one -- is quantised, and then against a fixed reference.
+    ///
+    /// With a palette set, an index is first resolved to the colour that
+    /// palette holds for it and then treated like any other triple.  On a
+    /// sixteen-colour terminal that is a round trip: the quantiser searches
+    /// the very table [`VGA_PALETTE`] came from and hands back the index it
+    /// started with.  So pinning only ever changes what a terminal that can
+    /// do better is asked for, which is what makes it safe to do by default.
     pub fn adapt(&self, color: Option<Color>) -> Option<Color> {
-        let color = color?;
-        if self.colors >= TRUECOLOR {
-            return Some(color);
-        }
+        let mut color = color?;
         if self.is_monochrome() {
             return None;
+        }
+        if let (Some(palette), Color::Indexed(index)) = (&self.palette, color)
+            && let Some(&(r, g, b)) = palette.get(usize::from(index))
+        {
+            color = Color::Rgb(r, g, b);
+        }
+        if self.colors >= TRUECOLOR {
+            return Some(color);
         }
         if let Color::Indexed(index) = color
             && u32::from(index) < self.colors.min(ANSI_BRIGHT)
