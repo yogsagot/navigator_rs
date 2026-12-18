@@ -99,7 +99,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `ca8dfb7e1` "alias definition". Next: `7253dcbb2` "bind bug fix".
+Last ported Python commit: `7253dcbb2` "bind bug fix". Next: `d0f7bf863` "style_property".
 
 ## Commands
 

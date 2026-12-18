@@ -954,6 +954,41 @@ impl<T: Clone + 'static> Reactive<T> {
 /// A value derived from other reactive values.  It may not assign anything:
 /// it is recomputed whenever something it read has changed and somebody asks
 /// for the result, which may be in the middle of painting a frame.
+///
+/// A computed is never *bound* in the sense [`Reactive::is_bound`] and
+/// [`Reactive::unbind`] mean -- it derives from its own function, not from an
+/// expression attached to it -- so it has neither.  Python grew a run-time
+/// refusal for both, because asking answered `True` for every computed and
+/// unbinding left it frozen at its last value, deaf to its inputs for good;
+/// here the question does not compile:
+///
+/// ```compile_fail
+/// use navkit::reactive::{Computed, Reactive};
+///
+/// let a = Reactive::new(1);
+/// let total = Computed::new(move || a.get() + 2);
+/// total.unbind();
+/// ```
+///
+/// ```compile_fail
+/// use navkit::reactive::{Computed, Reactive};
+///
+/// let a = Reactive::new(1);
+/// let total = Computed::new(move || a.get() + 2);
+/// total.is_bound();
+/// ```
+///
+/// Reading one without subscribing stays legitimate, as Python's `peek` does:
+///
+/// ```
+/// use navkit::reactive::{Computed, Reactive};
+///
+/// let a = Reactive::new(1);
+/// let total = Computed::new(move || a.get() + 2);
+/// assert_eq!(total.get_untracked(), 3);
+/// a.set(10);
+/// assert_eq!(total.get(), 12);
+/// ```
 pub struct Computed<T> {
     id: CellId,
     marker: PhantomData<fn() -> T>,
