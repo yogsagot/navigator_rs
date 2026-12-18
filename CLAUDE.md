@@ -48,7 +48,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   Rust `.nml` are written in **Rust syntax**, not Python's; the generator only tokenises them and rewrites free names
   (an id to its `WidgetId` field, a reactive read to `.get()`), so Rust `.nml` files are not shared with Python.
   Python's `navkit.reactive.declarations(cls)` (a class's reactive attributes, writable vs computed) is not ported:
-  `Computed` has no `bind`/`set`, so a binding to a computed target already fails at `cargo build`. Add a per-widget
+  `Computed` has no `bind`/`set`, so a binding to a computed target already fails at `cargo build`. Likewise Python's
+  run-time check of a write against the declaration's annotation (`ReactiveTypeError`, `runtime_type`, `UNKNOWN`) is
+  not ported: `Reactive<T>::set` takes a `T`, so the compiler refuses what Python refuses at run time (a
+  `compile_fail` doc test on `Reactive` shows it). The consequence for navml: a typeless `property name: value` cannot
+  stay typeless in Rust, since the generated field needs a `Reactive<T>` -- the generator must infer `T` from the
+  literal or the language must spell it; undecided until navml's generator is ported. Add a per-widget
   field table only if errors must point at the `.nml` line rather than the generated file.
 - Packaging (Python's PyPI step, here crates.io): the `nav` package is **`navigator-fm`** -- plain `navigator` is taken
   on crates.io as it was on PyPI -- while its directory stays `navigator/` and its binary `nav`. `navkit` is publishable
@@ -94,7 +99,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `5bc2b140a` "property design". Next: `cf534b044` "property typedef".
+Last ported Python commit: `cf534b044` "property typedef". Next: `ca8dfb7e1` "alias definition".
 
 ## Commands
 

@@ -775,6 +775,32 @@ macro_rules! handle_traits {
 
 /// A value that reports its reads and its writes -- or, once bound, follows
 /// an expression.
+///
+/// Its declared type is `T`, and a write is held to it by the compiler: where
+/// Python's `Reactive.__set__` checks a value against the annotation beside
+/// the declaration and raises `ReactiveTypeError`, a value of another type
+/// does not get as far as running.
+///
+/// ```compile_fail
+/// use navkit::reactive::Reactive;
+///
+/// let width = Reactive::new(0i32);
+/// width.set("wide");
+/// ```
+///
+/// A type that admits `None` says so, as Python's `X | None` does, and a bound
+/// value refuses every assignment alike -- it reports being bound, which no
+/// change of type would cure:
+///
+/// ```
+/// use navkit::reactive::{Reactive, ReactiveError};
+///
+/// let title = Reactive::new(Some("left".to_string()));
+/// title.set(None);
+/// let width = Reactive::new(0i32);
+/// width.bind(|| 40);
+/// assert!(matches!(width.try_set(80), Err(ReactiveError::Bound(_))));
+/// ```
 pub struct Reactive<T> {
     id: CellId,
     marker: PhantomData<fn() -> T>,
