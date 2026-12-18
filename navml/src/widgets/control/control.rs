@@ -17,8 +17,20 @@
 //!
 //! A component is a directory, so this is a directory holding one file; see
 //! `navml::widgets`.
+//!
+//! **What a shortcut does is asked with an event.**  Python's `activate` is
+//! a method every control overrides -- a `Button` presses, an `InputLine`
+//! selects what it holds, a `Label` hands the keyboard on -- and a window
+//! calls it on whichever control answers to the letter.  Rust cannot call a
+//! method a widget's concrete type may or may not have, so the window
+//! delivers an [`ActivateEvent`] to each control in turn
+//! ([`Tree::deliver`], to one widget, no walk) and each control's
+//! `on_custom_event` runs its own `activate`.  A widget that is not a control
+//! declines it, which is Python's `isinstance(child, Control)` test.
 
-use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
+use std::cell::Cell;
+
+use navkit::events::{CustomEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::reactive::{Computed, Reactive};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
@@ -73,6 +85,60 @@ pub fn parse_shortcut(text: &str) -> (String, Option<usize>, String) {
     (out.into_iter().collect(), start, letter)
 }
 
+/// "Do what your shortcut does": Python's `control.activate(letter)`.
+///
+/// Delivered to one control at a time.  [`ActivateEvent::shortcut`] asks
+/// only if `letter` is the control's own -- the window's walk, Python's
+/// `shortcut_match` then `activate`; [`ActivateEvent::new`] asks
+/// unconditionally -- a label handing on its own shortcut.  The control
+/// answers through [`ActivateEvent::reaches`], which records that a control
+/// took it up, so the asker can tell "no control here" from "a control that
+/// said no".
+#[derive(Debug)]
+pub struct ActivateEvent {
+    pub letter: String,
+    /// Only if `letter` is the receiver's shortcut.
+    pub is_shortcut: bool,
+    answered: Cell<bool>,
+}
+
+impl CustomEvent for ActivateEvent {}
+
+impl ActivateEvent {
+    /// Activate, whatever the letter.
+    pub fn new(letter: &str) -> ActivateEvent {
+        ActivateEvent {
+            letter: letter.to_string(),
+            is_shortcut: false,
+            answered: Cell::new(false),
+        }
+    }
+
+    /// Activate only if `letter` reaches the control.
+    pub fn shortcut(letter: &str) -> ActivateEvent {
+        ActivateEvent {
+            is_shortcut: true,
+            ..ActivateEvent::new(letter)
+        }
+    }
+
+    /// What a control asks before activating: whether this event is for it,
+    /// given whether `letter` matches its shortcut.  Answering yes records
+    /// that a control took the event up.
+    pub fn reaches(&self, shortcut_match: bool) -> bool {
+        let reaches = !self.is_shortcut || shortcut_match;
+        if reaches {
+            self.answered.set(true);
+        }
+        reaches
+    }
+
+    /// Whether a control took the event up, whatever its activation said.
+    pub fn was_answered(&self) -> bool {
+        self.answered.get()
+    }
+}
+
 /// A widget a dialog can put the keyboard into.
 pub struct Control {
     pub geometry: Geometry,
@@ -88,12 +154,15 @@ pub struct Control {
     /// and given at construction: a `Label` is never focusable and a `Button`
     /// always is, and neither changes its mind.
     pub accepts_focus: bool,
-    /// The text this control's `~A~` is marked in.  A control derived from
-    /// this one binds it to whatever it shows -- `Label` to its `text` --
-    /// which is how one whose caption is not called `text` answers
-    /// differently without a second attribute (Python's overridable
-    /// `caption` property).
-    pub caption: Reactive<String>,
+    /// The text this control's `~A~` is read from.  Python reads `text` off
+    /// the widget with a `getattr`, and a control with no `text` has no
+    /// shortcut; Rust cannot ask a type for an attribute it may not have, so
+    /// a control derived from this one binds this to its `text` -- `Label`
+    /// and `Button` do.  Not called `caption`: that is `Button`'s caption
+    /// child, and Python dropped its `caption` property when the two
+    /// collided.  A control whose caption is not `text` at all, like a
+    /// cluster's items, parses its own.
+    pub shortcut_text: Reactive<String>,
     /// The letter that reaches this control, lower case, or `""`.
     pub shortcut: Computed<String>,
 }
@@ -117,9 +186,9 @@ impl Control {
         accepts_focus: bool,
     ) -> Control {
         let disabled = Reactive::new(false).named("Control.disabled");
-        let caption = Reactive::new(String::new()).named("Control.caption");
+        let shortcut_text = Reactive::new(String::new()).named("Control.shortcut_text");
         let shortcut =
-            Computed::new(move || parse_shortcut(&caption.get()).2).named("Control.shortcut");
+            Computed::new(move || parse_shortcut(&shortcut_text.get()).2).named("Control.shortcut");
         geometry.add_state("disabled", disabled);
         // Bound rather than assigned, so that `disabled` is the only thing
         // anybody sets and the tab order follows it.  That makes `can_focus`
@@ -132,7 +201,7 @@ impl Control {
             geometry,
             disabled,
             accepts_focus,
-            caption,
+            shortcut_text,
             shortcut,
         }
     }
@@ -147,11 +216,19 @@ impl Control {
     }
 
     /// What the shortcut does: focusing, unless a control built on this one
-    /// says more -- as `Label` does, handing the keyboard to its link.
-    /// Python's overridable `activate`; with no container calling it yet, the
-    /// override is the derived component's own method of the same name.
+    /// says more.  Reached through an [`ActivateEvent`]; a derived control
+    /// answers that event with its own `activate`.
     pub async fn activate(&self, id: WidgetId, tree: &mut Tree, _letter: &str) -> bool {
         tree.focus(id)
+    }
+
+    /// Take the keyboard on a left press, unless disabled, and claim
+    /// nothing: what every control's `on_mouse_click` starts with, Python's
+    /// `await super().on_mouse_click(event)`.
+    pub fn press_focus(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) {
+        if self.focuses_on(event) {
+            tree.focus(id);
+        }
     }
 
     /// A left press, unless disabled: take the keyboard.
@@ -175,9 +252,28 @@ impl Widget for Control {
         tree: &'a mut Tree,
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
-        if self.focuses_on(event) {
-            tree.focus(id);
-        }
+        self.press_focus(id, tree, event);
         handled(false)
+    }
+
+    /// The shortcut, asked by a window; see [`ActivateEvent`].
+    fn on_custom_event<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            match event.downcast_ref::<ActivateEvent>() {
+                Some(activate) if activate.reaches(self.shortcut_match(&activate.letter)) => {
+                    self.activate(id, tree, &activate.letter).await
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn type_names(&self) -> Vec<&'static str> {
+        vec!["Control"]
     }
 }

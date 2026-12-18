@@ -31,6 +31,8 @@ use std::task::{Context, Poll};
 
 use tokio::task::{AbortHandle, JoinHandle};
 
+use crate::application::Waker;
+
 /// Why [`Tasks::spawn`] refused: there is no event loop to start work beside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpawnError;
@@ -51,8 +53,8 @@ type Failure = Box<dyn Any + Send>;
 /// The work [`Tasks::spawn`] started and has not seen finish.
 #[derive(Default)]
 pub struct Tasks {
-    /// What wakes the loop; `Some` exactly while the application runs.
-    wake: Option<Rc<dyn Fn()>>,
+    /// The way back to the loop; `Some` exactly while the application runs.
+    waker: Option<Waker>,
     /// Held, so that everything can be cancelled on the way out.
     held: Vec<AbortHandle>,
     /// The first task that panicked, until the loop takes it.
@@ -74,7 +76,7 @@ impl Tasks {
         F: Future + 'static,
         F::Output: 'static,
     {
-        let Some(wake) = self.wake.clone() else {
+        let Some(waker) = self.waker.clone() else {
             return Err(SpawnError);
         };
         let failure = self.failure.clone();
@@ -83,7 +85,7 @@ impl Tasks {
                 Ok(output) => output,
                 Err(panic) => {
                     failure.borrow_mut().get_or_insert(panic);
-                    wake();
+                    waker.wake();
                     std::future::pending().await
                 }
             }
@@ -108,16 +110,23 @@ impl Tasks {
         self.held.retain(|task| !task.is_finished());
     }
 
-    /// Accept work from now on, waking the loop with `wake` when a task
-    /// fails.
-    pub(crate) fn start(&mut self, wake: Rc<dyn Fn()>) {
-        self.wake = Some(wake);
+    /// The way a task reaches the tree while the application runs: a task
+    /// cannot hold the tree, so it asks the loop to run a closure with it
+    /// ([`Waker::call`]).  `None` while nothing runs.
+    pub fn waker(&self) -> Option<Waker> {
+        self.waker.clone()
+    }
+
+    /// Accept work from now on, reaching the loop through `waker` -- which
+    /// also wakes it when a task fails.
+    pub(crate) fn start(&mut self, waker: Waker) {
+        self.waker = Some(waker);
     }
 
     /// Refuse new work and cancel what is pending.  The tasks are dropped
     /// with the `LocalSet` they run in, which the application drops next.
     pub(crate) fn stop(&mut self) {
-        self.wake = None;
+        self.waker = None;
         for task in self.held.drain(..) {
             task.abort();
         }

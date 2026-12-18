@@ -764,7 +764,7 @@ impl<'a> Build<'a> {
             coder.add(
                 1,
                 format!(
-                    "/// The handlers reach the component through `Tree::take_widget`: `{}`.",
+                    "/// The handlers reach the component through `Tree::lift_widget`: the `{}` it is, or a derived component embeds.",
                     self.component_type()
                 ),
             );
@@ -978,6 +978,20 @@ impl<'a> Build<'a> {
                 "fn base(&self) -> ::std::option::Option<&dyn ::navkit::Widget> {",
             );
             coder.add(2, "::std::option::Option::Some(&self.markup.base)");
+            coder.add(1, "}");
+            coder.blank();
+            coder.add(
+                1,
+                "fn base_mut(&mut self) -> ::std::option::Option<&mut dyn ::navkit::Widget> {",
+            );
+            coder.add(2, "::std::option::Option::Some(&mut self.markup.base)");
+            coder.add(1, "}");
+            coder.blank();
+            coder.add(
+                1,
+                "fn focus_order(&self, order: ::std::vec::Vec<::navkit::WidgetId>) -> ::std::vec::Vec<::navkit::WidgetId> {",
+            );
+            coder.add(2, "::navkit::Widget::focus_order(&self.markup.base, order)");
             coder.add(1, "}");
             coder.blank();
             coder.add(
@@ -1248,12 +1262,18 @@ impl<'a> Build<'a> {
             let component = self.component_type();
             lines.push(indented(
                 2,
+                "if let ::std::option::Option::Some(mut taken) = tree.lift_widget(id) {"
+                    .to_string(),
+            ));
+            lines.push(indented(
+                3,
                 format!(
-                    "if let ::std::option::Option::Some(mut root) = tree.take_widget::<{component}>(id) {{"
+                    "if let ::std::option::Option::Some(root) = ::navkit::widget::find_mut::<{component}>(&mut *taken) {{"
                 ),
             ));
-            lines.push(indented(3, statement));
-            lines.push(indented(3, "tree.restore_widget(id, root);".to_string()));
+            lines.push(indented(4, statement));
+            lines.push(indented(3, "}".to_string()));
+            lines.push(indented(3, "tree.restore_widget(id, taken);".to_string()));
             lines.push(indented(2, "}".to_string()));
         } else {
             lines.push(indented(2, statement));
@@ -1312,19 +1332,29 @@ impl<'a> Build<'a> {
             ));
             lines.push(indented(
                 2,
-                format!(
-                    "let ::std::option::Option::Some(mut root) = tree.take_widget::<{component}>(id) else {{"
-                ),
+                "let ::std::option::Option::Some(mut taken) = tree.lift_widget(id) else {"
+                    .to_string(),
             ));
             lines.push(indented(3, "return false;".to_string()));
             lines.push(indented(2, "};".to_string()));
             lines.push(indented(
                 2,
                 format!(
-                    "let claimed = <{component} as {trait_name}>::{composed}(&mut root, id, tree, event).await;"
+                    "let claimed = match ::navkit::widget::find_mut::<{component}>(&mut *taken) {{"
                 ),
             ));
-            lines.push(indented(2, "tree.restore_widget(id, root);".to_string()));
+            lines.push(indented(
+                3,
+                format!(
+                    "::std::option::Option::Some(root) => <{component} as {trait_name}>::{composed}(root, id, tree, event).await,"
+                ),
+            ));
+            lines.push(indented(
+                3,
+                "::std::option::Option::None => false,".to_string(),
+            ));
+            lines.push(indented(2, "};".to_string()));
+            lines.push(indented(2, "tree.restore_widget(id, taken);".to_string()));
             lines.push(indented(2, "claimed".to_string()));
             lines.push(indented(1, "})".to_string()));
             lines.push(plain("});".to_string()));

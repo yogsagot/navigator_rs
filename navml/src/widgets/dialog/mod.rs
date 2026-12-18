@@ -3,4 +3,4 @@
 #[allow(clippy::module_inception)]
 pub mod dialog;
 
-pub use dialog::{Dialog, DialogEvents, DialogMarkup};
+pub use dialog::{Answer, Dialog, DialogError, DialogEvents, DialogMarkup};

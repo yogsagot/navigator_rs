@@ -54,9 +54,10 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   application's). Python's `else` branch for an unknown posted event is `Event::Custom(Posted)` reaching the same hook
   after `on_event`. What a widget emits is `Widget::emits() -> Vec<EventType>` (`EventType::of::<E>()`), read through
   `navkit::events::emitted(&dyn Widget)`, which unions down `Widget::base()` -- the embedded base component, Rust's
-  stand-in for the MRO (`FramedButton` returns its `Button`). navkit declares only the events it raises; navml's
+  stand-in for the MRO (`Button` returns its `Control`; `Widget::base_mut` is the same walk for `&mut`, and
+  `navkit::widget::find`/`find_mut::<T>` search it). navkit declares only the events it raises; navml's
   `Button` declares `ClickEvent` beside it and emits it from one `press(id, tree)` that Enter, Space and a left press
-  share, unless `enabled` is false. The input events (`KeyEvent`, `MouseClickEvent`, `DoubleClickEvent`) are
+  share, unless `disabled` (Control's) is true. The input events (`KeyEvent`, `MouseClickEvent`, `DoubleClickEvent`) are
   `CustomEvent`s too, so `set_handler::<KeyEvent, _>` gives one widget its own `on_key` (Python's assigned
   `widget.on_key`, what a markup `on_key:` line compiles to); `offer_key`/`offer_mouse` try it before the method.
 - Focus, mounting and modals live on the `Tree`, where Python keeps them on the `Application`: a widget reaches only the
@@ -181,7 +182,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `struct <Name> { markup: <Name>Markup, .. }`, `Deref`s to it, implements `Widget` (delegating `layout`, returning
   `TYPE_NAMES`), and calls `build` first, so ids are live from its next line. Markup only: the generated file also
   emits the component (`field`, an inline module in `widgets/field/mod.rs`). Rust only: a plain `Widget` (`spacer`). A
-  derived component's markup part embeds the base *component* (`FramedButtonMarkup { base: Button, .. }`), so the
+  derived component's markup part embeds the base *component* (`DialogMarkup { base: Window, .. }`), so the
   base's tree is built first and `TYPE_NAMES` lists both; inherited behaviour is called through `base` explicitly.
   Components are made with `Tree::insert_building` (the node exists, widget-less, while `build` runs). Every component
   offers `insert(tree, frame)`. A document opens with Rust `use` lines (`use crate::widgets::label::Label;`), copied
@@ -195,17 +196,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   component (in the root block it is refused: nothing outside the document can be read while it is built). Every
   component offers `build(tree, id, geometry)` -- a derived markup-only one calls its base's -- and `insert(tree,
   frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` and `Control` Rust only, `Field` markup only (`pub mod
-  field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Button`/`Dialog` both, `FramedButton` both and
-  derived, `Label` both and derived from the Rust-only `Control` (`Label(Control):`; its hand-written `build` calls
-  `Control::build_accepting(.., false)`, since `accepts_focus` is a fact about the kind of control, and binds
-  `base.caption` to its `text` -- Python's overridable `caption` property). A Rust-only base needs only `build(tree, id,
-  geometry)`. `Control` holds `disabled` (a state; `can_focus` is bound to `accepts_focus && !disabled`), `caption`,
-  the `shortcut` computed from `parse_shortcut` (`~A~`, `~~`), `shortcut_match`, and focuses on a left press without
-  claiming it. `activate` is an inherent async method on `Control` and on `Label` (which focuses its `link:
-  Option<WidgetId>`); Python's virtual dispatch arrives with the first container that calls it. `Label::selected` is a
-  bound `Reactive` registered as the `selected` state (a state must be a `Reactive`). `Button`, `Dialog` and `Field`
-  compose `StaticText` (plain text, `wrap`, `draw_caption`/`wrapped` beside it); `FramedButton`'s hint stays a `Label`,
-  as Python's does. navml's `tests/markup/panel.nml` clicks a `StaticText`, since a `Label` now has its own
+  field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Window`/`ScrollBar` both, `Dialog` both and
+  derived from `Window`, `Label`/`Button`/`InputLine`/`ListViewer` both and derived from the Rust-only `Control`
+  (`Label(Control):`; Label's hand-written `build` calls `Control::build_accepting(.., false)`, since
+  `accepts_focus` is a fact about the kind of control, and each binds `base.shortcut_text` -- Python's overridable
+  `caption` property, renamed because `Button` has a child whose id is `caption`), `Cluster` Rust only and derived from
+  `Control`, `CheckBoxes`/`RadioButtons` Rust only and derived from `Cluster`. A Rust-only base needs only `build(tree,
+  id, geometry)`. `Control` holds `disabled` (a state; `can_focus` is bound to `accepts_focus && !disabled`),
+  `shortcut_text`, the `shortcut` computed from `parse_shortcut` (`~A~`, `~~`), `shortcut_match`, and focuses on a left
+  press without claiming it (`press_focus`). `Label::selected` is a bound `Reactive` registered as the `selected` state
+  (a state must be a `Reactive`). `Button`, `Dialog` and `Label` compose `StaticText` (plain text, `wrap`,
+  `draw_caption`/`wrapped` beside it); `Field` is a `Label` linked to an `InputLine` (`alias value: entry.value`). navml's `tests/markup/panel.nml` clicks a `StaticText`, since a `Label` now has its own
   `on_mouse_click` and an assignment may not replace a method. `tests/test_widgets.rs` (Python's `test_widgets.py`)
   paints every widget, its list held to the `widgets/` directories in place of Python's `__all__`. A
   markup-only component derived from another delegates every `Widget` method and `base()` to it. A test checks every
@@ -229,8 +230,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   generated base declares a declining stub per (id'd child, emitted event) that the hand-written class overrides;
   Rust's is a generated trait with default methods (`DialogEvents`, `async fn on_ok_click(&mut self, id, tree,
   event) -> bool { false }`) that the hand-written half implements, overriding only what it names. `build` assigns
-  each child a `set_handler` that takes the component out with `Tree::take_widget::<super::Dialog>(id)` (back with
-  `restore_widget`) and calls the trait method -- the one place the generated half names the hand-written one. An
+  each child a `set_handler` that lifts the node's widget out (`Tree::lift_widget`, back with `restore_widget`), finds
+  the component in it with `navkit::widget::find_mut::<super::Dialog>` -- so a derived component embedding a `Dialog`
+  (nav's `MkdirDialog`) is reached too -- and calls the trait method: the one place the generated half names the
+  hand-written one. **The generator reads every `on_<a>_<b>` method of the hand-written half as such a handler** and
+  refuses one whose `<a>` is no id, so a method that is not one is named otherwise (`Window::shortcut_key`). An
   explicit `on_click: root.show_info(event).await` line suppresses that child's stub; `root` is the taken component
   and the generated handler returns true. The event's type is spelled as a full path beside the component that
   declares it (`crate::widgets::button::ClickEvent`), learnt by reading that component's `fn emits`. A markup-only
@@ -273,15 +277,43 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Navigator` hooks; `scheme.rs` the sheet (`load_scheme`, `default_scheme` -- parsed once per thread, Python's
   `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a directory per screen (`panel`, `console`, `menubar`,
   `keybar`) and the desktop as markup, `manager/manager.nml` + `manager/manager.rs`. nav's `build.rs` runs navml-build over `src`
-  (Python's `python -m navml build navml navigator`) with `crate` as its only root: a `use navml::..` line in nav's
-  markup would be an unknown widget, left to rustc. `Manager::desktop(tree, left, right, scheme)` is its only
+  (Python's `python -m navml build navml navigator`) with two roots: `crate`, and `navml` spelled `::navml`, whose
+  `src` navml's build script publishes (`links = "navml"`, `cargo::metadata=src=..`, read as `DEP_NAVML_SRC`), so
+  `MkdirDialog(Dialog)` resolves navml's components from a crates.io build as from the workspace. `Manager::desktop(tree, left, right, scheme)` is its only
   constructor (the root, so no `insert`); `Manager` is no longer `Copy`, so tests and hooks borrow it from the tree.
   **A property a widget navigates is seeded, never bound**: a markup line is a binding, and `Panel::enter` assigns
   `path` on every descent, so `desktop` sets `left.path`, `right.path` and `console.cwd` after the build.
-  `load_scheme` registers `Panel::ICONS` itself so no caller has to (tested in a fresh process, re-running the test
+  `load_scheme` registers `Panel::ICONS` and calls `navml::widgets::register_properties()` (Python's `import_all`:
+  `cluster::LOOK`, `scroll_bar::CHARS`) itself so no caller has to (tested in a fresh process, re-running the test
   binary on one ignored test, since the registry is process-wide). A `#:` doc in markup lands on the item its line
   becomes, with a blank line above it. The generated module is `#[allow(dead_code)]` at its `include!` in a binary,
   where no one reads the menu bar's or key bar's id. `.deb`/`.rpm` need nothing for it: the markup is compiled in.
+- The widget library (Python's `233dc93a9`): Turbo Vision's controls. Rust stand-ins for Python's virtual dispatch:
+  **`ActivateEvent`** (navml's `control`), delivered to one widget with `Tree::deliver(id, &event)` (its instance
+  handler, else `on_custom_event`), replaces the overridable `activate`/`shortcut_match`: `ActivateEvent::shortcut(c)`
+  for a window's Alt+letter walk (`Window::activate_shortcut` over `Window::controls`, stopping at the first that
+  `reaches` it), `ActivateEvent::new(c)` for a label's link; `was_answered`. A component lifted out of its node while its
+  own `on_key` runs cannot receive the `ClickEvent` its button raises, so `Window` and `Dialog` keys are **instance
+  `KeyEvent` handlers** set in `build` (they take the component out only to read it). `Widget::focus_order` reorders
+  `Tree::focusable` of a scope (`Dialog` puts its buttons last). `ClusterKind` (mark offset, brackets, chosen/toggle
+  fns) is what `CheckBoxes`/`RadioButtons` pass `Cluster`; `ListViewer`'s overridable painters are a `ListPainter`
+  trait its embedder implements (`paint(frame, surface, painter)`), its keys a `ListKey` (Declined/Taken/Choose)
+  answer, and its rows `Item` (an `Rc<dyn ListItem>` -- `Any + Display` -- equal by identity; `Item::get::<T>`). A
+  `Reactive` needs `PartialEq`, hence that and `Answer`'s identity equality. **`Dialog::execute(waker, make)`** is
+  Python's `await dialog.execute(app)`: it refuses with `DialogError::AwaitedFromHandler` when
+  `navkit::application::is_dispatching()` (a thread-local set around each `handle`; Python's `_dispatching`), builds
+  and overlays the dialog through `Waker::call`, awaits a tokio oneshot that `close`/`unmounting` answer, then
+  `Tree::discard`s it (remove, dispose effects, drop the node -- `remove` keeps it in the arena). `Answer` is
+  `Option<Arc<dyn Any + Send + Sync>>` (`Answer::CANCEL`, `Answer::of`, `get::<T>`); a derived dialog says what OK
+  means with `Dialog::set_accept` (Python overrides `accept()`). `Tasks` keeps the `Waker` (`Tree::waker()`). Dialog
+  `x`/`y` are bound in `build` (Python's root-block `parent` is refused here). `InputLine::CARET` declares `bar` but the
+  application reads `caret` from the sheet, as Python's does. nav: `Panel` embeds `ListViewer` (focus is "active":
+  `Panel:focused`, `Manager::mounted` focuses the left one), F7 spawns `make_directory`, and `read_directory` offers no
+  `..` for a bare `.` (pathlib's `Path(".").parent == Path(".")`; Rust's is `""`). The golden desktop
+  (`navigator/tests/fixtures/desktop-80x24.txt`, Python's file) is painted by an ignored test re-run in a fresh
+  process started in a temporary directory, since Python's `chdir` would race the parallel tests. Known Python
+  difference: a change of focus alone (Tab, a click on the other panel) does not repaint in Python at this commit, so
+  its terminal keeps the previous frame until the next key; Rust repaints after every batch.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -293,8 +325,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `517a51719` "Widget library". Next: `233dc93a9` "Widget library" (a second commit with
-the same subject).
+Last ported Python commit: `233dc93a9` "Widget library". Next: `8e74819a7` "Movable windows".
 
 ## Commands
 

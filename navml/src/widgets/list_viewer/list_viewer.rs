@@ -1,0 +1,504 @@
+//! The model and the painting behind `list_viewer.nml`.
+//!
+//! Lifted out of nav's `Panel`, which had all of it and was the only widget
+//! in the repository that did.  What stayed behind there is everything about
+//! *files*; what came here is everything about *a list*.
+//!
+//! **The two invariants are effects, and their declaration order is their
+//! flush order.**  Clamp the cursor onto a row that exists, then scroll far
+//! enough to show it.  Holding them as effects rather than doing the work in
+//! whatever moved the cursor is what makes them hold no matter which path
+//! changed the state -- including a terminal resize, which an imperative
+//! version gets wrong.
+//!
+//! **They are declared in `mounted()`, not in `build`.**  Unmounting disposes
+//! a widget's effects, and every widget in a dialog can be removed and put
+//! back.
+//!
+//! **What a derived list says differently is a [`ListPainter`].**  Python's
+//! `Panel` overrides `row_text`, `row_style`, `render_row`, `title_text`,
+//! `footer_text` and `choose`; a Rust base cannot call a method its embedder
+//! defines, so the painting ones are a trait the embedder implements and
+//! hands to [`ListViewer::paint`], and `choose` is what [`ListKey::Choose`]
+//! asks the embedder to do.
+
+use std::any::Any;
+use std::fmt;
+use std::rc::Rc;
+
+use navkit::events::{
+    CustomEvent, DoubleClickEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent,
+};
+use navkit::reactive::{Computed, Reactive};
+use navkit::screen::Surface;
+use navkit::style::Style;
+use navkit::widget::Geometry;
+use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
+
+use crate::component::Component;
+use crate::widgets::control::{ActivateEvent, Control};
+
+mod list_viewer_nml {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/list_viewer/list_viewer_nml.rs"
+    ));
+}
+
+pub use list_viewer_nml::ListViewerMarkup;
+
+/// How many rows one wheel notch moves.
+pub const WHEEL_ROWS: i32 = 3;
+
+/// Anything a list can show: Python lists any object and shows its `str`.
+pub trait ListItem: Any + fmt::Display {}
+
+impl<T: Any + fmt::Display> ListItem for T {}
+
+/// One listed item, shared between the list and whoever reads `selected`.
+///
+/// A derived list downcasts it back to what it put there ([`Item::get`]).
+/// Two are equal when they are the same item, which is all the reactive
+/// layer asks: whether a write replaced the list.
+#[derive(Clone)]
+pub struct Item(pub Rc<dyn ListItem>);
+
+impl Item {
+    pub fn new(item: impl ListItem) -> Item {
+        Item(Rc::new(item))
+    }
+
+    /// The item as the `T` it was made from.
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        (&*self.0 as &dyn Any).downcast_ref::<T>()
+    }
+}
+
+impl PartialEq for Item {
+    fn eq(&self, other: &Item) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Display for Item {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl fmt::Debug for Item {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Item({})", self.0)
+    }
+}
+
+/// What a key or a double click meant to the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKey {
+    /// Not the list's.
+    Declined,
+    /// The list moved.
+    Taken,
+    /// Enter or a double click on a row: what Python's `choose()` is for --
+    /// nothing in a bare list, descending in a panel.
+    Choose,
+}
+
+/// How a list looks, row by row: Python's overridable painting methods, with
+/// the list they paint for.
+pub trait ListPainter {
+    /// The text for one row.  The item's `Display` unless told otherwise.
+    fn row_text(&self, _list: &ListViewer, _index: usize, item: &Item) -> String {
+        item.to_string()
+    }
+
+    /// How one row should look, including whether it is the cursor.
+    fn row_style(&self, list: &ListViewer, index: usize, _item: &Item) -> Style {
+        list.geometry
+            .part_style("row", &[], &[("selected", list.row_selected(index))])
+    }
+
+    /// Paint one row into the already-filled band at `y`.
+    fn render_row(
+        &self,
+        list: &ListViewer,
+        frame: &Frame,
+        surface: &mut dyn Surface,
+        y: i32,
+        index: usize,
+        item: &Item,
+    ) {
+        surface.draw_text(
+            1,
+            y,
+            &self.row_text(list, index, item),
+            self.row_style(list, index, item),
+            Some((frame.width - 2).max(0)),
+        );
+    }
+
+    fn title_text(&self, _list: &ListViewer) -> String {
+        String::new()
+    }
+
+    fn footer_text(&self, _list: &ListViewer) -> String {
+        String::new()
+    }
+
+    /// The band between the top frame and the rows.  Empty by default.
+    fn render_header(&self, _list: &ListViewer, _frame: &Frame, _surface: &mut dyn Surface) {}
+}
+
+/// A list that says nothing differently.
+struct Plain;
+
+impl ListPainter for Plain {}
+
+/// A framed list with a cursor, a title and a footer.
+pub struct ListViewer {
+    pub markup: ListViewerMarkup,
+    /// A message shown instead of the rows -- a directory that would not
+    /// open, a search that found nothing.  Not markup's, because a derived
+    /// list sets it from something it caught.
+    pub error: Reactive<Option<String>>,
+    /// How many listing lines fit between the frames and the header.
+    pub rows: Computed<i32>,
+    /// The item the cursor is on, if the list has one.
+    pub selected: Computed<Option<Item>>,
+}
+
+impl std::ops::Deref for ListViewer {
+    type Target = ListViewerMarkup;
+
+    fn deref(&self) -> &ListViewerMarkup {
+        &self.markup
+    }
+}
+
+impl ListViewer {
+    pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_building(frame, ListViewer::build)
+    }
+
+    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> ListViewer {
+        let base = Control::build(tree, id, geometry);
+        let markup = ListViewerMarkup::build(tree, id, base);
+        let (header, items, cursor) = (markup.header, markup.items, markup.cursor);
+        let rows = Computed::new(move || (geometry.height.get() - 2 - header.get()).max(0))
+            .named("ListViewer.rows");
+        let selected = Computed::new(move || {
+            let cursor = cursor.get();
+            items.with(|items| {
+                usize::try_from(cursor)
+                    .ok()
+                    .and_then(|at| items.get(at).cloned())
+            })
+        })
+        .named("ListViewer.selected");
+        ListViewer {
+            markup,
+            error: Reactive::new(None).named("ListViewer.error"),
+            rows,
+            selected,
+        }
+    }
+
+    /// The base every control shares: `disabled`, the shortcut.
+    pub fn control(&self) -> &Control {
+        &self.markup.base
+    }
+
+    // -- the model ----------------------------------------------------------
+
+    /// The two invariants, in flush order: what `mounted` declares, and what
+    /// a derived list declares after an effect of its own.
+    pub fn declare_effects(&self, id: WidgetId, tree: &mut Tree) {
+        let (items, cursor, scroll, rows) = (self.items, self.cursor, self.scroll, self.rows);
+        // Keep the cursor on a row that exists, however the list changed.
+        // Assigning what it also reads is allowed here: an effect's own
+        // writes are part of the run it is in and do not wake it again.
+        tree.effect(id, move || {
+            let last = items.with(Vec::len) as i32 - 1;
+            let current = cursor.get();
+            cursor.set(if last >= 0 { current.clamp(0, last) } else { 0 });
+        })
+        .named("ListViewer.clamp_cursor");
+        // Scroll just far enough to keep the cursor on screen.  `scroll` is
+        // read untracked because this is the effect that assigns it;
+        // subscribing to it would be a loop.
+        tree.effect(id, move || {
+            let (current, rows) = (cursor.get(), rows.get());
+            let offset = scroll.get_untracked();
+            if current < offset {
+                scroll.set(current);
+            } else if rows > 0 && current >= offset + rows {
+                scroll.set(current - rows + 1);
+            }
+        })
+        .named("ListViewer.follow_cursor");
+    }
+
+    pub fn move_cursor(&self, delta: i32) {
+        if self.items.with(Vec::is_empty) {
+            return;
+        }
+        // Deliberately unclamped: the clamping effect owns that invariant.
+        self.cursor.update(|cursor| cursor + delta);
+    }
+
+    /// How far PageUp and PageDown move.
+    pub fn page(&self) -> i32 {
+        (self.rows.get() - 1).max(1)
+    }
+
+    /// Whether row `index` is the one under the cursor, showing.
+    ///
+    /// The cursor shows only on the list that has the keyboard, so the two
+    /// conditions are ANDed here rather than left to a `:focused` selector --
+    /// the row *fill* is gated on the same answer and has to agree.
+    pub fn row_selected(&self, index: usize) -> bool {
+        index as i32 == self.cursor.get() && self.geometry.is_focused()
+    }
+
+    /// Which item is painted at `y`, in this widget's coordinates.
+    pub fn row_at(&self, y: i32) -> Option<usize> {
+        let row = y - 1 - self.header.get();
+        if (0..self.rows.get()).contains(&row) {
+            let index = (self.scroll.get() + row).max(0) as usize;
+            if index < self.items.with(Vec::len) {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    // -- input --------------------------------------------------------------
+
+    /// The list's keys.  Enter asks the embedder to choose.
+    pub fn take_key(&self, event: &KeyEvent) -> ListKey {
+        if self.control().disabled.get() {
+            return ListKey::Declined;
+        }
+        let count = self.items.with(Vec::len) as i32;
+        match event.key.as_str() {
+            "up" => self.move_cursor(-1),
+            "down" => self.move_cursor(1),
+            "pageup" => self.move_cursor(-self.page()),
+            "pagedown" => self.move_cursor(self.page()),
+            "home" => self.move_cursor(-count),
+            "end" => self.move_cursor(count),
+            "enter" => return ListKey::Choose,
+            _ => return ListKey::Declined,
+        }
+        ListKey::Taken
+    }
+
+    /// The press: take the keyboard, then the wheel or the row under it.
+    pub fn take_press(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) -> bool {
+        self.control().press_focus(id, tree, event);
+        if self.control().disabled.get() {
+            return false;
+        }
+        if event.is_wheel() {
+            let step = if event.button == MouseButton::WheelUp {
+                -WHEEL_ROWS
+            } else {
+                WHEEL_ROWS
+            };
+            self.move_cursor(step);
+            return true;
+        }
+        if event.action != MouseAction::Press || event.button != MouseButton::Left {
+            return false;
+        }
+        match self.row_at(event.y) {
+            Some(index) => {
+                self.cursor.set(index as i32);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Open the row that was double-clicked.
+    ///
+    /// It only has to open it: navkit delivers the press that completed the
+    /// double click *as well*, and that press has already moved the cursor
+    /// onto this row -- which is what the additive delivery is for.
+    pub fn take_double_click(&self, event: &DoubleClickEvent) -> ListKey {
+        if event.button != MouseButton::Left || self.row_at(event.y).is_none() {
+            return ListKey::Declined;
+        }
+        ListKey::Choose
+    }
+
+    // -- painting -----------------------------------------------------------
+
+    /// The frame, the title and footer, the header band and the rows, as
+    /// `painter` says each looks.
+    pub fn paint(&self, frame: &Frame, surface: &mut dyn Surface, painter: &dyn ListPainter) {
+        if frame.width < 2 || frame.height < 2 {
+            return;
+        }
+        let geometry = self.geometry;
+        surface.draw_box(
+            0,
+            0,
+            frame.width,
+            frame.height,
+            frame.style,
+            geometry.box_charset(),
+            Some(' '),
+        );
+        self.render_label(frame, surface, 0, &painter.title_text(self), "title");
+        self.render_label(
+            frame,
+            surface,
+            frame.height - 1,
+            &painter.footer_text(self),
+            "footer",
+        );
+        painter.render_header(self, frame, surface);
+        let header = self.header.get();
+        if let Some(error) = self.error.get() {
+            surface.draw_text(
+                2,
+                1 + header,
+                &error,
+                geometry.part_style("error", &[], &[]),
+                Some((frame.width - 4).max(0)),
+            );
+            return;
+        }
+        let scroll = self.scroll.get();
+        let items = self.items.get();
+        for row in 0..self.rows.get() {
+            let Some(index) = usize::try_from(scroll + row)
+                .ok()
+                .filter(|&at| at < items.len())
+            else {
+                break;
+            };
+            let y = 1 + header + row;
+            let item = &items[index];
+            // **Filled only when it is the cursor row.**  An unselected row is
+            // drawn as text on whatever the list already painted, and the
+            // gaps between its columns keep the list's own style.  Filling
+            // them instead would change the style of cells that are blank --
+            // which looks identical and is not: `render_diff` compares cells
+            // by style and emits an SGR sequence for every run that differs,
+            // so a fill nobody can see is real bytes on the wire.
+            if self.row_selected(index) {
+                surface.fill(
+                    1,
+                    y,
+                    (frame.width - 2).max(0),
+                    1,
+                    ' ',
+                    painter.row_style(self, index, item),
+                );
+            }
+            painter.render_row(self, frame, surface, y, index, item);
+        }
+    }
+
+    fn render_label(
+        &self,
+        frame: &Frame,
+        surface: &mut dyn Surface,
+        y: i32,
+        text: &str,
+        part: &str,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let length = text.chars().count() as i32;
+        surface.draw_text(
+            ((frame.width - length).div_euclid(2)).max(1),
+            y,
+            text,
+            self.geometry.part_style(part, &[], &[]),
+            None,
+        );
+    }
+}
+
+impl Widget for ListViewer {
+    fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
+        Component::layout(&self.markup, width, height);
+    }
+
+    /// The path across the top frame, one row, the summary along the bottom,
+    /// a message in place of the rows, and the rule between two columns.
+    fn parts(&self) -> &'static [&'static str] {
+        &["title", "row", "footer", "error", "divider"]
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
+    }
+
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.declare_effects(id, tree);
+    }
+
+    /// Enter chooses nothing here, until a list built on this one says.
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(self.take_key(event) == ListKey::Taken)
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        handled(self.take_press(id, tree, event))
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        // Choosing means nothing in a bare list: Python's `choose()` is False.
+        handled(false)
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            match event.downcast_ref::<ActivateEvent>() {
+                Some(activate)
+                    if activate.reaches(self.control().shortcut_match(&activate.letter)) =>
+                {
+                    self.control().activate(id, tree, &activate.letter).await
+                }
+                _ => false,
+            }
+        })
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.paint(frame, surface, &Plain);
+    }
+
+    fn type_names(&self) -> Vec<&'static str> {
+        ListViewerMarkup::TYPE_NAMES.to_vec()
+    }
+}

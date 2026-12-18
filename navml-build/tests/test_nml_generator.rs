@@ -13,14 +13,7 @@ use navml_build::build::compile_document;
 use navml_build::generator::MARKER;
 use navml_build::resolve::{Resolver, Root};
 
-const SHIPPED: [&str; 6] = [
-    "field",
-    "static_text",
-    "label",
-    "button",
-    "framed_button",
-    "dialog",
-];
+const SHIPPED: [&str; 5] = ["static_text", "label", "button", "window", "dialog"];
 
 fn navml_source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../navml/src")
@@ -103,9 +96,9 @@ fn a_bare_head_names_only_the_shared_base() {
 
 #[test]
 fn a_named_base_is_embedded_and_listed() {
-    let source = build("framed_button");
-    assert!(source.contains("pub base: Button,"));
-    assert!(source.contains("&[\"FramedButton\", \"Button\", ::navml::component::TYPE_NAME]"));
+    let source = build("dialog");
+    assert!(source.contains("pub base: Window,"));
+    assert!(source.contains("&[\"Dialog\", \"Window\", ::navml::component::TYPE_NAME]"));
 }
 
 /// Only a component with no hand-written half gets the component itself.
@@ -139,7 +132,7 @@ fn a_literal_is_set_and_an_expression_bound() {
     let source = build("button");
     assert!(source.contains("_caption_geometry.height.set(1); // button.nml:"));
     assert!(
-        source.contains("_caption_geometry.width.bind(move || (geometry.width.get() - 2).max(0));")
+        source.contains("_caption_geometry.width.bind(move || (geometry.width.get() - 3).max(0));")
     );
     assert!(source.contains("_caption_text.bind(move || text.get());"));
 }
@@ -147,7 +140,7 @@ fn a_literal_is_set_and_an_expression_bound() {
 /// `parent` in a child block is resolved statically to the component.
 #[test]
 fn parent_in_a_child_block_is_the_component() {
-    assert!(build("field").contains("_value_geometry.x.bind(move || label_width.get());"));
+    assert!(build("field").contains("_entry_geometry.x.bind(move || label_width.get());"));
 }
 
 // -- what a child's event reaches --------------------------------------------
@@ -179,9 +172,10 @@ fn a_stub_declines() {
 
 #[test]
 fn the_stub_is_wired_to_the_child() {
-    assert!(build("dialog").contains(
-        "<super::Dialog as DialogEvents>::on_ok_click(&mut root, id, tree, event).await"
-    ));
+    assert!(
+        build("dialog")
+            .contains("<super::Dialog as DialogEvents>::on_ok_click(root, id, tree, event).await")
+    );
 }
 
 /// A component with no children to handle has no trait at all.
@@ -351,7 +345,11 @@ fn a_markup_handler_is_one_async_closure_that_consumes() {
 #[test]
 fn a_handler_calling_root_takes_the_component_out_of_the_tree() {
     let source = build("dialog");
-    assert!(source.contains("tree.take_widget::<super::Dialog>(id) {"));
+    // Lifted, then found: the component may be a derived one embedding it.
+    assert!(
+        source.contains("if let ::std::option::Option::Some(mut taken) = tree.lift_widget(id) {")
+    );
+    assert!(source.contains("::navkit::widget::find_mut::<super::Dialog>(&mut *taken)"));
     assert!(source.contains("root.show_info(event).await;"));
 }
 

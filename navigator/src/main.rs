@@ -16,12 +16,11 @@ use navkit::glyphs::tier_named;
 use navkit::stylesheet::{Stylesheet, StylesheetError};
 use navkit::terminal::{Terminal, is_a_tty};
 use navkit::{
-    AppContext, Application, Hooks, KeyEvent, MouseAction, MouseButton, MouseClickEvent, Tree,
-    WidgetId,
+    AppContext, Application, Hooks, KeyEvent, MouseButton, MouseClickEvent, Tree, WidgetId,
 };
 
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
-use crate::widgets::{Manager, Panel};
+use crate::widgets::Manager;
 
 /// The file manager application.
 struct Navigator {
@@ -84,51 +83,37 @@ impl Hooks for Navigator {
         false
     }
 
+    /// The console's scrollback, and nothing else.
+    ///
+    /// This used to hold the panels' mouse too -- hit-testing both of them,
+    /// switching the active one, moving the cursor to the clicked row and
+    /// scrolling on the wheel.  All four went away with the widget library
+    /// rather than being moved: `Control` takes the keyboard on a press,
+    /// which *is* switching now that the active panel is the focused one, and
+    /// `ListViewer` owns the row click and the wheel.  Routing by position is
+    /// what puts them in the right panel.
+    ///
+    /// What is left genuinely needs the desktop: a wheel over the console
+    /// scrolls its history, and the console is not a list.
     async fn on_mouse_click(&mut self, context: &mut AppContext, event: &MouseClickEvent) -> bool {
         let manager = self.manager(&context.tree);
-        if manager.console_visible.get() {
-            if event.is_wheel()
-                && context
-                    .tree
-                    .frame(manager.console)
-                    .contains(event.x, event.y)
-            {
-                let console = manager.console(&context.tree);
-                if event.button == MouseButton::WheelUp {
-                    console.scroll_back();
-                } else {
-                    console.scroll_forward();
-                }
-                return true;
-            }
+        if !manager.console_visible.get() || !event.is_wheel() {
             return false;
         }
-        for id in [manager.left, manager.right] {
-            let frame = context.tree.frame(id);
-            if !frame.contains(event.x, event.y) {
-                continue;
-            }
-            if manager.active_panel.get() != id {
-                manager.switch_panel();
-            }
-            let Some(panel) = context.tree.get::<Panel>(id) else {
-                return false;
-            };
-            if event.is_wheel() {
-                panel.move_cursor(if event.button == MouseButton::WheelUp {
-                    -3
-                } else {
-                    3
-                });
-            } else if event.action == MouseAction::Press && event.button == MouseButton::Left {
-                let row = event.y - frame.y - 1;
-                if (0..panel.rows.get()).contains(&row) {
-                    panel.move_cursor(panel.scroll.get() + row - panel.cursor.get());
-                }
-            }
-            return true;
+        if !context
+            .tree
+            .frame(manager.console)
+            .contains(event.x, event.y)
+        {
+            return false;
         }
-        false
+        let console = manager.console(&context.tree);
+        if event.button == MouseButton::WheelUp {
+            console.scroll_back();
+        } else {
+            console.scroll_forward();
+        }
+        true
     }
 }
 

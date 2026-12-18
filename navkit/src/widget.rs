@@ -38,6 +38,7 @@ use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
+use crate::application::Waker;
 use crate::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseClickEvent};
 use crate::glyphs::{
     BOX_CHARSET_NAMES, BoxCharset, BoxJoins, DEFAULT_BOX, GLYPHS_UNICODE, charset, joins,
@@ -899,6 +900,21 @@ pub trait Widget: Any {
     /// derived component holds its base (`FramedButtonMarkup { base: Button,
     /// .. }`).  What Python finds in the class's MRO; read by
     /// [`crate::events::emitted`].
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        None
+    }
+
+    /// The tab order of this widget's subtree, given the one
+    /// [`Tree::focusable`] collected in tree order.
+    ///
+    /// Asked of the widget a walk is scoped to -- the root, or the modal --
+    /// so a container can say which of its controls come first; Python's
+    /// overridable `focusable()`.  A dialog uses it to put its own buttons
+    /// last, after the controls a derived dialog added beneath them.
+    fn focus_order(&self, order: Vec<WidgetId>) -> Vec<WidgetId> {
+        order
+    }
+
     fn base(&self) -> Option<&dyn Widget> {
         None
     }
@@ -987,6 +1003,27 @@ pub type Handled<'a> = Pin<Box<dyn Future<Output = bool> + 'a>>;
 /// A handler's answer when it has nothing to await.
 pub fn handled<'a>(claimed: bool) -> Handled<'a> {
     Box::pin(std::future::ready(claimed))
+}
+
+/// `widget` as a `T`, if it is one or is built on one.
+///
+/// Walks [`Widget::base`], the embedded base component that is Rust's
+/// stand-in for the MRO, so a `MkdirDialog` answers for `Dialog` as Python's
+/// `isinstance` does.
+pub fn find<T: Widget>(widget: &dyn Widget) -> Option<&T> {
+    match (widget as &dyn Any).downcast_ref::<T>() {
+        Some(found) => Some(found),
+        None => widget.base().and_then(find::<T>),
+    }
+}
+
+/// [`find`], mutably -- what a generated handler takes its component out of
+/// the tree with, whichever component derived from it is actually there.
+pub fn find_mut<T: Widget>(widget: &mut dyn Widget) -> Option<&mut T> {
+    if (widget as &dyn Any).is::<T>() {
+        return (widget as &mut dyn Any).downcast_mut::<T>();
+    }
+    widget.base_mut().and_then(find_mut::<T>)
 }
 
 /// A widget with no behaviour of its own: a container.
@@ -1232,6 +1269,40 @@ impl Tree {
         self.invalidate();
     }
 
+    /// Take `id` and everything under it out of the arena for good.
+    ///
+    /// Detached first, so the unmount walk runs; then each node's effects
+    /// and reactive state are disposed and the slot is freed.  What Python's
+    /// collector does for a widget nothing refers to any more -- a dialog
+    /// that has answered -- and which an arena has to be told.  A widget
+    /// whose method is running further down the stack is freed too, and its
+    /// [`Tree::restore_widget`] then puts it back into nothing.
+    pub fn discard(&mut self, id: WidgetId) {
+        if !self.nodes.contains_key(id) {
+            return;
+        }
+        if let Some(parent) = self.nodes[id].parent {
+            self.remove(parent, id);
+        }
+        self.discard_subtree(id);
+        self.invalidate();
+    }
+
+    fn discard_subtree(&mut self, id: WidgetId) {
+        for child in self.nodes[id].children.clone() {
+            self.discard_subtree(child);
+        }
+        self.dispose_effects(id);
+        if let Some(node) = self.nodes.remove(id) {
+            node.geometry.dispose();
+        }
+    }
+
+    /// Whether `id` names a widget still in the arena.
+    pub fn contains(&self, id: WidgetId) -> bool {
+        self.nodes.contains_key(id)
+    }
+
     /// True if `other` is `id` or somewhere beneath it.
     pub fn holds(&self, id: WidgetId, other: Option<WidgetId>) -> bool {
         let mut current = other;
@@ -1359,8 +1430,21 @@ impl Tree {
     /// Lift the widget `id` out of the arena while one of its handlers runs
     /// -- which may await, so the lift lasts across those awaits.  `None` if
     /// it is busy already.  Put it back with [`Tree::restore_widget`].
-    fn lift_widget(&mut self, id: WidgetId) -> Option<Box<dyn Widget>> {
+    pub fn lift_widget(&mut self, id: WidgetId) -> Option<Box<dyn Widget>> {
         self.nodes.get_mut(id)?.behaviour.take()
+    }
+
+    /// The `T` the widget `id` is or is built on -- itself, or a base it
+    /// embeds ([`Widget::base`]).  [`Tree::get`] answers only for the exact
+    /// type; this is Python's `isinstance`, which a component derived from
+    /// `T` also passes.
+    pub fn find<T: Widget>(&self, id: WidgetId) -> Option<&T> {
+        find::<T>(self.nodes.get(id)?.behaviour.as_deref()?)
+    }
+
+    /// [`Tree::find`], mutably.
+    pub fn find_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        find_mut::<T>(self.nodes.get_mut(id)?.behaviour.as_deref_mut()?)
     }
 
     /// Take the widget `id` out of the arena as a `T`, so one of its own
@@ -1423,6 +1507,23 @@ impl Tree {
         let claimed = event.offer(widget.as_mut(), id, self).await;
         self.restore_widget(id, widget);
         claimed
+    }
+
+    /// Offer `event` to `id` alone, and answer whether it claimed it.
+    ///
+    /// No walk: the event is not *raised* by `id` but handed to it, the way
+    /// Python calls one method on one widget -- `control.activate(letter)`.
+    /// Rust cannot call a method a widget's concrete type may or may not
+    /// have, so a container that wants to ask "do this, if you can" asks it
+    /// with an event, and a widget that does not know the event declines.
+    /// An instance handler for the event's type is asked first, as for
+    /// every other event.
+    pub async fn deliver(&mut self, id: WidgetId, event: &dyn CustomEvent) -> bool {
+        let kind = (event as &dyn Any).type_id();
+        match self.instance_handler(id, kind) {
+            Some(handler) => handler(self, event).await,
+            None => self.offer_custom(id, event).await,
+        }
     }
 
     /// Await `id`'s [`Widget::on_custom_event`]; false if it is busy.
@@ -1811,6 +1912,12 @@ impl Tree {
         &mut self.tasks
     }
 
+    /// How spawned work reaches the tree while the application runs; see
+    /// [`Tasks::waker`].  `None` when nothing runs.
+    pub fn waker(&self) -> Option<Waker> {
+        self.tasks.waker()
+    }
+
     // -- focus --------------------------------------------------------------
 
     /// The widget keys are sent to, or `None` while nothing holds the
@@ -1881,7 +1988,10 @@ impl Tree {
     pub fn focusable(&self, id: WidgetId) -> Vec<WidgetId> {
         let mut order = Vec::new();
         self.collect_focusable(id, &mut order);
-        order
+        match self.nodes[id].behaviour.as_deref() {
+            Some(widget) => widget.focus_order(order),
+            None => order,
+        }
     }
 
     fn collect_focusable(&self, id: WidgetId, order: &mut Vec<WidgetId>) {

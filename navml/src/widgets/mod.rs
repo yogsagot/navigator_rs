@@ -19,19 +19,48 @@
 //! requires no directory, and its own tests build flat crates on purpose.
 
 pub mod button;
+pub mod check_boxes;
+pub mod cluster;
 pub mod control;
 pub mod dialog;
 pub mod field;
-pub mod framed_button;
+pub mod input_line;
 pub mod label;
+pub mod list_viewer;
+pub mod radio_buttons;
+pub mod scroll_bar;
 pub mod spacer;
 pub mod static_text;
+pub mod window;
 
 pub use button::Button;
+pub use check_boxes::CheckBoxes;
+pub use cluster::Cluster;
 pub use control::Control;
 pub use dialog::Dialog;
 pub use field::Field;
-pub use framed_button::FramedButton;
+pub use input_line::InputLine;
 pub use label::Label;
+pub use list_viewer::ListViewer;
+pub use radio_buttons::RadioButtons;
+pub use scroll_bar::ScrollBar;
 pub use spacer::Spacer;
 pub use static_text::StaticText;
+pub use window::Window;
+
+/// Register every style property the library declares.
+///
+/// **What a stylesheet needs before it can be parsed.**  A declaration key is
+/// valid if it names a `Style` field or a property some widget declares, and
+/// the parser refuses one nobody declared -- so a sheet naming `look` or
+/// `chars` cannot be read until those are registered.  With one such widget
+/// an application can register it by hand; with a library of them that list
+/// is a thing to forget, so this is the one call that cannot go stale.
+/// Python's `import_all()`, which imports every component so that each class
+/// body registers what it declares: Rust has no such moment, so the list is
+/// here.  `border` and `caret`, which a window and an input line re-declare
+/// with other defaults, are navkit's and registered from the start.
+pub fn register_properties() {
+    cluster::LOOK.register();
+    scroll_bar::CHARS.register();
+}

@@ -20,6 +20,9 @@ fn main() {
     let fixtures = manifest.join("tests").join("markup");
     println!("cargo::rerun-if-changed=src");
     println!("cargo::rerun-if-changed=tests/markup");
+    // Where the components' `.nml` and `.rs` are, for the build script of a
+    // crate whose markup uses them: it arrives there as `DEP_NAVML_SRC`.
+    println!("cargo::metadata=src={}", source.display());
 
     run(
         &source,

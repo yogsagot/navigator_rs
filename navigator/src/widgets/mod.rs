@@ -15,9 +15,11 @@ pub mod console;
 pub mod keybar;
 pub mod manager;
 pub mod menubar;
+pub mod mkdir_dialog;
 pub mod panel;
 
 pub use manager::Manager;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use panel::Panel;
 
 /// The number of characters in `text`: the panels lay out by character, not

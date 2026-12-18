@@ -1,49 +1,145 @@
 //! The handlers behind `dialog.nml`.
 //!
-//! The worked example of the other direction from [`crate::widgets::button`]:
-//! Button declares an event and *emits* it, and Dialog is what has three of
-//! them inside it and has to tell which one spoke.  It never asks.  The
-//! generated half wires each id'd child to an `on_<id>_<event>` method of
-//! [`DialogEvents`], so the question is answered by the time this file runs.
+//! Two things worth reading this file for.
 //!
-//! All three mechanisms are in here at once, which is the point of the
-//! example:
+//! **Which child spoke is never asked.**  The generated half wires each id'd
+//! child to an `on_<id>_<event>` method of [`DialogEvents`], so the question
+//! is answered by the time this file runs.  `ok` overrides its stub; a button
+//! a later revision adds without one falls through to this widget's own
+//! `on_custom_event`, which is still reached and still free to catch it.
 //!
-//! * `ok` overrides its generated stub, and claims the click.
-//! * `cancel` does not, so its stub declines and the click carries on up to
-//!   this component's own `on_custom_event` -- the general handler, still
-//!   reached, still free to catch every button the file did not name.  A stub
-//!   nobody overrides costs exactly nothing, which is what makes it safe for
-//!   the generator to write one for every child without being told.
-//! * `info` is routed by an explicit markup line, because [`Dialog::show_info`]
-//!   is named for what the dialog *does* rather than for what happened to it.
-//!   That method is deliberately not an `on_*`: the prefix means it answers to
-//!   an event's handler name, and this one was found by one line of markup.
+//! **A handler starts a dialog; it does not wait for one.**
+//! [`Dialog::execute`] returns when the dialog closes, and it must be run in
+//! a task started with [`Tree::spawn`] rather than awaited inside a handler.
+//! The loop awaits each event's handling and only then paints, so a handler
+//! that waits is holding the event queue's only consumer: the dialog is never
+//! drawn, the key that would dismiss it is never dispatched, and the terminal
+//! is frozen with the old frame on it.  Measured, not reasoned -- and
+//! `execute` refuses outright rather than hanging
+//! ([`navkit::application::is_dispatching`]).
+//!
+//! **Its keys are an instance handler.**  Enter presses the default button
+//! and the button's click comes back here through the generated wiring; a
+//! widget is out of the tree while its own `on_key` runs, so the click would
+//! find no dialog to come back to.  The handler [`Tree::set_handler`] gives
+//! the dialog for `KeyEvent` runs with it in place -- the same reason
+//! [`Window`] gives for its shortcut walk, which this handler ends in.
 
-use navkit::events::CustomEvent;
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
+
+use navkit::application::{Waker, is_dispatching};
+use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
-use navkit::widget::Geometry;
+use navkit::widget::{Geometry, find_mut};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
+use tokio::sync::oneshot;
 
 use crate::component::Component;
-use crate::widgets::button::ClickEvent;
+use crate::widgets::button::{Button, ClickEvent};
+use crate::widgets::window::Window;
 
-/// The markup half, generated from `dialog.nml`, in its own module; see
-/// `button.rs`.
 mod dialog_nml {
     include!(concat!(env!("OUT_DIR"), "/widgets/dialog/dialog_nml.rs"));
 }
 
 pub use dialog_nml::{DialogEvents, DialogMarkup};
 
-/// A prompt with an OK, a Cancel and a Help button.
+/// What a dialog answered: nothing is a cancel, anything else what OK meant.
+///
+/// Python's is any object.  Here it is shared, so that the dialog's `result`
+/// can keep it while `execute` hands it on, and `Send`, because the dialog is
+/// shown by a closure the task sends to the loop -- which is also how the
+/// answer's channel gets there.  Two answers are equal when they are the same
+/// one, which is all the reactive layer asks.
+#[derive(Clone, Default)]
+pub struct Answer(Option<Arc<dyn Any + Send + Sync>>);
+
+impl Answer {
+    /// A cancel: Python's `None`.
+    pub const CANCEL: Answer = Answer(None);
+
+    pub fn of(value: impl Any + Send + Sync) -> Answer {
+        Answer(Some(Arc::new(value)))
+    }
+
+    pub fn is_cancel(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// The `T` the answer holds, if it holds one: `answer.get::<String>()`.
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        self.0.as_deref()?.downcast_ref::<T>()
+    }
+}
+
+impl PartialEq for Answer {
+    fn eq(&self, other: &Answer) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.0, self.get::<bool>(), self.get::<String>()) {
+            (None, _, _) => formatter.write_str("Answer::CANCEL"),
+            (_, Some(flag), _) => write!(formatter, "Answer({flag})"),
+            (_, _, Some(text)) => write!(formatter, "Answer({text:?})"),
+            _ => formatter.write_str("Answer(..)"),
+        }
+    }
+}
+
+/// Why [`Dialog::execute`] showed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogError {
+    /// Awaited from inside a handler, which would freeze the terminal.
+    AwaitedFromHandler,
+    /// No application is running, so nothing would ever paint it.
+    NoApplication,
+    /// The dialog is already waiting for an answer; the type is named.
+    AlreadyShowing(String),
+}
+
+impl fmt::Display for DialogError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DialogError::AwaitedFromHandler => formatter.write_str(
+                "Dialog::execute() cannot be awaited from an event handler: the handler holds \
+                 the event loop that would paint the dialog and deliver its keys, so nothing \
+                 would happen.  Start it with tree.spawn(..) and let the handler return.",
+            ),
+            DialogError::NoApplication => {
+                formatter.write_str("a dialog needs an application to be shown in")
+            }
+            DialogError::AlreadyShowing(name) => write!(formatter, "{name} is already showing"),
+        }
+    }
+}
+
+impl std::error::Error for DialogError {}
+
+/// The dialog that closed, and what it answered.
+type Closed = Result<(WidgetId, Answer), DialogError>;
+
+/// A modal window with an OK and a Cancel, and an answer.
 pub struct Dialog {
     pub markup: DialogMarkup,
-    /// `Some(true)` once OK was clicked, `Some(false)` once the dialog was
-    /// dismissed, `None` while it is still up.  A *state*, so reactive -- the
-    /// division the whole event mechanism rests on.
-    pub result: Reactive<Option<bool>>,
+    /// What OK meant, readable while the dialog is still up.  A *state*, so
+    /// reactive; [`Dialog::execute`]'s answer is this at the moment it
+    /// closed, and `None` means cancelled.
+    pub result: Reactive<Answer>,
+    /// Where the answer goes while [`Dialog::execute`] waits for it.
+    pending: Option<oneshot::Sender<Closed>>,
+    /// What OK means here, if a derived dialog said; see
+    /// [`Dialog::set_accept`].
+    accept: Option<Box<dyn Fn() -> Answer>>,
 }
 
 impl std::ops::Deref for Dialog {
@@ -60,30 +156,197 @@ impl Dialog {
     }
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Dialog {
+        let base = Window::build(tree, id, geometry);
+        let markup = DialogMarkup::build(tree, id, base);
+        // All input while it is mounted.  Read by the mount walk, which
+        // pushes the dialog onto the modal stack before `mounted` runs -- so
+        // Tab containment, the focus claim and the focus restore are all
+        // navkit's and none of them is repeated here.
+        geometry.modal.set(true);
+        // Centred in whatever it is added to: `dialog.nml`'s `x` and `y`,
+        // which a document cannot write about its own root.
+        let centred = move |parent: fn(&Geometry) -> i32, own: fn(&Geometry) -> i32| {
+            move || {
+                geometry.parent.get().map_or(0, |container| {
+                    (parent(&container) - own(&geometry)).div_euclid(2).max(0)
+                })
+            }
+        };
+        geometry
+            .x
+            .bind(centred(|g| g.width.get(), |g| g.width.get()));
+        geometry
+            .y
+            .bind(centred(|g| g.height.get(), |g| g.height.get()));
+        tree.set_handler::<KeyEvent, _>(id, move |tree, event| {
+            Box::pin(Dialog::dialog_key(tree, id, event))
+        });
         Dialog {
-            markup: DialogMarkup::build(tree, id, geometry),
-            result: Reactive::new(None).named("Dialog.result"),
+            markup,
+            result: Reactive::new(Answer::CANCEL).named("Dialog.result"),
+            pending: None,
+            accept: None,
         }
     }
 
+    /// The window this dialog is built on: its title, whether it closes.
+    pub fn window(&self) -> &Window {
+        &self.markup.base
+    }
+
+    // -- running it ---------------------------------------------------------
+
+    /// Show the dialog `make` builds, and answer when it closes.
+    ///
+    /// Run it in a task started with [`Tree::spawn`], never with a bare
+    /// `.await` inside a handler -- the module documentation says why, and
+    /// the first line here refuses the mistake instead of hanging.  `make`
+    /// runs on the loop, with the tree: a task cannot hold the tree, so the
+    /// dialog is built where it is shown, and taken out of the arena again
+    /// once it has answered.
+    pub async fn execute(
+        waker: &Waker,
+        make: impl FnOnce(&mut Tree) -> WidgetId + Send + 'static,
+    ) -> Result<Answer, DialogError> {
+        if is_dispatching() {
+            return Err(DialogError::AwaitedFromHandler);
+        }
+        let (sender, receiver) = oneshot::channel::<Closed>();
+        waker.call(move |context| {
+            let tree = &mut context.tree;
+            let id = make(tree);
+            if tree.root().is_none() {
+                let _ = sender.send(Err(DialogError::NoApplication));
+                return;
+            }
+            let dialog = tree.find_mut::<Dialog>(id).expect("execute shows a Dialog");
+            if dialog.pending.is_some() {
+                let name = tree.geometry(id).type_names()[0].to_string();
+                let _ = sender.send(Err(DialogError::AlreadyShowing(name)));
+                return;
+            }
+            dialog.pending = Some(sender);
+            tree.overlay(id);
+        });
+        // A dropped sender means the loop never ran the call.
+        let (id, answer) = receiver.await.map_err(|_| DialogError::NoApplication)??;
+        // Taken down once the answer is out, as Python's `finally` does.
+        waker.call(move |context| context.tree.discard(id));
+        Ok(answer)
+    }
+
+    /// Answer with `result` and come down.
+    pub fn close(&mut self, id: WidgetId, tree: &mut Tree, result: Answer) {
+        self.result.set(result.clone());
+        match self.pending.take() {
+            Some(pending) => {
+                let _ = pending.send(Ok((id, result)));
+            }
+            // Shown without `execute` -- by `overlay` directly, say.
+            None => Window::close(id, tree),
+        }
+    }
+
+    /// What OK means.  `true` unless a derived dialog says otherwise.
+    pub fn accept(&self) -> Answer {
+        match &self.accept {
+            Some(accept) => accept(),
+            None => Answer::of(true),
+        }
+    }
+
+    /// Say what OK means: Python's overridden `accept()`.  A dialog built on
+    /// this one calls it from its own `build`, closing over the cells it
+    /// reads -- a base cannot call a method its embedder defines.
+    pub fn set_accept(&mut self, accept: impl Fn() -> Answer + 'static) {
+        self.accept = Some(Box::new(accept));
+    }
+
+    // -- focus --------------------------------------------------------------
+
+    /// This dialog's own buttons, left to right.  Named rather than listed
+    /// inline so that a derived dialog adding a fourth button can say so in
+    /// one place.
+    pub fn buttons_row(&self) -> [WidgetId; 3] {
+        [self.ok, self.cancel, self.info]
+    }
+
+    /// The button Enter presses, wherever the focus is.
+    pub fn default_button(tree: &Tree, id: WidgetId) -> Option<WidgetId> {
+        Window::controls(tree, id).into_iter().find(|&control| {
+            tree.find::<Button>(control)
+                .is_some_and(|button| button.default.get())
+        })
+    }
+
+    // -- keys ---------------------------------------------------------------
+
+    /// Run `call` on the dialog `id` is, or is built on, with the tree.
+    fn with<R>(
+        tree: &mut Tree,
+        id: WidgetId,
+        call: impl FnOnce(&mut Dialog, &mut Tree) -> R,
+    ) -> Option<R> {
+        let mut taken = tree.lift_widget(id)?;
+        let result = find_mut::<Dialog>(&mut *taken).map(|dialog| call(dialog, tree));
+        tree.restore_widget(id, taken);
+        result
+    }
+
+    /// Escape, Tab, Enter, and then whatever [`Window`] knows about.
+    pub async fn dialog_key(tree: &mut Tree, id: WidgetId, event: &KeyEvent) -> bool {
+        if event.matches(&["escape"]) {
+            Dialog::with(tree, id, |dialog, tree| {
+                dialog.close(id, tree, Answer::CANCEL)
+            });
+            return true;
+        }
+        if event.matches(&["tab"]) {
+            tree.focus_next(false);
+            return true;
+        }
+        if event.matches(&["shift+tab"]) {
+            tree.focus_next(true);
+            return true;
+        }
+        if event.matches(&["enter"]) {
+            let Some(button) = Dialog::default_button(tree, id) else {
+                return false;
+            };
+            let Some(mut taken) = tree.lift_widget(button) else {
+                return false;
+            };
+            let claimed = match find_mut::<Button>(&mut *taken) {
+                Some(found) => found.press(button, tree).await,
+                None => false,
+            };
+            tree.restore_widget(button, taken);
+            return claimed;
+        }
+        // Alt+letter, and whatever else Window knows about.
+        Window::shortcut_key(tree, id, event).await
+    }
+
+    // -- what the buttons mean ----------------------------------------------
+
     /// Reached from `dialog.nml`'s one `on_click:` line.
     ///
-    /// A markup handler is one line and always consumes, so everything the
-    /// line cannot say lives here.  It returns nothing: the generated handler
-    /// supplies the `true` on its own.
+    /// Deliberately not an `on_*`: that prefix means navkit found the method
+    /// for an event, and this one was found by a line of markup.  A markup
+    /// handler is one line and always consumes, so everything the line
+    /// cannot say lives here -- and it returns nothing, because the generated
+    /// handler supplies the `true`.
     pub async fn show_info(&mut self, _event: &ClickEvent) {
-        self.prompt.set("OK accepts, Cancel dismisses.".to_string());
+        self.prompt
+            .set("Enter accepts, Escape dismisses.".to_string());
     }
 }
 
 impl DialogEvents for Dialog {
-    /// `ok` was clicked.
-    ///
-    /// Which button that was is not a question this method asks: the name it
-    /// is called by is the answer, composed by the generator from the `id:`
-    /// line and the handler name navkit derives from the event type.
-    async fn on_ok_click(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &ClickEvent) -> bool {
-        self.result.set(Some(true));
+    /// `ok` was clicked, and the generated half said so by name.
+    async fn on_ok_click(&mut self, id: WidgetId, tree: &mut Tree, _event: &ClickEvent) -> bool {
+        let answer = self.accept();
+        self.close(id, tree, answer);
         true
     }
 }
@@ -93,32 +356,81 @@ impl Widget for Dialog {
         Component::layout(&self.markup, width, height);
     }
 
-    /// Any click inside the dialog that nothing more specific claimed -- its
-    /// `on_click`.
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
+    }
+
+    /// The tab order, with this dialog's own buttons last.
     ///
-    /// Which is `cancel`, whose generated stub declined, and would be any
+    /// A derived dialog's `build` calls this one's first, so its controls
+    /// are built after these buttons and land after them in the tree --
+    /// which would open every derived dialog with the focus on OK and run
+    /// Tab backwards.  One override fixes both, because the focus claim
+    /// reads the first of this list and Tab reads the same list.
+    fn focus_order(&self, order: Vec<WidgetId>) -> Vec<WidgetId> {
+        let mine: Vec<WidgetId> = self
+            .buttons_row()
+            .into_iter()
+            .filter(|button| order.contains(button))
+            .collect();
+        let mut order: Vec<WidgetId> = order.into_iter().filter(|id| !mine.contains(id)).collect();
+        order.extend(mine);
+        order
+    }
+
+    /// Answer anyway, if something else took the dialog out of the tree.
+    ///
+    /// A replaced root or an ancestor going with it leaves whoever is
+    /// awaiting [`Dialog::execute`] owed an answer, and `None` is the same
+    /// answer a cancel gives.
+    fn unmounting(&mut self, id: WidgetId, _tree: &mut Tree) {
+        if let Some(pending) = self.pending.take() {
+            let _ = pending.send(Ok((id, Answer::CANCEL)));
+        }
+    }
+
+    /// Any click a more specific handler did not claim.
+    ///
+    /// Which is `cancel`, whose generated stub declines, and would be any
     /// button a later revision of the markup adds without a handler.  The
-    /// specific hook does not take the general one away; it sits in front of
-    /// it, the same order [`navkit::Tree::emit`] already walks in.
+    /// specific hook does not take the general one away; it sits in front
+    /// of it, the same order an emitted event already walks in -- and
+    /// dismissing is the right thing for a button this widget has not been
+    /// told about.
     fn on_custom_event<'a>(
         &'a mut self,
-        _id: WidgetId,
-        _tree: &'a mut Tree,
+        id: WidgetId,
+        tree: &'a mut Tree,
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
         if event.downcast_ref::<ClickEvent>().is_none() {
             return handled(false);
         }
-        self.result.set(Some(false));
+        self.close(id, tree, Answer::CANCEL);
         handled(true)
     }
 
-    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
-        if frame.width >= 2 && frame.height >= 2 {
-            let charset = self.geometry.box_charset();
-            surface.draw_box(0, 0, frame.width, frame.height, frame.style, charset, None);
+    /// The close icon, which answers as a cancel does.
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        let frame = tree.frame(id);
+        if self.window().hits_close(&frame, event) {
+            self.close(id, tree, Answer::CANCEL);
+            return handled(true);
         }
+        handled(false)
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.window().paint(frame, surface);
     }
 
     fn type_names(&self) -> Vec<&'static str> {

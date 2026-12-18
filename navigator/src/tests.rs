@@ -23,12 +23,14 @@ use navkit::{
     Application, Event, Frame, Hooks, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree,
     Widget, WidgetId,
 };
+use navml::widgets::input_line::InputLine;
 use tempfile::TempDir;
 
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::console::Console;
 use crate::widgets::manager::ManagerMarkup;
+use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
 use crate::widgets::{Manager, Panel};
 
@@ -54,46 +56,68 @@ fn many_files(count: usize) -> (TempDir, PathBuf) {
     (directory, root)
 }
 
-/// A panel on `path` sized `width` x `height`, and its geometry.
+/// A panel mounted as the root of a tree of its own.
+///
+/// Python's `conftest.mounted`: a panel's effects live in `mounted()` now,
+/// so a detached one never rescans and its listing would be empty.  It
+/// derefs to the panel, so a test reads it as one.
+struct Mounted {
+    tree: Tree,
+    id: WidgetId,
+}
+
+impl std::ops::Deref for Mounted {
+    type Target = Panel;
+
+    fn deref(&self) -> &Panel {
+        self.tree.get::<Panel>(self.id).expect("a Panel")
+    }
+}
+
+impl Mounted {
+    /// Give the panel the keyboard, as a click or Tab would.
+    fn focus(&self) {
+        assert!(self.tree.focus(self.id), "the panel takes the focus");
+    }
+}
+
+/// A panel on `path` sized `width` x `height`, mounted, and its geometry.
 ///
 /// A panel outside the desktop has no scheme to resolve against, so it gets
 /// the Navigator one directly -- the same sheet `Manager` installs on itself.
-fn sized_panel(path: &Path, width: i32, height: i32) -> (Panel, Geometry) {
-    let geometry = Geometry::new(Frame {
-        width,
-        height,
-        ..Frame::default()
-    });
+fn sized_panel(path: &Path, width: i32, height: i32) -> (Mounted, Geometry) {
+    let mut tree = Tree::new();
+    let id = Panel::on(&mut tree, path.to_path_buf(), Frame::default());
+    let geometry = tree.geometry(id);
     geometry.set_stylesheet(default_scheme());
-    let panel = Panel::new(path.to_path_buf(), geometry);
-    // What the tree does on insert, so `Panel` rules match and its parts
-    // are the ones it declares.
-    geometry.set_type_names(panel.type_names());
-    geometry.set_parts(navkit::stylesheet::parts_of(&panel));
-    (panel, geometry)
+    tree.set_root(Some(id));
+    tree.layout(id, width, height);
+    settle();
+    (Mounted { tree, id }, geometry)
 }
 
 /// A 40x20 panel on `path`.
-fn panel(path: &Path) -> (Panel, Geometry) {
+fn panel(path: &Path) -> (Mounted, Geometry) {
     sized_panel(path, 40, 20)
 }
 
 fn names(panel: &Panel) -> Vec<String> {
     panel
-        .entries
-        .with(|entries| entries.iter().map(|entry| entry.name.clone()).collect())
+        .entries()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
 }
 
 fn selected(panel: &Panel) -> String {
     panel
-        .selected
-        .get()
+        .selected_entry()
         .expect("an entry under the cursor")
         .name
 }
 
 fn last_index(panel: &Panel) -> i32 {
-    panel.entries.with(Vec::len) as i32 - 1
+    panel.entries().len() as i32 - 1
 }
 
 fn row(buffer: &ScreenBuffer, y: i32) -> String {
@@ -168,7 +192,10 @@ fn the_error_is_painted_instead_of_a_listing() {
     let (missing, geometry) = panel(&root.join("nope"));
     let buffer = painted(&missing, geometry);
     let error: String = missing.error.get().unwrap().chars().take(20).collect();
-    assert!(row(&buffer, 2).contains(&error), "{:?}", row(&buffer, 2));
+    // Row 1, immediately under the top frame, which is where a list's first
+    // row goes.  It was row 2 while the panel painted its own listing;
+    // `ListViewer` puts the message where the rows it replaces would start.
+    assert!(row(&buffer, 1).contains(&error), "{:?}", row(&buffer, 1));
 }
 
 #[test]
@@ -246,7 +273,7 @@ fn a_rescan_puts_the_cursor_back_at_the_top() {
 fn cursor_scrolls_the_view() {
     let (_directory, root) = many_files(50);
     let (panel, _) = sized_panel(&root, 40, 10);
-    let count = panel.entries.with(Vec::len) as i32;
+    let count = panel.entries().len() as i32;
     assert_eq!(panel.scroll.get(), 0);
     panel.move_cursor(count);
     settle();
@@ -324,6 +351,10 @@ fn laid_out_manager(width: i32, height: i32) -> (Tree, WidgetId) {
     let mut tree = Tree::new();
     let id = Manager::desktop(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
     tree.layout(id, width, height);
+    // Mounted, as Python's `conftest.mounted` mounts it: the panels' effects
+    // and the desktop's focus are made by the mount walk.
+    tree.set_root(Some(id));
+    settle();
     (tree, id)
 }
 
@@ -401,6 +432,8 @@ fn a_panel_s_path_is_seeded_rather_than_bound() {
     let (_directory, root) = fixture();
     let mut tree = Tree::new();
     let id = Manager::desktop(&mut tree, root.clone(), root.clone(), None);
+    tree.layout(id, 80, 24);
+    tree.set_root(Some(id)); // mounted, so the panels list
     let manager = desktop_of(&tree, id);
     let left = tree.get::<Panel>(manager.left).unwrap();
     assert!(!left.path.is_bound());
@@ -495,20 +528,26 @@ fn every_part_the_sheet_names_is_one_a_widget_paints() {
 fn the_panel_title_and_footer_follow_the_width() {
     let (_directory, root) = fixture();
     let (panel, geometry) = panel(&root);
-    let wide = panel.title_text.get();
+    let wide = panel.title_text();
     geometry.width.set(12);
-    let narrow = panel.title_text.get();
+    let narrow = panel.title_text();
     assert_ne!(narrow, wide);
     assert!(narrow.chars().count() <= 12, "{narrow:?}");
-    assert!(panel.footer_text.get().chars().count() <= 12);
+    assert!(panel.footer_text().chars().count() <= 12);
 }
 
 #[test]
 fn the_left_panel_starts_active() {
     let (tree, id) = laid_out_manager(80, 24);
+    // And "active" is now "holds the keyboard", not a flag of its own.
+    // `Manager::mounted` is what puts it there, and it has to: the panel keys
+    // reach a panel along the focus path, and `Panel:focused` is what paints
+    // the cursor row.
     let manager = desktop_of(&tree, id);
+    assert_eq!(tree.focused(), Some(manager.left));
     assert_eq!(manager.active_panel.get(), manager.left);
-    manager.switch_panel();
+    manager.switch_panel(&tree);
+    assert_eq!(tree.focused(), Some(manager.right));
     assert_eq!(manager.active_panel.get(), manager.right);
 }
 
@@ -516,7 +555,7 @@ fn the_left_panel_starts_active() {
 fn panel_renders_its_frame_and_contents() {
     let (_directory, root) = fixture();
     let (panel, geometry) = panel(&root);
-    panel.active.set(true);
+    panel.focus();
     let buffer = painted(&panel, geometry);
     let (top, first) = (row(&buffer, 0), row(&buffer, 1));
     assert!(top.starts_with('╔')); // the active panel wears a double frame
@@ -635,7 +674,7 @@ fn left_name(app: &Application<Navigator>) -> String {
 }
 
 fn selected_name(app: &Application<Navigator>) -> String {
-    left(app).selected.get().unwrap().name.to_string()
+    left(app).selected_entry().unwrap().name
 }
 
 #[test]
@@ -782,16 +821,16 @@ fn the_scheme_drives_the_panel_rather_than_decorating_it() {
 }
 
 #[test]
-fn the_border_comes_from_the_sheet_not_from_active() {
-    // `active` picks the frame only because a rule says so.
+fn the_border_comes_from_the_sheet_not_from_focus() {
+    // Holding the keyboard picks the frame only because a rule says so.
     let (_directory, root) = fixture();
     let (panel, geometry) = panel(&root);
-    panel.active.set(true);
+    panel.focus();
     assert_eq!(
         geometry.property(&BORDER),
         Value::Keyword("double".to_string())
     );
-    geometry.set_stylesheet(with_theme("Panel:active { border: single }"));
+    geometry.set_stylesheet(with_theme("Panel:focused { border: single }"));
     assert_eq!(
         geometry.property(&BORDER),
         Value::Keyword("single".to_string())
@@ -1325,7 +1364,7 @@ fn a_directory_and_a_file_get_different_icons() {
     let mut app = navigator_with(&root, GLYPHS_NERD);
     run_app(&mut app, vec![]).unwrap();
     let buffer = desktop(&mut app);
-    let entries = left(&app).entries.get();
+    let entries = left(&app).entries();
     // Row 2 is the first listing line; ".." leads, then the directories.
     let drawn: Vec<String> = (0..entries.len() as i32)
         .map(|row| buffer.get(1, 2 + row).text.to_string())
@@ -1700,4 +1739,205 @@ fn a_panel_can_be_built_the_way_markup_builds_one() {
     assert_eq!(tree.geometry(id).width.get(), 40);
     // And the ordinary spelling is untouched.
     assert_eq!(panel(&root).0.path.get(), root);
+}
+
+// -- the desktop, frozen -----------------------------------------------------
+
+/// Every cell of the desktop, as its character and its style runs.
+///
+/// Characters alone would miss a colour regression and a whole `Style` per
+/// cell would be unreadable, so each row is its text followed by the style
+/// runs underneath it -- Python's `desktop_dump`, to the character, so the
+/// fixture is Python's own.
+fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String {
+    let colour = |colour: Option<navkit::style::Color>| match colour {
+        None => "None".to_string(),
+        Some(navkit::style::Color::Indexed(index)) => index.to_string(),
+        Some(navkit::style::Color::Rgb(red, green, blue)) => format!("({red}, {green}, {blue})"),
+    };
+    let mut buffer = ScreenBuffer::new(width, height, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    let mut lines = Vec::new();
+    for y in 0..height {
+        let mut chars = String::new();
+        let mut runs: Vec<(String, usize)> = Vec::new();
+        for x in 0..width {
+            let cell = buffer.get(x, y);
+            chars.push_str(if cell.text.is_empty() {
+                " "
+            } else {
+                &cell.text
+            });
+            let style = cell.style;
+            let spec = format!(
+                "{},{},{}",
+                colour(style.fg),
+                colour(style.bg),
+                u8::from(style.bold)
+            );
+            match runs.last_mut() {
+                Some((last, count)) if *last == spec => *count += 1,
+                _ => runs.push((spec, 1)),
+            }
+        }
+        let runs: Vec<String> = runs
+            .into_iter()
+            .map(|(spec, count)| format!("{spec}x{count}"))
+            .collect();
+        lines.push(format!("{}\n  | {}", chars.trim_end(), runs.join(" ")));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The frame this refactor may not change, captured before it started.
+///
+/// `manager.nml`'s conversion was proved by comparing escape streams on a pty
+/// -- a one-off between two commits.  This is the same guarantee in a form the
+/// suite can run on every change: Python's fixture, captured from the tree as
+/// it was, compared against what this tree paints now.
+///
+/// The panels list `.` from inside the fixture directory, so their titles are
+/// `.` and not a temporary path whose length changes what the title clips to.
+/// A process has one working directory and tests run in parallel, so the
+/// desktop is painted by the ignored test below in a process of its own,
+/// started there -- where Python's test monkeypatches `chdir`.
+#[test]
+fn the_desktop_paints_what_it_has_always_painted() {
+    let directory = TempDir::new().unwrap();
+    fs::create_dir(directory.path().join("alpha")).unwrap();
+    fs::create_dir(directory.path().join("beta")).unwrap();
+    fs::write(directory.path().join("one.txt"), "").unwrap();
+    fs::write(directory.path().join("two.txt"), "").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::the_desktop_painted_in_the_current_directory",
+        ])
+        .args(["--ignored", "--test-threads=1", "--nocapture"])
+        .current_dir(directory.path())
+        .env("NAVKIT_DESKTOP_DUMP", directory.path().join("dump.txt"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    let dump = fs::read_to_string(directory.path().join("dump.txt")).unwrap();
+    let golden = include_str!("../tests/fixtures/desktop-80x24.txt");
+    assert!(dump == golden, "the desktop changed:\n{dump}");
+}
+
+/// Only meaningful in the directory the test above starts it in.
+#[test]
+#[ignore = "run in a fresh process by the_desktop_paints_what_it_has_always_painted"]
+fn the_desktop_painted_in_the_current_directory() {
+    let target = std::env::var("NAVKIT_DESKTOP_DUMP").expect("started by the test above");
+    let mut app = Navigator::application(PathBuf::from("."), PathBuf::from("."), default_scheme())
+        .unwrap()
+        .with_terminal(FakeTerminal::new(80, 24));
+    let dump = Arc::new(Mutex::new(String::new()));
+    let into = dump.clone();
+    let actions = (0..7)
+        .map(|_| Action::call(|_| {}))
+        .chain([Action::call(move |context| {
+            let root = context.tree.root().expect("a desktop");
+            *into.lock().unwrap() = desktop_dump(&context.tree, root, 80, 24);
+        })])
+        .collect();
+    run_app(&mut app, actions).unwrap();
+    fs::write(target, dump.lock().unwrap().as_str()).unwrap();
+}
+
+// -- the first dialog wired into the application -----------------------------
+
+/// Characters typed one at a time, as the keyboard sends them.
+fn typed(text: &str) -> Vec<Action> {
+    text.chars()
+        .map(|char| {
+            KeyEvent {
+                char: Some(char),
+                ..key(&char.to_string())
+            }
+            .into()
+        })
+        .collect()
+}
+
+/// The library, end to end, in the real desktop.
+///
+/// Everything the widget library is for happens in this one path: a handler
+/// *starts* a dialog rather than waiting for one, the dialog paints while the
+/// loop keeps running, the keyboard goes into its input line, Enter accepts,
+/// the answer comes back out of `execute` into the task, and the focus lands
+/// back on the panel because the mount walks put it there.
+#[test]
+fn f7_makes_a_directory() {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let terminal = FakeTerminal::new(80, 24);
+    let mut app = Navigator::application(root.clone(), root.clone(), default_scheme())
+        .unwrap()
+        .with_terminal(terminal.clone());
+    let seen = Arc::new(Mutex::new((false, false, false)));
+    let (opened, back) = (seen.clone(), seen.clone());
+    let probe = terminal.clone();
+    let mut actions = vec![
+        key("f7").into(),
+        Action::call(move |context| {
+            // Painted *before* anything answers it, which is the whole rule.
+            let painted = probe
+                .state()
+                .frames
+                .last()
+                .is_some_and(|frame| frame.contains("Make directory"));
+            let tree = &context.tree;
+            let is_mkdir = tree
+                .modal()
+                .is_some_and(|modal| tree.get::<MkdirDialog>(modal).is_some());
+            let is_input = tree
+                .focused()
+                .is_some_and(|id| tree.get::<InputLine>(id).is_some());
+            let mut seen = opened.lock().unwrap();
+            (seen.0, seen.1) = (painted, is_mkdir && is_input);
+        }),
+    ];
+    actions.extend(typed("reports"));
+    actions.push(key("enter").into());
+    actions.push(Action::call(|_| {}));
+    actions.push(Action::call(|_| {}));
+    actions.push(Action::call(move |context| {
+        let tree = &context.tree;
+        back.lock().unwrap().2 = tree
+            .focused()
+            .is_some_and(|id| tree.get::<Panel>(id).is_some());
+    }));
+    run_app(&mut app, actions).unwrap();
+    let (painted, opened, came_back) = *seen.lock().unwrap();
+    assert!(painted, "the dialog was not painted before it was answered");
+    assert!(
+        opened,
+        "F7 did not open a MkdirDialog with the keyboard in its line"
+    );
+    assert!(
+        root.join("reports").is_dir(),
+        "the directory was not created"
+    );
+    assert!(
+        names(left(&app)).contains(&"reports".to_string()),
+        "the panel did not rescan"
+    );
+    assert!(came_back, "the keyboard did not come back");
+}
+
+#[test]
+fn escaping_f7_makes_nothing() {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut app = navigator(&root);
+    let mut actions = vec![key("f7").into()];
+    actions.extend(typed("nope"));
+    actions.push(key("escape").into());
+    actions.push(Action::call(|_| {}));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(app.context.tree.modal(), None);
+    assert!(!root.join("nope").exists());
 }

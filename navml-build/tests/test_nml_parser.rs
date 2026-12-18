@@ -28,7 +28,7 @@ use navml_build::build::compile_document;
 use navml_build::parser::{Directive, imports_of, parse, parse_file};
 use navml_build::resolve::{Resolver, Root};
 
-const SHIPPED: [&str; 5] = ["static_text", "label", "button", "framed_button", "dialog"];
+const SHIPPED: [&str; 5] = ["static_text", "label", "button", "window", "dialog"];
 
 /// One file of a shipped component, `button.nml` being
 /// `navml/src/widgets/button/button.nml`.
@@ -82,10 +82,12 @@ fn every_shipped_document_parses() {
 /// A bare head extends `Widget`; a parenthesised one names what it extends.
 #[test]
 fn the_root_block_declares_a_component() {
+    let static_text = parse_file(&widget("static_text.nml")).unwrap();
     let button = parse_file(&widget("button.nml")).unwrap();
-    let framed = parse_file(&widget("framed_button.nml")).unwrap();
-    assert_eq!(button.root.base, None);
-    assert_eq!(framed.root.base.as_deref(), Some("Button"));
+    let dialog = parse_file(&widget("dialog.nml")).unwrap();
+    assert_eq!(static_text.root.base, None);
+    assert_eq!(button.root.base.as_deref(), Some("Control"));
+    assert_eq!(dialog.root.base.as_deref(), Some("Window"));
 }
 
 /// The richest document, against the file hand-written from it: the agreed
@@ -95,14 +97,23 @@ fn the_root_block_declares_a_component() {
 fn the_dialog_is_read_the_way_its_generated_half_was_written() {
     let document = parse_file(&widget("dialog.nml")).unwrap();
     let names: Vec<&[String]> = document.imports.iter().map(|i| &i.names[..]).collect();
-    assert_eq!(names, [["Button"], ["StaticText"]]);
+    assert_eq!(names, [["Button"], ["StaticText"], ["Window"]]);
     let declared: Vec<&str> = document
         .root
         .declarations
         .iter()
         .map(|d| d.name())
         .collect();
-    assert_eq!(declared, ["prompt"]);
+    assert_eq!(
+        declared,
+        [
+            "dialog_width",
+            "dialog_height",
+            "buttons",
+            "prompt",
+            "button_row"
+        ]
+    );
     let ids: Vec<&str> = document.ids().into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, ["message", "ok", "cancel", "info"]);
 
@@ -122,12 +133,12 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
     assert_eq!(
         message,
         [
-            ("x", "1"),
-            ("y", "1"),
-            ("width", "(parent.width - 2).max(0)"),
-            ("height", "1"),
+            ("x", "2"),
+            ("y", "2"),
+            ("width", "(parent.width - 4).max(0)"),
+            ("height", "(parent.height - 6).max(1)"),
             ("text", "parent.prompt"),
-            ("align", "\"left\""),
+            ("wrap", "true"),
         ]
     );
     // Only `info` carries a handler: the other two reach the hand-written
@@ -159,8 +170,11 @@ fn the_generated_half_cites_lines_the_parser_found() {
         "static_text",
         "label",
         "button",
-        "framed_button",
+        "window",
         "dialog",
+        "input_line",
+        "list_viewer",
+        "scroll_bar",
     ] {
         let document = parse_file(&widget(&format!("{component}.nml"))).unwrap();
         let mut found: Vec<usize> = document.imports.iter().map(|i| i.line).collect();
@@ -205,14 +219,19 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     let modules: Vec<&[String]> = lines.iter().map(|line| &line.modules[..]).collect();
     assert_eq!(
         modules,
-        [["crate::widgets::button"], ["crate::widgets::static_text"]]
+        [
+            ["crate::widgets::button"],
+            ["crate::widgets::static_text"],
+            ["crate::widgets::window"]
+        ]
     );
     let sources: Vec<&str> = lines.iter().map(|line| line.source.as_str()).collect();
     assert_eq!(
         sources,
         [
             "use crate::widgets::button::Button;",
-            "use crate::widgets::static_text::StaticText;"
+            "use crate::widgets::static_text::StaticText;",
+            "use crate::widgets::window::Window;"
         ]
     );
 }

@@ -162,6 +162,18 @@ pub const SCROLLBARS: [(&str, ScrollbarChars); 2] =
     [("dos", DOS_SCROLLBAR), ("ascii", ASCII_SCROLLBAR)];
 pub const DEFAULT_SCROLLBAR: &str = "dos";
 
+/// The names of [`SCROLLBARS`]: the vocabulary of the `chars` property a
+/// scroll bar and an input line declare.
+pub const SCROLLBAR_NAMES: [&str; SCROLLBARS.len()] = {
+    let mut names = [""; SCROLLBARS.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = SCROLLBARS[index].0;
+        index += 1;
+    }
+    names
+};
+
 /// Four marks: check box off, check box on, radio off, radio on.
 pub type Marks = [char; 4];
 
@@ -174,6 +186,18 @@ pub const ASCII_MARKS: Marks = [' ', 'X', ' ', '*'];
 /// The sets a `marks` declaration may name on a cluster.
 pub const MARKS: [(&str, Marks); 2] = [("dos", DOS_MARKS), ("ascii", ASCII_MARKS)];
 pub const DEFAULT_MARKS: &str = "dos";
+
+/// The names of [`MARKS`]: the vocabulary of the `look` property a cluster
+/// declares.
+pub const MARK_NAMES: [&str; MARKS.len()] = {
+    let mut names = [""; MARKS.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = MARKS[index].0;
+        index += 1;
+    }
+    names
+};
 
 fn named<T: Copy>(table: &[(&str, T)], name: &str, default: &str) -> T {
     let find = |wanted: &str| {

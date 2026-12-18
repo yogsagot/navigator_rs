@@ -7,15 +7,19 @@
 
 use std::path::PathBuf;
 
-use navkit::reactive::{Computed, Reactive};
+use navkit::application::Waker;
+use navkit::reactive::Computed;
 use navkit::stylesheet::Stylesheet;
 use navkit::widget::Geometry;
 use navkit::{AppContext, Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 use navml::component::Component;
+use navml::widgets::dialog::Dialog;
 
 use crate::scheme::default_scheme;
 use crate::widgets::console::Console;
+use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::Panel;
+use crate::widgets::panel::panel::error_text;
 
 /// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
 /// module so the document's `use` lines cannot collide with this file's.
@@ -30,13 +34,14 @@ mod manager_nml {
 
 pub use manager_nml::ManagerMarkup;
 
-/// The Navigator desktop: menu bar, two panels and the key bar.
+/// The desktop: the markup's tree, and what the panels need of it.
 pub struct Manager {
     pub markup: ManagerMarkup,
-    /// The two panels' `active` cells, so switching needs no tree.
-    left_active: Reactive<bool>,
-    right_active: Reactive<bool>,
-    /// Whichever panel currently has the cursor.
+    /// Whichever panel currently has the keyboard.
+    ///
+    /// The right one only when it actually holds the focus, so that a
+    /// desktop with the focus somewhere else entirely -- in the console, in a
+    /// dialog -- still answers "the left one" rather than guessing.
     pub active_panel: Computed<WidgetId>,
 }
 
@@ -49,23 +54,9 @@ impl std::ops::Deref for Manager {
 }
 
 impl Manager {
-    /// The desktop on `left` and `right`, in `scheme` or the default one.
-    ///
-    /// The root of the tree, built by the application, so it offers no
-    /// `insert(tree, frame)`: nothing places a desktop inside markup.
-    ///
-    /// **Where the panels open is seeded rather than bound, and that is the
-    /// rule the conversion turned up.**  A markup property line compiles to a
-    /// binding, and [`Panel::enter`] assigns `path` every time the user
-    /// descends a directory -- which a binding would take straight back.  So
-    /// a property a widget *navigates* can be given a starting value by its
-    /// parent and cannot be bound to one; the document says so where it
-    /// declares nothing about these three.
-    ///
-    /// The scheme is an argument rather than a markup line for a different
-    /// reason: a default that depends on whether the caller supplied one is
-    /// logic.  The desktop brings its own look either way, so the tree is
-    /// styled with or without an application around it.
+    /// The desktop on `left` and `right`, styled by `scheme` (the default
+    /// theme when `None`).  The root of its tree, so it is inserted rather
+    /// than offering `insert`.
     pub fn desktop(
         tree: &mut Tree,
         left: PathBuf,
@@ -90,20 +81,21 @@ impl Manager {
         id
     }
 
-    /// The generated half builds the tree, so every id is live from the next
-    /// line on.
     fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry, scheme: Stylesheet) -> Manager {
         let markup = ManagerMarkup::build(tree, id, geometry);
         geometry.set_stylesheet(scheme);
         let (left, right) = (markup.left, markup.right);
-        let left_active = tree.get::<Panel>(left).expect("a Panel").active;
-        let right_active = tree.get::<Panel>(right).expect("a Panel").active;
-        let active_panel = Computed::new(move || if left_active.get() { left } else { right })
-            .named("Manager.active_panel");
+        let right_geometry = tree.geometry(right);
+        let active_panel = Computed::new(move || {
+            if right_geometry.is_focused() {
+                right
+            } else {
+                left
+            }
+        })
+        .named("Manager.active_panel");
         Manager {
             markup,
-            left_active,
-            right_active,
             active_panel,
         }
     }
@@ -111,8 +103,8 @@ impl Manager {
     /// Show or hide the console, starting its shell the first time.
     ///
     /// The focus moves with the flag, and **in the same call rather than
-    /// from an effect**.  An effect runs at the next flush, which is after
-    /// the whole batch of events has been dispatched -- so a Ctrl+O and the
+    /// from an effect**.  An effect runs at the next flush, which is after the
+    /// whole batch of events has been dispatched -- so a Ctrl+O and the
     /// keystroke behind it, arriving together as a paste or fast typing do,
     /// would be routed by a focus that had not moved yet and the second key
     /// would go to the panels.
@@ -133,43 +125,50 @@ impl Manager {
         tree.get::<Console>(self.console).expect("a Console")
     }
 
-    pub fn switch_panel(&self) {
-        let (left, right) = (self.left_active.get(), self.right_active.get());
-        self.left_active.set(right);
-        self.right_active.set(left);
+    /// Move the keyboard to the other panel.
+    pub fn switch_panel(&self, tree: &Tree) {
+        let other = if self.active_panel.get() == self.left {
+            self.right
+        } else {
+            self.left
+        };
+        tree.focus(other);
     }
 
-    /// [`Manager`]'s `on_key`, which has nothing to await.
+    /// The desktop's own keys: switching panels, rescanning, F7 and Alt+X.
+    ///
+    /// The keys that move *within* a panel are no longer here: up, down, the
+    /// pages, home, end and Enter belong to the list and are `ListViewer`'s,
+    /// reached along the focus path.  What is left is what genuinely needs
+    /// the desktop -- which panel, and the ways out.
+    ///
+    /// Reached only when nothing nearer the keyboard claimed the key, which
+    /// while the console is showing means never -- the console holds the
+    /// focus and swallows what it does not use.  Alt+X is here rather than
+    /// with the other two ways out because it has always been a desktop key:
+    /// with the console up it is a keystroke for the child, and the child
+    /// gets it by this method never running.
     fn desktop_key(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
+        let panel = self.active_panel.get();
         if event.matches(&["alt+x"]) {
             tree.exit();
-            return true;
-        }
-        if event.matches(&["tab"]) {
-            self.switch_panel();
-            return true;
-        }
-        let Some(panel) = tree.get::<Panel>(self.active_panel.get()) else {
-            return false;
-        };
-        let page = (panel.rows.get() - 1).max(1);
-        let count = panel.entries.with(Vec::len) as i32;
-        if event.matches(&["up"]) {
-            panel.move_cursor(-1);
-        } else if event.matches(&["down"]) {
-            panel.move_cursor(1);
-        } else if event.matches(&["pageup"]) {
-            panel.move_cursor(-page);
-        } else if event.matches(&["pagedown"]) {
-            panel.move_cursor(page);
-        } else if event.matches(&["home"]) {
-            panel.move_cursor(-count);
-        } else if event.matches(&["end"]) {
-            panel.move_cursor(count);
-        } else if event.matches(&["enter"]) {
-            panel.enter();
+        } else if event.matches(&["tab"]) {
+            self.switch_panel(tree);
+        } else if event.matches(&["f7"]) {
+            // **Started, not awaited.**  A handler that waits for a dialog
+            // holds the event queue's only consumer, so the dialog is never
+            // painted and the key that would dismiss it is never dispatched.
+            // `spawn` lets this handler return, the batch finish and the
+            // frame appear -- see `Dialog::execute`, which refuses the
+            // mistake.
+            if let Some(waker) = tree.waker() {
+                let path = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let _ = tree.spawn(make_directory(waker, panel, path));
+            }
         } else if event.matches(&["ctrl+r"]) {
-            panel.reload();
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.reload();
+            }
         } else {
             return false;
         }
@@ -177,27 +176,70 @@ impl Manager {
     }
 }
 
+/// F7: ask for a name, and make it in the active panel.
+///
+/// The shape every file operation will take: start a dialog, wait for its
+/// answer in a task, act, and tell the panel to look again.  The rescan is a
+/// token rather than a call because the panel's listing follows its path and
+/// its token -- which is what makes "the directory changed" and "the user
+/// pressed Ctrl+R" the same code path.
+///
+/// The task holds no tree, so what it needs of one comes with it: the
+/// panel, and its path as F7 found it -- which is still its path when the
+/// dialog answers, since nothing outside a modal dialog takes input.  The
+/// dialogs are built on the loop ([`Dialog::execute`]) and the rescan is
+/// asked of it ([`navkit::Waker::call`]).
+pub async fn make_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
+    let Ok(answer) =
+        Dialog::execute(&waker, |tree| MkdirDialog::insert(tree, Frame::default())).await
+    else {
+        return;
+    };
+    let Some(name) = answer.get::<String>().filter(|name| !name.is_empty()) else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir(path.join(name)) {
+        let prompt = error_text(&error);
+        let _ = Dialog::execute(&waker, move |tree| {
+            let id = Dialog::insert(tree, Frame::default());
+            let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+            dialog
+                .window()
+                .title
+                .set("Cannot make directory".to_string());
+            dialog.prompt.set(prompt);
+            dialog.buttons.set("ok".to_string());
+            id
+        })
+        .await;
+    }
+    waker.call(move |context| {
+        if let Some(panel) = context.tree.get::<Panel>(panel) {
+            panel.reload();
+        }
+    });
+}
+
 impl Widget for Manager {
-    /// Sizes the desktop alone: markup placed every child, in terms of the
-    /// desktop's own size, so a resize propagates without a cascade.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
         Component::layout(&self.markup, width, height);
+    }
+
+    /// Put the keyboard in the left panel.
+    ///
+    /// Required rather than tidy.  The panels' keys are `ListViewer`'s now
+    /// and reach it along the focus path, and `Panel:focused` is what paints
+    /// the cursor row -- so a desktop that focused nothing would come up
+    /// with two identical panels and arrow keys that did nothing.  It is
+    /// also what a closing dialog hands the keyboard back *to*.
+    fn mounted(&mut self, _id: WidgetId, tree: &mut Tree) {
+        tree.focus(self.left);
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
     }
 
-    /// The desktop's own keys: moving about the panels, and Alt+X.
-    ///
-    /// Reached only when nothing nearer the keyboard claimed the key, which
-    /// while the console is showing means never -- the console holds the
-    /// focus and swallows what it does not use, so none of this needs to ask
-    /// whether it is visible.
-    ///
-    /// Alt+X is here rather than with the other two ways out because it has
-    /// always been a desktop key: with the console up it is a keystroke for
-    /// the child, and the child gets it by this method never running.
     fn on_key<'a>(
         &'a mut self,
         _id: WidgetId,

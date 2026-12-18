@@ -9,9 +9,15 @@ homepage.workspace = true
 repository.workspace = true
 keywords = ["tui", "terminal", "widgets", "markup", "declarative"]
 categories = ["command-line-interface", "gui"]
+# Not a native library: the key is how cargo hands a dependent's build script
+# this crate's metadata, which here is where its markup lives (`DEP_NAVML_SRC`),
+# so a crate whose documents use navml's components can resolve them.
+links = "navml"
 
 [dependencies]
 navkit.workspace = true
+# The channel a dialog answers its `execute` through.
+tokio.workspace = true
 # The parser and `MarkupError`, re-exported as `navml::parser` and
 # `navml::MarkupError`: the toolchain is one crate, used at build time and,
 # for a program that wants to read a document, at run time.

@@ -49,6 +49,8 @@ fn an_event_beside_the_component_is_read_too() {
 fn a_method_says_whether_it_is_async() {
     let source = shipped("dialog.rs");
     let dialog = source.component("Dialog").unwrap();
+    assert!(dialog.methods["execute"].is_async);
+    assert!(!dialog.methods["close"].is_async);
     assert!(dialog.methods["show_info"].is_async);
     assert!(!dialog.methods["render"].is_async);
     assert!(dialog.methods["on_ok_click"].is_async);
@@ -61,11 +63,11 @@ fn a_method_says_whether_it_is_async() {
 /// The markup cannot see these, so a collision has to be reported.
 #[test]
 fn a_reactive_declared_in_the_hand_written_half_is_reported() {
-    let source = shipped("button.rs");
-    let button = source.component("Button").unwrap();
-    assert_eq!(button.fields["enabled"].kind, FieldKind::Reactive);
+    let source = shipped("dialog.rs");
+    let dialog = source.component("Dialog").unwrap();
+    assert_eq!(dialog.fields["result"].kind, FieldKind::Reactive);
     // The value's type: what a binding reads, and what an alias needs.
-    assert_eq!(button.fields["enabled"].type_text, "bool");
+    assert_eq!(dialog.fields["result"].type_text, "Answer");
 }
 
 #[test]

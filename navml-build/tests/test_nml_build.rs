@@ -236,28 +236,42 @@ fn the_shipped_components_build() {
             "widgets/button/button_nml.rs",
             "widgets/dialog/dialog_nml.rs",
             "widgets/field/field_nml.rs",
-            "widgets/framed_button/framed_button_nml.rs",
+            "widgets/input_line/input_line_nml.rs",
             "widgets/label/label_nml.rs",
+            "widgets/list_viewer/list_viewer_nml.rs",
+            "widgets/scroll_bar/scroll_bar_nml.rs",
             "widgets/static_text/static_text_nml.rs",
+            "widgets/window/window_nml.rs",
         ]
     );
 }
 
 /// The application's screens are a component package too: a test that built
-/// only navml's would pass while `manager.nml` broke.
+/// only navml's would pass while `manager.nml` broke.  With navml's as a
+/// second root, as nav's build script gives it, since `MkdirDialog` derives
+/// from navml's `Dialog`.
 #[test]
 fn the_application_s_components_build() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../navigator/src");
+    let navml = Path::new(env!("CARGO_MANIFEST_DIR")).join("../navml/src");
     let out = tempfile::tempdir().unwrap();
     let written = generate_directory(
         &source,
         out.path(),
-        vec![Root::new(&["crate"], &source, "crate")],
+        vec![
+            Root::new(&["crate"], &source, "crate"),
+            Root::new(&["navml"], &navml, "::navml"),
+        ],
     )
     .unwrap();
+    let mut written = names(&written, out.path());
+    written.sort();
     assert_eq!(
-        names(&written, out.path()),
-        ["widgets/manager/manager_nml.rs"]
+        written,
+        [
+            "widgets/manager/manager_nml.rs",
+            "widgets/mkdir_dialog/mkdir_dialog_nml.rs",
+        ]
     );
 }
 

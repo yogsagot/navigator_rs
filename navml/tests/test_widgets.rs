@@ -2,7 +2,7 @@
 //!
 //! Python's `tests/test_widgets.py`.  The first test here is the one that
 //! matters most and says least.  Two of Python's components shipped unable to
-//! paint at all -- `Dialog` and `FramedButton` both unpacked a six-character
+//! paint at all -- `Dialog` and `FramedButton` (since removed) both unpacked a six-character
 //! charset into `draw_box`'s positional arguments and raised the moment
 //! anything rendered them -- because nothing ever rendered a widget.  Python
 //! parametrizes over `navml.widgets.__all__` so a widget added next year is
@@ -10,28 +10,43 @@
 //! [`WIDGETS`] is written out and [`the_list_is_every_component_directory`]
 //! holds it to the directories, which is the same guarantee.
 
+use std::sync::{Arc, Mutex};
+
 use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
 use navkit::glyphs::GLYPHS_ASCII;
 use navkit::style::{DEFAULT_STYLE, YELLOW};
 use navkit::stylesheet::parse;
-use navkit::testing::awaited;
-use navkit::{Container, Frame, ScreenBuffer, Surface, Tree, WidgetId};
+use navkit::testing::{Action, FakeTerminal, awaited, key, run_app};
+use navkit::{
+    Application, Container, Frame, Handled, Hooks, KeyEvent, ScreenBuffer, Surface, Tree, Widget,
+    WidgetId,
+};
 use navml::widgets::control::parse_shortcut;
+use navml::widgets::dialog::Answer;
 use navml::widgets::static_text::wrapped;
-use navml::widgets::{Button, Control, Dialog, Field, FramedButton, Label, Spacer, StaticText};
+use navml::widgets::{
+    Button, CheckBoxes, Cluster, Control, Dialog, Field, InputLine, Label, ListViewer,
+    RadioButtons, ScrollBar, Spacer, StaticText, Window,
+};
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has.
-const WIDGETS: [(&str, Insert); 8] = [
+const WIDGETS: [(&str, Insert); 14] = [
     ("button", Button::insert),
+    ("check_boxes", CheckBoxes::insert),
+    ("cluster", Cluster::insert),
     ("control", Control::insert),
     ("dialog", Dialog::insert),
     ("field", Field::insert),
-    ("framed_button", FramedButton::insert),
+    ("input_line", InputLine::insert),
     ("label", Label::insert),
+    ("list_viewer", ListViewer::insert),
+    ("radio_buttons", RadioButtons::insert),
+    ("scroll_bar", ScrollBar::insert),
     ("spacer", Spacer::insert),
     ("static_text", StaticText::insert),
+    ("window", Window::insert),
 ];
 
 /// Sizes every widget has to survive.  The degenerate ones are the point:
@@ -83,17 +98,20 @@ fn every_widget_paints() {
 ///
 /// `render_tree` hands each widget a view of its own rectangle, so this is
 /// the buffer's guarantee rather than the widget's -- but a widget that
-/// assumes otherwise is one that looks right alone and wrong in a tree.
+/// assumes otherwise is one that looks right alone and wrong in a tree.  The
+/// area is the one the widget ended up with, which for a dialog is not the
+/// one it was given: it binds its own size and centres itself.
 #[test]
 fn every_widget_paints_inside_itself() {
     for (name, insert) in WIDGETS {
         let mut tree = Tree::new();
         let id = insert(&mut tree, at(2, 2, 10, 3));
-        let mut buffer = ScreenBuffer::new(30, 8, DEFAULT_STYLE);
+        let frame = tree.frame(id);
+        let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
         tree.render_tree(id, &mut buffer);
-        for y in 0..8 {
-            for x in 0..30 {
-                if (2..12).contains(&x) && (2..5).contains(&y) {
+        for y in 0..24 {
+            for x in 0..80 {
+                if frame.contains(x, y) {
                     continue;
                 }
                 assert_eq!(buffer.get(x, y).text, " ", "{name} painted at {x},{y}");
@@ -237,7 +255,7 @@ fn a_control_answers_to_its_shortcut_while_it_can() {
     let mut tree = Tree::new();
     let id = Control::insert(&mut tree, Frame::default());
     let control = tree.get::<Control>(id).unwrap();
-    control.caption.set("~S~ave".to_string());
+    control.shortcut_text.set("~S~ave".to_string());
     assert!(control.shortcut_match("S"));
     assert!(!control.shortcut_match("a"));
     control.disabled.set(true);
@@ -290,4 +308,201 @@ fn clicking_a_label_focuses_its_control() {
     };
     assert!(awaited(tree.dispatch_mouse(label, &press)));
     assert_eq!(tree.focused(), Some(control));
+}
+
+// -- the dialog, and the rule it rests on ------------------------------------
+
+/// A root that paints dots, so a frame shows where the dialog is.
+struct Desktop;
+
+impl Widget for Desktop {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.fill(0, 0, frame.width, frame.height, '.', frame.style);
+    }
+}
+
+/// An application that adds nothing to its tree.
+struct Plain;
+
+impl Hooks for Plain {}
+
+/// Run a dialog to its answer, posting `keys` once it is up; the answer and
+/// the frame on the terminal while the dialog was showing.
+///
+/// `setup` configures the dialog before it is shown -- Python's keyword
+/// arguments to `Dialog(..)`.
+fn shown(keys: &[KeyEvent], setup: fn(&Dialog)) -> (Answer, String) {
+    let terminal = FakeTerminal::new(60, 16);
+    let mut app = Application::new(Plain).with_terminal(terminal.clone());
+    let root = app.context.tree.insert(Desktop, Frame::default());
+    app.set_root(Some(root));
+    let answer: Arc<Mutex<Option<Answer>>> = Arc::new(Mutex::new(None));
+    let slot = answer.clone();
+    let mut actions = vec![Action::call(move |context| {
+        let waker = context.tree.waker().expect("a running application");
+        let job = async move {
+            let made = Dialog::execute(&waker, move |tree| {
+                let id = Dialog::insert(tree, Frame::default());
+                setup(tree.get::<Dialog>(id).expect("a Dialog"));
+                id
+            });
+            *slot.lock().unwrap() = Some(made.await.expect("shown"));
+        };
+        context.tree.spawn(job).expect("spawned");
+    })];
+    let frame = Arc::new(Mutex::new(String::new()));
+    let (probe, seen) = (terminal.clone(), frame.clone());
+    actions.push(Action::call(move |_| {
+        *seen.lock().unwrap() = probe.state().frames.last().cloned().unwrap_or_default();
+    }));
+    actions.extend(keys.iter().cloned().map(Action::from));
+    actions.push(Action::call(|_| {}));
+    run_app(&mut app, actions).unwrap();
+    let answer = answer.lock().unwrap().take().expect("the dialog answered");
+    let frame = frame.lock().unwrap().clone();
+    (answer, frame)
+}
+
+fn alt(letter: &str) -> KeyEvent {
+    KeyEvent {
+        alt: true,
+        ..key(letter)
+    }
+}
+
+/// Whether an answer is the `true` OK gives.
+fn accepted(answer: &Answer) -> bool {
+    answer.get::<bool>() == Some(&true)
+}
+
+/// The regression for the deadlock, and the reason `spawn` exists.
+///
+/// A handler that *awaits* a dialog holds the event queue's only consumer,
+/// so the dialog is mounted and never drawn and the key that would dismiss
+/// it is never dispatched.  Asserting that the frame carries the dialog
+/// *before* anything resolves it is what pins the rule.
+#[test]
+fn a_dialog_is_painted_before_it_is_answered() {
+    let (_, frame) = shown(&[key("escape")], |dialog| {
+        dialog.window().title.set("Confirm".to_string());
+        dialog.prompt.set("Really?".to_string());
+    });
+    assert!(frame.contains("Confirm"), "{frame:?}");
+    assert!(frame.contains("Really?"), "{frame:?}");
+}
+
+#[test]
+fn escape_cancels_and_enter_accepts() {
+    assert!(shown(&[key("escape")], |_| {}).0.is_cancel());
+    assert!(accepted(&shown(&[key("enter")], |_| {}).0));
+}
+
+/// `dispatch_key` walks the focus path, so the window goes looking.
+#[test]
+fn a_shortcut_reaches_a_button_that_does_not_hold_the_focus() {
+    assert!(shown(&[alt("c")], |_| {}).0.is_cancel()); // ~C~ancel
+    assert!(accepted(&shown(&[alt("k")], |_| {}).0)); // O~K~
+}
+
+/// Turbo Vision's rule: the default button is what Enter means *elsewhere*.
+#[test]
+fn a_focused_button_takes_enter_before_the_default_does() {
+    assert!(shown(&[key("tab"), key("enter")], |_| {}).0.is_cancel());
+}
+
+/// `Tree::add` lays a child out into its parent, and a literal loses.
+///
+/// `Component::layout` steps around a side that carries a *binding* and
+/// overwrites one that does not -- so a dialog sized with a literal becomes
+/// full-screen the moment it is overlaid.  Routing the size through a
+/// declared property is what makes it survive, and what lets a derived
+/// document change it.
+#[test]
+fn a_dialog_binds_its_geometry_so_that_overlay_cannot_resize_it() {
+    let mut tree = Tree::new();
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    dialog.dialog_width.set(34);
+    dialog.dialog_height.set(9);
+    tree.layout(id, 200, 60);
+    let geometry = tree.geometry(id);
+    assert_eq!((geometry.width.get(), geometry.height.get()), (34, 9));
+}
+
+/// A root that tries to await a dialog from its own key handler.
+struct Opener {
+    caught: Arc<Mutex<Vec<String>>>,
+}
+
+impl Widget for Opener {
+    fn render(&self, _frame: &Frame, _surface: &mut dyn Surface) {}
+
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        _event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            let waker = tree.waker().expect("a running application");
+            if let Err(error) =
+                Dialog::execute(&waker, |tree| Dialog::insert(tree, Frame::default())).await
+            {
+                self.caught.lock().unwrap().push(error.to_string());
+            }
+            true
+        })
+    }
+}
+
+/// The freeze, turned into a message at the call site.
+#[test]
+fn a_dialog_refuses_to_be_awaited_from_a_handler() {
+    let caught = Arc::new(Mutex::new(Vec::new()));
+    let mut app = Application::new(Plain).with_terminal(FakeTerminal::new(40, 10));
+    let root = app.context.tree.insert(
+        Opener {
+            caught: caught.clone(),
+        },
+        Frame::default(),
+    );
+    app.set_root(Some(root));
+    // Nothing is focused, so the key goes to the widget dispatched on: the root.
+    run_app(&mut app, vec![key("f1").into()]).unwrap();
+    let caught = caught.lock().unwrap();
+    assert_eq!(caught.len(), 1);
+    assert!(
+        caught[0].contains("cannot be awaited from an event handler"),
+        "{}",
+        caught[0]
+    );
+    assert!(caught[0].contains("spawn"), "{}", caught[0]);
+}
+
+/// A derived dialog's controls are built *after* its base's buttons.
+///
+/// The base's `build` runs first, so the base's tree lands first -- which
+/// would open every derived dialog with the focus on OK.  `focus_order`
+/// reorders, and the focus a dialog claims on mounting reads the same list.
+#[test]
+fn a_dialog_puts_its_own_buttons_last_in_the_tab_order() {
+    let mut tree = Tree::new();
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    dialog.buttons.set("ok-cancel-help".to_string());
+    let (ok, cancel, info) = (dialog.ok, dialog.cancel, dialog.info);
+    let order = tree.focusable(id);
+    assert_eq!(order[order.len() - 3..], [ok, cancel, info]);
+}
+
+/// Which is the whole of what markup's missing conditional costs.
+#[test]
+fn a_hidden_button_is_out_of_the_tab_order_and_the_shortcut_walk() {
+    let mut tree = Tree::new();
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    dialog.buttons.set("ok".to_string());
+    let cancel = dialog.cancel;
+    assert!(!tree.focusable(id).contains(&cancel));
+    assert!(!Window::controls(&tree, id).contains(&cancel));
 }

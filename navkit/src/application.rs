@@ -32,6 +32,7 @@
 //! Application::new(Hello).run().unwrap();
 //! ```
 
+use std::cell::Cell;
 use std::future::Future;
 use std::io;
 use std::panic::resume_unwind;
@@ -61,6 +62,28 @@ use crate::terminal::{
     HIDE_CURSOR, Terminal, TerminalDevice, from_crossterm, move_cursor, place_cursor,
 };
 use crate::widget::{CARET, PointerEvent, Tree, WidgetId};
+
+thread_local! {
+    /// Set while the loop awaits the handling of one event; see
+    /// [`is_dispatching`].
+    static DISPATCHING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether an event is being handled on this thread right now.
+///
+/// What makes the deadlock a handler can walk into *refusable*.  The loop is
+/// the event queue's only consumer and awaits each event's handling before
+/// it reads the next, so a handler that awaits something a **later
+/// keystroke** must resolve -- a dialog's answer -- waits for ever, with the
+/// old frame still on the screen.  Work that waits is spawned instead
+/// ([`Tree::spawn`]), and a spawned task first runs once the handler has
+/// returned, when this is false again; so a waiter that finds it true was
+/// awaited from inside a handler, and can say so rather than hang.
+/// Python's `Application._dispatching`, thread-local here because the loop
+/// and its tasks share one thread and nothing else reads it.
+pub fn is_dispatching() -> bool {
+    DISPATCHING.get()
+}
 
 /// How often the input thread looks up from the tty to see whether the
 /// application is shutting down.
@@ -508,10 +531,7 @@ impl<H: Hooks> Application<H> {
         // What `spawn` starts runs in here, on this thread, beside the loop.
         let tasks = LocalSet::new();
         let waker = self.context.waker();
-        self.context
-            .tree
-            .tasks()
-            .start(Rc::new(move || waker.wake()));
+        self.context.tree.tasks().start(waker);
         let outcome = tasks
             .run_until(CatchUnwind(Box::pin(async {
                 let (width, height) = self.terminal.size();
@@ -679,7 +699,11 @@ impl<H: Hooks> Application<H> {
 
     async fn receive(&mut self, message: Option<Message>) {
         match message {
-            Some(Message::Event(event)) => self.handle(event).await,
+            Some(Message::Event(event)) => {
+                let outer = DISPATCHING.replace(true);
+                self.handle(event).await;
+                DISPATCHING.set(outer);
+            }
             Some(Message::Call(call)) => call(&mut self.context),
             Some(Message::InputClosed) | None => self.context.exit(),
         }

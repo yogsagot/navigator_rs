@@ -13,8 +13,8 @@
 //!
 //! The components under `navml::widgets` are one per shape: `Spacer` is Rust
 //! alone, `Field` is markup alone, `Label` and `Button` are both, and
-//! `FramedButton` is both *and* derived from a component that is itself both.  `Dialog` is a
-//! fifth, on a different axis: it is the one whose *children* raise the
+//! `Dialog` is both *and* derived from `Window`, which is itself both.  `Dialog` is a fifth
+//! on a different axis too: it is the one whose *children* raise the
 //! events its hand-written half handles, and it pins the `on_<id>_<event>`
 //! convention the generator has to emit for them.
 
@@ -32,9 +32,11 @@ use navml::widgets::button::ButtonMarkup;
 use navml::widgets::button::ClickEvent;
 use navml::widgets::dialog::{DialogEvents, DialogMarkup};
 use navml::widgets::field::FieldMarkup;
-use navml::widgets::framed_button::FramedButtonMarkup;
 use navml::widgets::label::LabelMarkup;
-use navml::widgets::{Button, Control, Dialog, Field, FramedButton, Label, Spacer, StaticText};
+use navml::widgets::window::WindowMarkup;
+use navml::widgets::{
+    Button, Control, Dialog, Field, InputLine, Label, Spacer, StaticText, Window,
+};
 
 fn sized(width: i32, height: i32) -> Frame {
     Frame {
@@ -66,7 +68,7 @@ fn every_shape_is_built_the_same_way() {
         ("StaticText", StaticText::insert), // both
         ("Label", Label::insert),           // both, derived from the Rust-only one
         ("Button", Button::insert),         // both
-        ("FramedButton", FramedButton::insert),
+        ("Window", Window::insert),         // both, and a base
     ];
     for (name, insert) in shapes {
         let mut tree = Tree::new();
@@ -94,7 +96,10 @@ fn a_rust_only_component_is_not_navml_s_at_all() {
 fn the_component_answers_by_its_own_name() {
     let mut tree = Tree::new();
     let id = Button::insert(&mut tree, sized(10, 3));
-    assert_eq!(tree.geometry(id).type_names(), ["Button", "Component"]);
+    assert_eq!(
+        tree.geometry(id).type_names(),
+        ["Button", "Control", "Component"]
+    );
 }
 
 /// `build` makes the tree before the hand-written half's next line runs.
@@ -105,7 +110,7 @@ fn ids_are_live_before_any_hand_written_line_runs() {
     let button = tree.get::<Button>(id).unwrap();
     let caption = static_text(&tree, button.caption);
     assert_eq!(caption.text.get(), "OK"); // the hand-written half set it
-    assert_eq!(tree.geometry(button.caption).width.get(), 18); // and the markup's binding followed
+    assert_eq!(tree.geometry(button.caption).width.get(), 17); // and the markup's binding followed
 }
 
 #[test]
@@ -116,7 +121,7 @@ fn a_binding_written_in_markup_keeps_following() {
     button.text.set("Cancel".to_string());
     assert_eq!(static_text(&tree, button.caption).text.get(), "Cancel");
     button.geometry.width.set(40);
-    assert_eq!(tree.geometry(button.caption).width.get(), 38);
+    assert_eq!(tree.geometry(button.caption).width.get(), 37);
 }
 
 /// Python's `declarations(Button)` spans both halves; here the component
@@ -127,7 +132,7 @@ fn both_halves_state_is_the_component_s() {
     let id = Button::insert(&mut tree, sized(10, 3));
     let button = tree.get::<Button>(id).unwrap();
     button.text.set("x".to_string()); // declared by the markup half
-    assert!(button.enabled.get()); // declared by the hand-written half
+    assert!(!button.disabled.get()); // declared by the base, Control
     assert_eq!(button.geometry.width.get(), 10); // navkit's
 }
 
@@ -138,10 +143,10 @@ fn both_halves_state_is_the_component_s() {
 #[test]
 fn a_component_may_derive_from_a_component() {
     let mut tree = Tree::new();
-    let id = FramedButton::insert(&mut tree, sized(10, 4));
+    let id = Dialog::insert(&mut tree, sized(10, 4));
     assert_eq!(
         tree.geometry(id).type_names(),
-        ["FramedButton", "Button", "Component"]
+        ["Dialog", "Window", "Component"]
     );
 }
 
@@ -149,19 +154,25 @@ fn a_component_may_derive_from_a_component() {
 #[test]
 fn each_half_of_each_level_builds_its_tree_exactly_once() {
     let mut tree = Tree::new();
-    let id = FramedButton::with_text(&mut tree, "Save", sized(30, 4));
-    let framed = tree.get::<FramedButton>(id).unwrap();
-    assert_eq!(tree.children(id), [framed.caption, framed.hint]);
-    assert_eq!(static_text(&tree, framed.caption).text.get(), "Save");
-    assert_eq!(label(&tree, framed.hint).text.get(), "[enter]");
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    dialog.prompt.set("Save?".to_string());
+    dialog.dialog_width.set(40);
+    assert_eq!(tree.children(id).len(), 4);
+    assert_eq!(tree.children(id)[0], dialog.message); // the derived document's own
+    assert_eq!(tree.children(id)[1], dialog.ok);
+    assert_eq!(static_text(&tree, dialog.message).text.get(), "Save?");
+    // Window declares no children at all, so this is also the proof that a
+    // base with an empty tree costs the derived one nothing.
+    assert_eq!(dialog.window().title.get(), "");
 }
 
 /// A rule written for the base component still reaches the derived one.
 #[test]
 fn a_type_selector_reaches_through_the_derivation() {
     let mut tree = Tree::new();
-    tree.set_stylesheet(parse("Button { bg: blue }").unwrap());
-    let id = FramedButton::insert(&mut tree, sized(10, 4));
+    tree.set_stylesheet(parse("Window { bg: blue }").unwrap());
+    let id = Dialog::insert(&mut tree, sized(20, 8));
     assert_eq!(tree.geometry(id).style.get().bg, Some(BLUE));
 }
 
@@ -177,12 +188,21 @@ fn painted(tree: &Tree, id: WidgetId) -> Vec<String> {
 }
 
 /// The same rows Python's components paint: the caption centred by the
-/// markup's binding, a right-aligned label flush against its edge.
+/// markup's binding between the button's brackets, the last column left to
+/// the shadow, and a right-aligned label flush against its edge.
 #[test]
 fn the_markup_s_tree_is_what_paints() {
     let mut tree = Tree::new();
     let button = Button::with_text(&mut tree, "OK", sized(20, 4));
-    assert_eq!(painted(&tree, button)[0], "         OK         ");
+    assert_eq!(
+        painted(&tree, button),
+        [
+            "[       OK        ] ",
+            "                    ",
+            "                    ",
+            "                    ",
+        ]
+    );
     let right = Label::insert(&mut tree, sized(20, 1));
     let widget = tree.get::<Label>(right).unwrap();
     widget.text.set("right".to_string());
@@ -190,34 +210,18 @@ fn the_markup_s_tree_is_what_paints() {
     assert_eq!(painted(&tree, right)[0], "               right");
 }
 
-/// The frame first, then the base's caption and this level's hint over it,
-/// children painting after their parent.  (Python's `FramedButton.render`
-/// passes the six frame characters to `draw_box` one by one, which raises at
-/// this commit; nothing there painted one.)
-#[test]
-fn a_framed_button_paints_its_frame_under_both_levels_children() {
-    let mut tree = Tree::new();
-    let id = FramedButton::with_text(&mut tree, "Save", sized(20, 4));
-    assert_eq!(
-        painted(&tree, id),
-        [
-            "┌───────Save───────┐",
-            "│           [enter]│",
-            "│                  │",
-            "└──────────────────┘",
-        ]
-    );
-}
-
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 6] = [
+const MARKUP_HALVES: [&str; 9] = [
     "field",
     "static_text",
     "label",
     "button",
-    "framed_button",
+    "window",
     "dialog",
+    "input_line",
+    "list_viewer",
+    "scroll_bar",
 ];
 
 /// One file of a shipped component: `src/widgets/<stem>/<stem><suffix>`, or
@@ -376,15 +380,19 @@ fn a_markup_only_component_is_its_generated_half() {
     let id = Field::insert(&mut tree, sized(30, 1));
     let field = tree.get::<Field>(id).unwrap();
     field.label_text.set("Name".to_string());
-    field.value_text.set("navigator".to_string());
-    let (caption, value) = (field.caption, field.value);
-    assert_eq!(static_text(&tree, caption).text.get(), "Name");
-    assert_eq!(static_text(&tree, value).text.get(), "navigator");
-    assert_eq!(tree.geometry(value).x.get(), 12);
-    assert_eq!(tree.geometry(value).width.get(), 18);
+    field.value.set("navigator".to_string()); // the alias: the line's own cell
+    let (caption, entry) = (field.caption, field.entry);
+    assert_eq!(label(&tree, caption).text.get(), "Name");
+    assert_eq!(
+        tree.get::<InputLine>(entry).unwrap().value.get(),
+        "navigator"
+    );
+    assert_eq!(label(&tree, caption).link.get(), Some(entry));
+    assert_eq!(tree.geometry(entry).x.get(), 12);
+    assert_eq!(tree.geometry(entry).width.get(), 18);
     tree.get::<Field>(id).unwrap().label_width.set(8);
     assert_eq!(tree.geometry(caption).width.get(), 8);
-    assert_eq!(tree.geometry(value).width.get(), 22);
+    assert_eq!(tree.geometry(entry).width.get(), 22);
 }
 
 // -- a component with an event of its own ----------------------------------
@@ -473,7 +481,7 @@ fn a_click_bubbles_to_an_ancestor_that_never_named_the_button() {
 fn a_disabled_button_emits_nothing() {
     let mut tree = Tree::new();
     let (_, button, seen) = listened_button(&mut tree);
-    tree.get::<Button>(button).unwrap().enabled.set(false);
+    tree.get::<Button>(button).unwrap().disabled.set(true);
     assert!(!awaited(tree.dispatch_key(button, &KeyEvent::new("enter"))));
     assert_eq!(*seen.borrow(), 0);
 }
@@ -483,15 +491,16 @@ fn a_disabled_button_emits_nothing() {
 #[test]
 fn a_derived_component_keeps_the_event_its_base_emits() {
     let mut tree = Tree::new();
-    let id = FramedButton::insert(&mut tree, sized(20, 4));
-    let declared = emitted(tree.get::<FramedButton>(id).unwrap());
+    let button = Button::insert(&mut tree, sized(20, 4));
+    let declared = emitted(tree.get::<Button>(button).unwrap());
     assert_eq!(
         declared.into_iter().collect::<Vec<_>>(),
         [EventType::of::<ClickEvent>()]
     );
+    let id = Dialog::insert(&mut tree, sized(20, 4));
     assert_eq!(
         tree.geometry(id).type_names(),
-        ["FramedButton", "Button", "Component"]
+        ["Dialog", "Window", "Component"]
     );
 }
 
@@ -523,7 +532,10 @@ fn a_child_event_reaches_the_method_its_id_names() {
     let id = dialog(&mut tree);
     let ok = tree.get::<Dialog>(id).unwrap().ok;
     assert!(press(&mut tree, ok));
-    assert_eq!(tree.get::<Dialog>(id).unwrap().result.get(), Some(true));
+    assert_eq!(
+        tree.get::<Dialog>(id).unwrap().result.get().get::<bool>(),
+        Some(&true)
+    );
 }
 
 /// The property the whole convention rests on.
@@ -537,7 +549,7 @@ fn an_unoverridden_stub_declines_and_the_click_carries_on() {
     let id = dialog(&mut tree);
     let cancel = tree.get::<Dialog>(id).unwrap().cancel;
     assert!(press(&mut tree, cancel));
-    assert_eq!(tree.get::<Dialog>(id).unwrap().result.get(), Some(false));
+    assert!(tree.get::<Dialog>(id).unwrap().result.get().is_cancel());
 }
 
 /// Implements the generated trait and overrides nothing.
@@ -583,8 +595,8 @@ fn a_markup_handler_consumes_whatever_its_body_returns() {
     let info = tree.get::<Dialog>(id).unwrap().info;
     assert!(press(&mut tree, info));
     let dialog = tree.get::<Dialog>(id).unwrap();
-    assert_eq!(dialog.prompt.get(), "OK accepts, Cancel dismisses.");
-    assert_eq!(dialog.result.get(), None);
+    assert_eq!(dialog.prompt.get(), "Enter accepts, Escape dismisses.");
+    assert!(dialog.result.get().is_cancel());
 }
 
 /// Python checks every generated `on_*` is a coroutine function.  Here an
@@ -658,7 +670,7 @@ fn every_generated_component_shares_the_base() {
         Label::insert(&mut tree, Frame::default()),
         Field::insert(&mut tree, Frame::default()),
         Dialog::insert(&mut tree, Frame::default()),
-        FramedButton::insert(&mut tree, Frame::default()),
+        Window::insert(&mut tree, Frame::default()),
     ] {
         let names = tree.geometry(id).type_names();
         assert_eq!(names.last(), Some(&"Component"), "{names:?}");
@@ -679,7 +691,7 @@ fn the_generated_half_says_which_document_it_came_from() {
     assert_eq!(generated::<LabelMarkup>(), "label.nml");
     assert_eq!(generated::<FieldMarkup>(), "field.nml");
     assert_eq!(generated::<ButtonMarkup>(), "button.nml");
-    assert_eq!(generated::<FramedButtonMarkup>(), "framed_button.nml");
+    assert_eq!(generated::<WindowMarkup>(), "window.nml");
 }
 
 /// A component's parameters are the properties it declares.  Python's base
@@ -692,16 +704,21 @@ fn a_component_is_handed_what_it_declares_before_it_joins_the_tree() {
     let mut tree = Tree::new();
     let root = tree.insert(Container, sized(40, 10));
     tree.set_root(Some(root));
-    let id = Dialog::insert(&mut tree, sized(30, 6));
-    tree.get::<Dialog>(id)
-        .unwrap()
-        .prompt
-        .set("Overwrite?".to_string());
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    dialog.prompt.set("Overwrite?".to_string());
+    dialog.dialog_width.set(30);
+    dialog.dialog_height.set(6);
     assert!(!tree.is_mounted(id));
     tree.add(root, id);
     let dialog = tree.get::<Dialog>(id).unwrap();
+    assert_eq!(dialog.prompt.get(), "Overwrite?");
+    assert_eq!(
+        (dialog.geometry.width.get(), dialog.geometry.height.get()),
+        (30, 6)
+    );
     let message = static_text(&tree, dialog.message);
-    assert_eq!(message.text.get(), "Overwrite?");
+    assert_eq!(message.text.get(), "Overwrite?"); // the markup binding followed
 }
 
 /// The default `Widget::layout` cascades into every child whose size is not
@@ -710,16 +727,22 @@ fn a_component_is_handed_what_it_declares_before_it_joins_the_tree() {
 #[test]
 fn the_base_sizes_only_itself() {
     let mut tree = Tree::new();
-    let id = Dialog::insert(&mut tree, Frame::default());
-    let dialog = tree.get::<Dialog>(id).unwrap();
-    Component::layout(&dialog.markup, 80, 24);
+    let id = Button::insert(&mut tree, Frame::default());
+    let button = tree.get::<Button>(id).unwrap();
+    Component::layout(&button.markup, 80, 24);
     assert_eq!(
-        (dialog.geometry.width.get(), dialog.geometry.height.get()),
+        (button.geometry.width.get(), button.geometry.height.get()),
         (80, 24)
     );
-    let ok = tree.geometry(dialog.ok);
-    assert_eq!((ok.width.get(), ok.height.get()), (10, 1)); // its own, from markup
-    assert_eq!(tree.geometry(dialog.message).height.get(), 1);
+    assert_eq!(tree.geometry(button.caption).height.get(), 1); // its own, from markup
+
+    // And the other half of the rule: a size the markup *bound* is stepped
+    // around rather than overwritten, which is what stops a dialog becoming
+    // full-screen the moment `overlay` adds it.
+    let id = Dialog::insert(&mut tree, Frame::default());
+    tree.layout(id, 80, 24);
+    let geometry = tree.geometry(id);
+    assert_eq!((geometry.width.get(), geometry.height.get()), (50, 10));
 }
 
 /// A child block compiles to an `insert(tree, frame)` and nothing else, so a
@@ -732,7 +755,8 @@ fn a_widget_markup_constructs_needs_nothing_but_the_tree_and_a_frame() {
         Field::insert(&mut tree, Frame::default()),
         Button::insert(&mut tree, Frame::default()),
         Dialog::insert(&mut tree, Frame::default()),
-        FramedButton::insert(&mut tree, Frame::default()),
+        Window::insert(&mut tree, Frame::default()),
+        StaticText::insert(&mut tree, Frame::default()),
         Spacer::insert(&mut tree, Frame::default()),
     ];
     for id in ids {

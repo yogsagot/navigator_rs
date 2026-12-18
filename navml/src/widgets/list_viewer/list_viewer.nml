@@ -1,0 +1,28 @@
+use crate::widgets::control::Control;
+
+#: A framed list with a cursor, a title and a footer.
+#:
+#: DOS Navigator's `[57-60] List normal / focused / selected / divider`, and
+#: Turbo Vision's `TListViewer`.  **It paints its own rows** -- there are no
+#: child widgets in here, for the reason navkit's *Parts: listing rows do not
+#: become widgets* settles by fidelity: `TListViewer` draws its own items and
+#: picks a palette entry per item according to its state.  One view, many
+#: items, no per-item objects.  Rows were never objects in the original.
+#:
+#: `items` and `cursor` are properties a viewer **navigates**, so a document
+#: seeds them rather than binding them -- the rule *A property a widget
+#: navigates is seeded, never bound* covers both.
+ListViewer(Control):
+    #: What is listed.  Replaced rather than mutated, because the reactive
+    #: layer counts a change only when a value is replaced.
+    property items: Vec<crate::widgets::list_viewer::Item> = Vec::new()
+
+    #: Which row the cursor is on.
+    property cursor: 0
+
+    #: The first row shown.  Followed automatically; assign it only to jump.
+    property scroll: 0
+
+    #: A line under the top frame, or 0 for none.  `Panel` uses it for the
+    #: column headings the original draws there.
+    property header: 0

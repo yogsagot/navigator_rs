@@ -1,46 +1,86 @@
 use crate::widgets::button::Button;
 use crate::widgets::static_text::StaticText;
+use crate::widgets::window::Window;
 
-#: A prompt with three buttons.
+#: A modal window with an OK and a Cancel, and an answer.
 #:
-#: The worked example of a component whose *children* raise the events its
-#: hand-written half handles: two of the buttons are routed by the
-#: `on_<id>_<event>` convention and the third by an explicit markup line,
-#: which is the escape hatch for a handler named after what the component
-#: does rather than after what happened.
-Dialog:
+#: Still the worked example of a component whose *children* raise the events
+#: its hand-written half handles -- a dialog with two buttons in it is what
+#: the `on_<id>_<event>` convention was written for, and it is now a widget
+#: that earns the example rather than a demonstration built to carry it.
+#:
+#: **The geometry is bound, and that is not a style choice.**  `Tree::add`
+#: lays a child out into its parent's size, and `Component::layout` only
+#: steps around a side that carries a *binding* -- so a dialog whose width is
+#: a literal is resized to the whole terminal the moment it is overlaid.
+#: Routing the size through a declared property is also what lets a derived
+#: dialog change it: `dialog_width: 44` is a literal onto an attribute nothing
+#: has bound, where `width: 44` would be a value over a live binding.
+#:
+#: Python centres it here too, from `parent.width`; a Rust document cannot
+#: read its root's parent while it is built, so `dialog.rs` binds `x` and `y`.
+Dialog(Window):
+    #: The size the dialog asks for.  Overridden by a derived document.
+    property dialog_width: 50
+    property dialog_height: 10
+
+    #: `ok`, `ok-cancel` or `ok-cancel-help`.  Which buttons is a *visibility*
+    #: question, because markup has no conditional and needs none: all three
+    #: are declared and a hidden one is already out of the tab order, out of
+    #: the shortcut walk and out of the paint.
+    property buttons: "ok-cancel"
+
+    #: The line of text above the buttons.
     property prompt: ""
+
+    #: Where the row of buttons starts, so that it stays centred whether two
+    #: of them are showing or three.  A *conditional expression* rather than a
+    #: conditional: what varies is a value and not the shape of the tree.  Each
+    #: button is 11 columns -- nine of face, two of bracket, one of shadow --
+    #: with two between, so three span 37 and two span 24.  `div_euclid` is
+    #: Python's `//`, which floors where Rust's `/` truncates.
+    property button_row: i32 = if self.buttons == "ok-cancel-help" { (self.width - 37).div_euclid(2) } else { (self.width - 24).div_euclid(2) }
+
+    width: self.dialog_width
+    height: self.dialog_height
 
     StaticText:
         id: message
-        x: 1
-        y: 1
-        width: (parent.width - 2).max(0)
-        height: 1
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: (parent.height - 6).max(1)
         text: parent.prompt
-        align: "left"
+        wrap: true
 
     Button:
         id: ok
-        x: 1
-        y: 3
-        width: 10
-        height: 1
-        text: "OK"
+        text: "O~K~"
+        default: true
+        x: parent.button_row.max(1)
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
 
     Button:
         id: cancel
-        x: 12
-        y: 3
-        width: 10
-        height: 1
-        text: "Cancel"
+        text: "~C~ancel"
+        visible: parent.buttons != "ok"
+        x: (parent.button_row + 13).max(1)
+        width: 11
+        height: 2
+        y: (parent.height - 4).max(0)
 
+    #: Routed by an explicit line, because `show_info` is named for what the
+    #: dialog *does* rather than for what happened to it -- the escape hatch
+    #: from the `on_<id>_<event>` convention, and the third of the three ways a
+    #: child's event reaches this component's hand-written half.
     Button:
         id: info
-        x: 23
-        y: 3
-        width: 10
-        height: 1
-        text: "Help"
+        text: "~H~elp"
+        visible: parent.buttons == "ok-cancel-help"
+        x: (parent.button_row + 26).max(1)
+        width: 11
+        height: 2
+        y: (parent.height - 4).max(0)
         on_click: root.show_info(event).await

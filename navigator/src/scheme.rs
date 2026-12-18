@@ -58,6 +58,10 @@ pub fn load_scheme(theme: &str, extra: &[Source<'_>]) -> Result<Stylesheet, Stri
     // that no caller has to know; `border` is navkit's and registered from
     // the start.
     Panel::ICONS.register();
+    // And every library widget's, because the sheet styles them and the
+    // parser refuses a property nobody registered.  One call rather than a
+    // list: a list is a thing to forget.
+    navml::widgets::register_properties();
     let theme_file = format!("themes/{theme}.nss");
     let mut sources = vec![
         Source::Text {

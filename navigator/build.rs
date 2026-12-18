@@ -31,7 +31,15 @@ fn markup() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR is set");
     println!("cargo::rerun-if-changed=src");
-    let roots = vec![Root::new(&["crate"], &source, "crate")];
+    // navml's components, which nav's documents use and derive from -- the
+    // `navml` of Python's `python -m navml build navml navigator`.  navml's
+    // build script says where they are (its `links` key).
+    let navml = std::env::var("DEP_NAVML_SRC").expect("navml's build script publishes its src");
+    println!("cargo::rerun-if-changed={navml}");
+    let roots = vec![
+        Root::new(&["crate"], &source, "crate"),
+        Root::new(&["navml"], Path::new(&navml), "::navml"),
+    ];
     if let Err(error) = generate_directory(&source, Path::new(&out), roots) {
         eprintln!("error: {error}");
         exit(1);

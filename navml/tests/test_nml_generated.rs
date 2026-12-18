@@ -260,7 +260,7 @@ fn a_derived_markup_only_component_is_its_base_and_more() {
     );
     assert_eq!(
         tree.geometry(id).type_names(),
-        ["Fancy", "Button", "Component"]
+        ["Fancy", "Button", "Control", "Component"]
     );
     let declared: Vec<EventType> = emitted(tree.get::<Fancy>(id).unwrap())
         .into_iter()

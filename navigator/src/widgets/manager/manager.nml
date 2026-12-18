@@ -33,7 +33,6 @@ Manager:
         width: parent.width / 2
         height: (parent.height - 2).max(3)
         visible: !parent.console_visible
-        active: true
 
     Panel:
         id: right

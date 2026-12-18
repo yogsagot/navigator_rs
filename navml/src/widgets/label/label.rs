@@ -10,14 +10,14 @@
 //! a sheet lights the caption whenever its control holds the focus, with
 //! nothing keeping the two in step by hand.
 
-use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
+use navkit::events::{CustomEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::component::Component;
-use crate::widgets::control::{Control, parse_shortcut};
+use crate::widgets::control::{ActivateEvent, Control, parse_shortcut};
 use crate::widgets::static_text::draw_caption;
 
 /// The markup half, generated from `label.nml`, in its own module; see
@@ -59,7 +59,7 @@ impl Label {
         let base = Control::build_accepting(tree, id, geometry, false);
         let markup = LabelMarkup::build(tree, id, base);
         let text = markup.text;
-        markup.base.caption.bind(move || text.get());
+        markup.base.shortcut_text.bind(move || text.get());
         let (link, focus) = (markup.link, tree.focus_cell());
         let selected = Reactive::new(false).named("Label.selected");
         selected.bind(move || link.get().is_some() && link.get() == focus.get());
@@ -67,9 +67,23 @@ impl Label {
         Label { markup, selected }
     }
 
-    /// Hand the keyboard to the control this caption belongs to.
-    pub async fn activate(&self, tree: &mut Tree, _letter: &str) -> bool {
-        self.link.get().is_some_and(|link| tree.focus(link))
+    /// Do to the linked control what its own shortcut would.
+    ///
+    /// Delegating rather than merely focusing, because `~N~ame` beside a
+    /// field has to mean the same thing as `~N~` on the field itself --
+    /// which for an `InputLine` includes selecting what is already there, so
+    /// that typing replaces it.  A link that is not a control (nothing took
+    /// the [`ActivateEvent`] up) is simply focused.
+    pub async fn activate(&self, tree: &mut Tree, letter: &str) -> bool {
+        let Some(link) = self.link.get() else {
+            return false;
+        };
+        let activate = ActivateEvent::new(letter);
+        let claimed = tree.deliver(link, &activate).await;
+        if activate.was_answered() {
+            return claimed;
+        }
+        tree.focus(link)
     }
 }
 
@@ -85,6 +99,30 @@ impl Widget for Label {
 
     fn base(&self) -> Option<&dyn Widget> {
         Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
+    }
+
+    /// The shortcut, asked by a window: a label answers to its own letter
+    /// by handing it on.
+    fn on_custom_event<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            match event.downcast_ref::<ActivateEvent>() {
+                Some(activate)
+                    if activate.reaches(self.markup.base.shortcut_match(&activate.letter)) =>
+                {
+                    self.activate(tree, &activate.letter).await
+                }
+                _ => false,
+            }
+        })
     }
 
     /// A click on a caption means its control, which is what a user means.

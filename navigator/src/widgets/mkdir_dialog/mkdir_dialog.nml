@@ -1,0 +1,26 @@
+use navml::widgets::dialog::Dialog;
+use navml::widgets::field::Field;
+
+#: F7: make a directory in the active panel.
+#:
+#: The smallest dialog Navigator actually wants, and the first one wired into
+#: the application -- an `InputLine`, a `Label` that focuses it, the two buttons
+#: `Dialog` already has, and an answer that ends in a directory on disk.
+#:
+#: The size is set by *assigning the properties the base binds from*, never by
+#: assigning `width` -- the base's `build` has bound `width` before this
+#: document's own lines run, and a literal would replace the binding.
+MkdirDialog(Dialog):
+    dialog_width: 48
+    dialog_height: 8
+    title: "Make directory"
+
+    Field:
+        #: Not `name`: a widget's name is what a `#name` selector matches.
+        id: entry
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: "~N~ame"
+        label_width: 7
