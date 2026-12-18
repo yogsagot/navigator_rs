@@ -21,7 +21,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `64e05a687` "navml design notes" (docs only). Next: `8cbb7caf7` "CLAUDE.md".
+Last ported Python commit: `b745fc31a` "style engine design notes" (no Rust counterpart). Next: `09966e918` "style engine".
 
 ## Commands
 
