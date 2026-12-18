@@ -1,12 +1,14 @@
 use super::*;
 
 /// A palette as DOS Navigator stores one: every attribute `attribute`, the
-/// 24-byte index block, then the optional VGAP and BLNK blocks.
+/// 24-byte dialog-cursor block (group 5 of 22), then the optional VGAP and
+/// BLNK blocks.
 fn stored(attribute: u8, dac: Option<[Rgb; 16]>, blink: Option<u8>) -> Vec<u8> {
     let mut data = vec![228];
     data.extend(std::iter::repeat_n(attribute, 228));
     data.push(24);
-    data.extend(0..24);
+    data.extend([5, 22]);
+    data.extend(0..22);
     if let Some(dac) = dac {
         data.extend_from_slice(b"VGAP");
         data.extend(dac.iter().map(|rgb| rgb.0));
@@ -30,6 +32,53 @@ fn a_shipped_palette_is_311_bytes_and_decodes_whole() {
     assert!(!palette.has_custom_dac());
     // DOS order: 1 is blue, 15 white.
     assert_eq!(palette.split(85), (15, 1));
+    let cursor = palette.cursor.unwrap();
+    assert_eq!((cursor.group, cursor.group_count()), (5, 22));
+    assert!(
+        cursor
+            .to_string()
+            .starts_with("group 5 of 22, items 0 1 2 ")
+    );
+}
+
+#[test]
+fn the_dialog_cursor_block_must_be_framed_as_it_claims() {
+    assert_eq!(decode_cursor(&[]), Ok(None));
+    assert_eq!(
+        decode_cursor(&[1]).unwrap_err(),
+        "dialog-cursor block is too short for its header"
+    );
+    assert_eq!(
+        decode_cursor(&[0, 3, 1]).unwrap_err(),
+        "dialog-cursor block says 3 groups but carries 1"
+    );
+}
+
+#[test]
+fn the_tables_agree_with_each_other() {
+    // Python checked these as it imported the module.
+    let mut names: Vec<&str> = ENTRIES.iter().map(|entry| entry.0).collect();
+    let mut indices: Vec<usize> = ENTRIES.iter().map(|entry| entry.1).collect();
+    names.sort_unstable();
+    names.dedup();
+    indices.sort_unstable();
+    indices.dedup();
+    assert_eq!(names.len(), ENTRIES.len(), "duplicate variable name");
+    assert_eq!(indices.len(), ENTRIES.len(), "duplicate palette index");
+    assert_eq!(ENTRIES.len(), 144);
+    let referenced = HAND_NAMED
+        .iter()
+        .map(|entry| entry.0)
+        .chain(CHAINS.iter().map(|entry| entry.0))
+        .chain(LIVE);
+    for index in referenced {
+        assert!(indices.contains(&index), "{index} is not an entry");
+    }
+    // A hand-named entry carries its hand-given name.
+    for (index, name) in HAND_NAMED {
+        let entry = ENTRIES.iter().find(|entry| entry.1 == index).unwrap();
+        assert_eq!(entry.0, name, "entry {index}");
+    }
 }
 
 #[test]
@@ -64,11 +113,11 @@ fn a_damaged_file_says_where() {
     let whole = stored(0, Some(STANDARD_DAC), Some(0));
     assert_eq!(
         decode(&whole[..229]).unwrap_err(),
-        "file ends before the highlight index block"
+        "file ends before the dialog-cursor block"
     );
     assert_eq!(
         decode(&whole[..240]).unwrap_err(),
-        "file ends inside the highlight index block"
+        "file ends inside the dialog-cursor block"
     );
     assert_eq!(
         decode(&whole[..270]).unwrap_err(),
@@ -95,7 +144,8 @@ fn a_reprogrammed_adapter_pins_the_colours() {
     let sheet = to_nss(&palette, "vga-test", "_TEST.PAL", "VGA");
     assert!(sheet.contains("$dn-red: #ca0000;"), "{sheet}");
     assert!(
-        sheet.contains("$panel-fg: $dn-red;\n$panel-bg: $dn-blue;"),
+        sheet.contains("$panel-fg: $dn-red;                   /*> [ 85] Normal text -- CDoubleWindow[6] -> CPanel[1] */
+$panel-bg: $dn-blue;"),
         "{sheet}"
     );
 }
@@ -105,9 +155,24 @@ fn a_standard_adapter_names_the_colours() {
     let palette = decode(&stored(0x14, Some(STANDARD_DAC), Some(0))).unwrap();
     let sheet = to_nss(&palette, "test", "TEST.PAL", "Test");
     assert!(!sheet.contains("$dn-"), "{sheet}");
+    assert!(
+        sheet.contains("$panel-fg: red;                       /*> [ 85] Normal text -- CDoubleWindow[6] -> CPanel[1] */
+$panel-bg: blue;"),
+        "{sheet}"
+    );
+    // An entry no rule reads, and with no chain worked out for it.
     assert!(sheet.contains(
-        "/* [ 85] CDoubleWindow[6] -> CPanel[1] normal text */\n$panel-fg: red;\n$panel-bg: blue;"
+        "$dbase-cursor-fg: red;                /*  [171] Cursor */
+"
     ));
+    // The dialog's cursor is kept as a comment.
+    assert!(sheet.contains(
+        "   group 5 of 22, items 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21.
+"
+    ));
+    // Every entry, each a fore- and a background.
+    assert_eq!(sheet.matches("-fg: ").count(), 144);
+    assert_eq!(sheet.matches("-bg: ").count(), 144);
 }
 
 #[test]
@@ -122,6 +187,58 @@ fn names_follow_the_original_files() {
     assert_eq!(theme_name("NORTON"), "norton");
     assert_eq!(title_case("_BLUE"), "_Blue");
     assert_eq!(title_case("VGA-BW"), "Vga-Bw");
+    assert_eq!(slug("Cur. line comments"), "cur-line-comments");
+    assert_eq!(slug("Frame/background"), "frame-background");
+}
+
+#[test]
+fn a_resource_script_yields_the_entry_table() {
+    // Nested groups are told apart by their box-drawing prefix: the inner
+    // `Tree` is `Dialogs/Tree`, the outer `Highlight` sits two deep.
+    let script = "\
+Dialog dlgSomething
+END
+ColorDialog
+  ColorGroup 'Menus',
+    ColorItem 'Normal', 2
+    ColorItem 'Shortcut', 4
+  ColorGroup 'Dialogs',
+    ColorItem 'Frame/background', 33
+  ColorGroup '├─Tree',
+    ColorItem 'Normal tree', 104
+  ColorGroup 'File Manager',
+    ColorItem 'Frame passive', 80
+  ColorGroup '├─File Panel',
+  ColorGroup '│ └─Highlight',
+    ColorItem 'Custom 1', 175
+    ColorItem 'It''s', 176
+END
+";
+    let rows = parse_dnr(script).unwrap();
+    let row = |name: &str, index: usize, group: &str, item: &str| {
+        (name.to_string(), index, group.to_string(), item.to_string())
+    };
+    assert_eq!(
+        rows,
+        [
+            row("bar", 2, "Menus", "Normal"),
+            row("bar-key", 4, "Menus", "Shortcut"),
+            row("dialog-frame-background", 33, "Dialogs", "Frame/background"),
+            row("dialog-tree-normal-tree", 104, "Tree", "Normal tree"),
+            row("frame", 80, "File Manager", "Frame passive"),
+            row("highlight-custom-1", 175, "Highlight", "Custom 1"),
+            row("highlight-it-s", 176, "Highlight", "It's"),
+        ]
+    );
+    assert_eq!(parse_dnr("nothing").unwrap_err(), "no COLORDIALOG section");
+    assert_eq!(
+        parse_dnr("ColorDialog\n ColorGroup 'Nowhere'\n ColorItem 'A', 1\nEND").unwrap_err(),
+        "no stem for group 'Nowhere'; add one to GROUP_SLUGS"
+    );
+    assert_eq!(
+        parse_dnr("ColorDialog\n ColorGroup 'Menus'\n ColorItem A, 1\nEND").unwrap_err(),
+        "cannot read COLORITEM: 'ColorItem A, 1'"
+    );
 }
 
 #[test]

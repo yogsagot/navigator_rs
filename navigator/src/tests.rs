@@ -5,12 +5,13 @@
 //! `settle()` between acting and asserting -- that is what the event loop
 //! does per batch.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use navkit::events::{MouseAction, MouseButton};
 use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
-use navkit::stylesheet::{Source, Value};
+use navkit::stylesheet::{Source, Value, parse_source};
 use navkit::testing::{FakeTerminal, key, run_app, settle};
 use navkit::widget::Geometry;
 use navkit::{
@@ -19,8 +20,8 @@ use navkit::{
 use tempfile::TempDir;
 
 use super::{
-    DirEntry, Manager, Navigator, Panel, desktop_style, load_scheme, parse_arguments, scheme,
-    theme_names,
+    DirEntry, Manager, Navigator, Panel, THEMES, desktop_style, load_scheme, parse_arguments,
+    scheme, theme_names,
 };
 
 /// A small directory tree to list, and its resolved path.
@@ -566,30 +567,91 @@ fn every_theme_completes_the_scheme() {
     }
 }
 
+/// Every theme's own variables, read from its file alone.
+fn theme_variables() -> Vec<(&'static str, BTreeSet<String>)> {
+    THEMES
+        .iter()
+        .map(|(theme, text)| {
+            let sheet = parse_source(text, theme, 0).unwrap_or_else(|error| panic!("{error}"));
+            (*theme, sheet.variables.keys().cloned().collect())
+        })
+        .collect()
+}
+
 #[test]
-fn no_theme_asks_for_bold() {
-    // A DOS attribute has no bold bit: intensity is which of the sixteen.
-    // Saying `bold` as well would double-brighten on terminals that render it
-    // as bright, so a theme that acquires one is a transcription mistake.
-    let (_directory, root) = fixture();
-    for theme in theme_names() {
-        let (tree, manager) = themed_desktop(&root, theme);
-        let (panel, menu, keybar) = (
-            tree.geometry(manager.left),
-            tree.geometry(manager.menu),
-            tree.geometry(manager.keybar),
+fn the_themes_all_carry_the_same_palette() {
+    // Every theme must define the same variables, being the same 144
+    // entries.  They are generated together from DOS Navigator's Colors
+    // dialog, so a theme with a different set is one that was regenerated
+    // against a different table -- or not regenerated at all.  Compared
+    // against each other rather than against a count, so adding an entry to
+    // the tool needs no edit here.
+    let themes = theme_variables();
+    // The palettes that reprogram the VGA registers carry sixteen more names.
+    let core = |names: &BTreeSet<String>| -> BTreeSet<String> {
+        names
+            .iter()
+            .filter(|name| !name.starts_with("dn-"))
+            .cloned()
+            .collect()
+    };
+    let reference = core(
+        &themes
+            .iter()
+            .find(|(theme, _)| *theme == "default")
+            .unwrap()
+            .1,
+    );
+    assert!(reference.len() >= 2 * 144);
+    for (theme, names) in &themes {
+        assert_eq!(
+            core(names),
+            reference,
+            "{theme} defines a different palette"
         );
-        let styles = [
-            panel.style.get(),
-            panel.part_style("title", &[], &[]),
-            panel.part_style("row", &["directory"], &[]),
-            panel.part_style("row", &[], &[("selected", true)]),
-            menu.style.get(),
-            menu.part_style("hotkey", &[], &[]),
-            keybar.part_style("number", &[], &[]),
-        ];
-        assert!(!styles.iter().any(|style| style.bold), "{theme}");
+        let registers = names.len() - reference.len();
+        assert!(
+            registers == 0 || registers == 16,
+            "{theme} has {registers} registers"
+        );
     }
+}
+
+#[test]
+fn a_theme_only_ever_sets_colours() {
+    // A palette may not smuggle in a property.  A DOS attribute byte is four
+    // bits of foreground and four of background and carries nothing else --
+    // no bold, no underline, and no border.  So a `.PAL` has no way to
+    // express one, and a theme that defined anything but an `-fg` or a `-bg`
+    // would be palconv inventing rather than transcribing.
+    //
+    // Which is why this asks the theme files rather than the resolved styles:
+    // a rule in navigator.nss may well set `bold` -- one does, on directory
+    // rows, deliberately -- and that is the sheet's business, not the
+    // palette's.
+    for (theme, names) in theme_variables() {
+        for name in names {
+            // The sixteen VGA registers a custom-DAC palette pins are whole
+            // colours rather than a slot's fore- or background.
+            if name.starts_with("dn-") {
+                continue;
+            }
+            assert!(
+                name.ends_with("-fg") || name.ends_with("-bg"),
+                "{theme}: ${name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn directories_are_bold_by_the_sheet_alone() {
+    // The one property navigator.nss sets that no palette could.
+    let (_directory, root) = fixture();
+    let (tree, manager) = themed_desktop(&root, "default");
+    let panel = tree.geometry(manager.left);
+    assert!(panel.part_style("row", &["directory"], &[]).bold);
+    assert!(!panel.part_style("row", &[], &[]).bold);
 }
 
 #[test]

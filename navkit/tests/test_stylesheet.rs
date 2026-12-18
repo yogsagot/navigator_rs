@@ -167,6 +167,11 @@ fn bad_input_fails_with_a_line() {
         ),
         ("P > { fg: red }", "ends with '>'"),
         ("A::row B { fg: red }", "only appear on the last compound"),
+        // Braces are found before selectors are, so a stray one lands in the
+        // selector rather than in a check of its own -- it still has to fail.
+        ("} P { fg: red }", "cannot read selector"),
+        ("P { { }", "cannot read selector"),
+        ("P { fg: red", "stray text"),
         ("P { fg: red } stray", "stray text"),
         ("P { fg: rgb(0, 0, 300) }", "channel above 255"),
         (", P { fg: red }", "empty selector in a group"),
@@ -179,6 +184,30 @@ fn bad_input_fails_with_a_line() {
         assert!(text.contains(expected), "{source}: {text}");
         assert!(text.starts_with("scheme.nss:"), "{source}: {text}");
     }
+}
+
+#[test]
+fn a_big_sheet_parses_in_linear_time() {
+    // A sheet that is mostly declarations must not cost quadratic time.  The
+    // palette themes are exactly that shape -- hundreds of variables and no
+    // rules at all.  Timed rather than counted because there is nothing to
+    // count, and with a wide margin: this takes about 50ms unoptimised, and
+    // counting every definition's line from the top made it 400ms and
+    // growing with the square of the size.
+    let mut sheet: String = (0..4000).map(|i| format!("$name-{i}: red;\n")).collect();
+    sheet.push_str("P { fg: $name-0 }");
+    assert!(sheet.len() > 50_000);
+    let start = std::time::Instant::now();
+    let parsed = parse(&sheet).unwrap();
+    let elapsed = start.elapsed();
+
+    assert_eq!(parsed.rules.len(), 1);
+    assert_eq!(parsed.variables.len(), 4000);
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "parsing {} bytes took {elapsed:?}",
+        sheet.len()
+    );
 }
 
 #[test]

@@ -583,34 +583,38 @@ fn find_variables(source: &str) -> Vec<VariableDefinition> {
 #[derive(Default)]
 struct RawVariables {
     entries: Vec<(String, String)>,
+    /// Where each name sits in `entries`, so a theme's hundreds of
+    /// definitions cost no more than a linear scan of its text.
+    positions: BTreeMap<String, usize>,
     lines: BTreeMap<String, usize>,
 }
 
 impl RawVariables {
     fn define(&mut self, name: String, value: String, line: usize) {
         self.lines.insert(name.clone(), line);
-        match self
-            .entries
-            .iter_mut()
-            .find(|(existing, _)| *existing == name)
-        {
-            Some(entry) => entry.1 = value,
-            None => self.entries.push((name, value)),
+        match self.positions.get(&name) {
+            Some(&position) => self.entries[position].1 = value,
+            None => {
+                self.positions.insert(name.clone(), self.entries.len());
+                self.entries.push((name, value));
+            }
         }
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|(existing, _)| existing == name)
-            .map(|(_, value)| value.as_str())
+        let &position = self.positions.get(name)?;
+        Some(self.entries[position].1.as_str())
     }
 
     /// Every `$name: value;` in `text`, with the line each was defined on.
     fn collect(&mut self, text: &str) {
         let source = blank_comments(text);
+        // Lines counted on from the previous definition, not from the top:
+        // counting from the top for each is quadratic in a palette sheet.
+        let (mut line, mut counted) = (1, 0);
         for definition in find_variables(&source) {
-            let line = line_of(&source, definition.start);
+            line += source[counted..definition.start].matches('\n').count();
+            counted = definition.start;
             self.define(definition.name, definition.value, line);
         }
     }
@@ -937,24 +941,23 @@ fn parse_selector(text: &str, line: usize, filename: &str) -> Result<Selector, S
     })
 }
 
-/// Find `([^{}]*)\{([^{}]*)\}` at or after `from`: the selector text's start,
-/// the opening brace and the closing brace.
-fn next_rule(source: &str, from: usize) -> Option<(usize, usize, usize)> {
+/// Find a declaration block, `\{([^{}]*)\}`, at or after `from`: its
+/// opening and closing brace.
+///
+/// Only the block is sought, not the selector in front of it: the selector is
+/// simply the text since the previous block closed.  So a stray brace lands in
+/// a selector, which [`parse_selector`] refuses with its line, rather than
+/// needing a check of its own.
+fn next_block(source: &str, from: usize) -> Option<(usize, usize)> {
     let bytes = source.as_bytes();
-    let mut start = from;
+    let mut open = from + source[from..].find('{')?;
     loop {
-        let open = start + source[start..].find(['{', '}'])?;
-        if bytes[open] == b'}' {
-            // Nothing starting at or before this brace can match.
-            start = open + 1;
-            continue;
-        }
         let close = open + 1 + source[open + 1..].find(['{', '}'])?;
         if bytes[close] == b'}' {
-            return Some((start, open, close));
+            return Some((open, close));
         }
-        // A second `{` before any `}`: try again from just after the first.
-        start = open + 1;
+        // A second `{` before any `}`: the block, if any, starts there.
+        open = close;
     }
 }
 
@@ -1034,19 +1037,14 @@ fn parse_with(
 
     let mut rules = Vec::new();
     let mut consumed = 0;
-    while let Some((start, open, close)) = next_rule(&source, consumed) {
-        let between = source[consumed..start].trim();
-        if !between.is_empty() {
-            return Err(StylesheetError::new(
-                format!("stray text '{between}' outside a rule"),
-                line_of(&source, consumed),
-                filename,
-            ));
-        }
+    while let Some((open, close)) = next_block(&source, consumed) {
+        // Everything since the previous block closed is this block's
+        // selector list.
+        let selectors = &source[consumed..open];
         consumed = close + 1;
         let line = line_of(&source, open + 1);
         let declarations = parse_declarations(&source[open + 1..close], variables, line, filename)?;
-        for piece in source[start..open].split(',') {
+        for piece in selectors.split(',') {
             if piece.trim().is_empty() {
                 return Err(StylesheetError::new(
                     "empty selector in a group",
