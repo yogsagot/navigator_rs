@@ -238,6 +238,7 @@ fn the_shipped_components_build() {
             "widgets/field/field_nml.rs",
             "widgets/framed_button/framed_button_nml.rs",
             "widgets/label/label_nml.rs",
+            "widgets/static_text/static_text_nml.rs",
         ]
     );
 }

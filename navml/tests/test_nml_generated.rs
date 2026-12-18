@@ -21,8 +21,8 @@ use navkit::stylesheet::{Declarations, Value};
 use navkit::testing::awaited;
 use navkit::{Frame, Tree, WidgetId};
 use navml::component::Component;
-use navml::widgets::Label;
 use navml::widgets::button::ClickEvent;
+use navml::widgets::{Label, StaticText};
 
 mod panel {
     include!(concat!(env!("OUT_DIR"), "/tests/panel_nml.rs"));
@@ -254,7 +254,10 @@ fn a_derived_markup_only_component_is_its_base_and_more() {
     // The base's markup is reached through the chain: Fancy -> FancyMarkup
     // -> Button -> ButtonMarkup.
     fancy.text.set("Go".into());
-    assert_eq!(tree.get::<Label>(fancy.caption).unwrap().text.get(), "Go");
+    assert_eq!(
+        tree.get::<StaticText>(fancy.caption).unwrap().text.get(),
+        "Go"
+    );
     assert_eq!(
         tree.geometry(id).type_names(),
         ["Fancy", "Button", "Component"]

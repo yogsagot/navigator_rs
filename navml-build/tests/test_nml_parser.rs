@@ -28,7 +28,7 @@ use navml_build::build::compile_document;
 use navml_build::parser::{Directive, imports_of, parse, parse_file};
 use navml_build::resolve::{Resolver, Root};
 
-const SHIPPED: [&str; 4] = ["label", "button", "framed_button", "dialog"];
+const SHIPPED: [&str; 5] = ["static_text", "label", "button", "framed_button", "dialog"];
 
 /// One file of a shipped component, `button.nml` being
 /// `navml/src/widgets/button/button.nml`.
@@ -95,7 +95,7 @@ fn the_root_block_declares_a_component() {
 fn the_dialog_is_read_the_way_its_generated_half_was_written() {
     let document = parse_file(&widget("dialog.nml")).unwrap();
     let names: Vec<&[String]> = document.imports.iter().map(|i| &i.names[..]).collect();
-    assert_eq!(names, [["Button"], ["Label"]]);
+    assert_eq!(names, [["Button"], ["StaticText"]]);
     let declared: Vec<&str> = document
         .root
         .declarations
@@ -112,7 +112,7 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
         .iter()
         .map(|child| child.type_name.as_str())
         .collect();
-    assert_eq!(types, ["Label", "Button", "Button", "Button"]);
+    assert_eq!(types, ["StaticText", "Button", "Button", "Button"]);
     let blocks: BTreeMap<&str, &navml_build::parser::Block> = document.ids().into_iter().collect();
     let message: Vec<(&str, &str)> = blocks["message"]
         .properties
@@ -154,7 +154,14 @@ fn the_generated_half_cites_lines_the_parser_found() {
         .canonicalize()
         .unwrap();
     let resolver = Resolver::new(vec![Root::new(&["crate", "navml"], &source, "crate")]);
-    for component in ["field", "label", "button", "framed_button", "dialog"] {
+    for component in [
+        "field",
+        "static_text",
+        "label",
+        "button",
+        "framed_button",
+        "dialog",
+    ] {
         let document = parse_file(&widget(&format!("{component}.nml"))).unwrap();
         let mut found: Vec<usize> = document.imports.iter().map(|i| i.line).collect();
         for block in document.root.walk() {
@@ -198,14 +205,14 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     let modules: Vec<&[String]> = lines.iter().map(|line| &line.modules[..]).collect();
     assert_eq!(
         modules,
-        [["crate::widgets::button"], ["crate::widgets::label"]]
+        [["crate::widgets::button"], ["crate::widgets::static_text"]]
     );
     let sources: Vec<&str> = lines.iter().map(|line| line.source.as_str()).collect();
     assert_eq!(
         sources,
         [
             "use crate::widgets::button::Button;",
-            "use crate::widgets::label::Label;"
+            "use crate::widgets::static_text::StaticText;"
         ]
     );
 }

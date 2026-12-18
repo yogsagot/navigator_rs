@@ -66,8 +66,10 @@ fn sized_panel(path: &Path, width: i32, height: i32) -> (Panel, Geometry) {
     });
     geometry.set_stylesheet(default_scheme());
     let panel = Panel::new(path.to_path_buf(), geometry);
-    // What the tree does on insert, so `Panel` rules match.
+    // What the tree does on insert, so `Panel` rules match and its parts
+    // are the ones it declares.
     geometry.set_type_names(panel.type_names());
+    geometry.set_parts(navkit::stylesheet::parts_of(&panel));
     (panel, geometry)
 }
 
@@ -438,6 +440,55 @@ fn a_scheme_parses_without_the_caller_registering_anything_first() {
 #[ignore = "run in a fresh process by a_scheme_parses_without_the_caller_registering_anything_first"]
 fn a_scheme_parses_in_a_fresh_process() {
     assert!(!default_scheme().rules.is_empty());
+}
+
+/// The half of the part check a stylesheet parse cannot do for itself.
+///
+/// A `::part` selector matches by type *name*, so the parser has no widget to
+/// ask and `Panel::rwo` would be accepted and silently match nothing.  Here
+/// the widgets are in hand, so the question can be asked -- and asking it of
+/// the shipped sheet is what turns a typo into a failure.
+#[test]
+fn every_part_the_sheet_names_is_one_a_widget_paints() {
+    let mut tree = Tree::new();
+    let id = Manager::desktop(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
+    let manager = desktop_of(&tree, id);
+    let painted: Vec<(Vec<&str>, Vec<&str>)> = [
+        id,
+        manager.menu,
+        manager.left,
+        manager.console,
+        manager.keybar,
+    ]
+    .into_iter()
+    .map(|widget| {
+        let geometry = tree.geometry(widget);
+        (geometry.type_names(), geometry.parts())
+    })
+    .collect();
+    let mut checked = 0;
+    for rule in &default_scheme().rules {
+        // Only the subject may carry a part; the grammar allows it nowhere else.
+        let compound = &rule.selector.subject;
+        let (Some(part), Some(type_name)) = (&compound.part, &compound.type_name) else {
+            continue;
+        };
+        let Some((_, parts)) = painted
+            .iter()
+            .find(|(names, _)| names.first() == Some(&type_name.as_str()))
+        else {
+            continue; // a type this crate does not define
+        };
+        assert!(
+            parts.contains(&part.as_str()),
+            "{type_name}::{part} names a part {type_name} does not paint"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "the sheet names no parts at all -- has the selector moved?"
+    );
 }
 
 #[test]

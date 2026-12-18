@@ -14,6 +14,7 @@ pub mod reactive;
 pub mod screen;
 pub mod style;
 pub mod stylesheet;
+pub mod tasks;
 pub mod terminal;
 #[cfg(feature = "testing")]
 pub mod testing;

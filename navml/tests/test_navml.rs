@@ -34,7 +34,7 @@ use navml::widgets::dialog::{DialogEvents, DialogMarkup};
 use navml::widgets::field::FieldMarkup;
 use navml::widgets::framed_button::FramedButtonMarkup;
 use navml::widgets::label::LabelMarkup;
-use navml::widgets::{Button, Dialog, Field, FramedButton, Label, Spacer};
+use navml::widgets::{Button, Control, Dialog, Field, FramedButton, Label, Spacer, StaticText};
 
 fn sized(width: i32, height: i32) -> Frame {
     Frame {
@@ -48,17 +48,24 @@ fn label(tree: &Tree, id: WidgetId) -> &Label {
     tree.get::<Label>(id).expect("a Label")
 }
 
+/// The plain caption a `Button`, a `Dialog` and a `Field` compose.
+fn static_text(tree: &Tree, id: WidgetId) -> &StaticText {
+    tree.get::<StaticText>(id).expect("a StaticText")
+}
+
 // -- the three shapes are one shape from outside -----------------------------
 
 /// The consumer's line does not know which shape it is looking at.
 #[test]
 fn every_shape_is_built_the_same_way() {
     type Insert = fn(&mut Tree, Frame) -> WidgetId;
-    let shapes: [(&str, Insert); 5] = [
-        ("Spacer", Spacer::insert), // Rust alone
-        ("Field", Field::insert),   // markup alone
-        ("Label", Label::insert),   // both
-        ("Button", Button::insert), // both
+    let shapes: [(&str, Insert); 7] = [
+        ("Spacer", Spacer::insert),         // Rust alone
+        ("Control", Control::insert),       // Rust alone, and a base
+        ("Field", Field::insert),           // markup alone
+        ("StaticText", StaticText::insert), // both
+        ("Label", Label::insert),           // both, derived from the Rust-only one
+        ("Button", Button::insert),         // both
         ("FramedButton", FramedButton::insert),
     ];
     for (name, insert) in shapes {
@@ -96,7 +103,7 @@ fn ids_are_live_before_any_hand_written_line_runs() {
     let mut tree = Tree::new();
     let id = Button::with_text(&mut tree, "OK", sized(20, 3));
     let button = tree.get::<Button>(id).unwrap();
-    let caption = label(&tree, button.caption);
+    let caption = static_text(&tree, button.caption);
     assert_eq!(caption.text.get(), "OK"); // the hand-written half set it
     assert_eq!(tree.geometry(button.caption).width.get(), 18); // and the markup's binding followed
 }
@@ -107,7 +114,7 @@ fn a_binding_written_in_markup_keeps_following() {
     let id = Button::with_text(&mut tree, "OK", sized(20, 3));
     let button = tree.get::<Button>(id).unwrap();
     button.text.set("Cancel".to_string());
-    assert_eq!(label(&tree, button.caption).text.get(), "Cancel");
+    assert_eq!(static_text(&tree, button.caption).text.get(), "Cancel");
     button.geometry.width.set(40);
     assert_eq!(tree.geometry(button.caption).width.get(), 38);
 }
@@ -145,7 +152,7 @@ fn each_half_of_each_level_builds_its_tree_exactly_once() {
     let id = FramedButton::with_text(&mut tree, "Save", sized(30, 4));
     let framed = tree.get::<FramedButton>(id).unwrap();
     assert_eq!(tree.children(id), [framed.caption, framed.hint]);
-    assert_eq!(label(&tree, framed.caption).text.get(), "Save");
+    assert_eq!(static_text(&tree, framed.caption).text.get(), "Save");
     assert_eq!(label(&tree, framed.hint).text.get(), "[enter]");
 }
 
@@ -204,7 +211,14 @@ fn a_framed_button_paints_its_frame_under_both_levels_children() {
 
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 5] = ["field", "label", "button", "framed_button", "dialog"];
+const MARKUP_HALVES: [&str; 6] = [
+    "field",
+    "static_text",
+    "label",
+    "button",
+    "framed_button",
+    "dialog",
+];
 
 /// One file of a shipped component: `src/widgets/<stem>/<stem><suffix>`, or
 /// -- for `_nml.rs` -- what the build script generated from one into
@@ -364,8 +378,8 @@ fn a_markup_only_component_is_its_generated_half() {
     field.label_text.set("Name".to_string());
     field.value_text.set("navigator".to_string());
     let (caption, value) = (field.caption, field.value);
-    assert_eq!(label(&tree, caption).text.get(), "Name");
-    assert_eq!(label(&tree, value).text.get(), "navigator");
+    assert_eq!(static_text(&tree, caption).text.get(), "Name");
+    assert_eq!(static_text(&tree, value).text.get(), "navigator");
     assert_eq!(tree.geometry(value).x.get(), 12);
     assert_eq!(tree.geometry(value).width.get(), 18);
     tree.get::<Field>(id).unwrap().label_width.set(8);
@@ -686,7 +700,7 @@ fn a_component_is_handed_what_it_declares_before_it_joins_the_tree() {
     assert!(!tree.is_mounted(id));
     tree.add(root, id);
     let dialog = tree.get::<Dialog>(id).unwrap();
-    let message = tree.get::<Label>(dialog.message).unwrap();
+    let message = static_text(&tree, dialog.message);
     assert_eq!(message.text.get(), "Overwrite?");
 }
 

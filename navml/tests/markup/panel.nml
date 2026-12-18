@@ -1,4 +1,5 @@
 use navml::widgets::label::Label;
+use navml::widgets::static_text::StaticText;
 
 #: Every kind of declaration a root block can make, generated and run.
 Panel:
@@ -23,7 +24,9 @@ Panel:
         height: 1
         on_key: self.text = event.key.clone()
 
-    Label:
+    #: A `StaticText` rather than a `Label`: a `Label` handles its own
+    #: presses, and an assignment may not replace a method.
+    StaticText:
         width: 4
         height: 1
         text: "anon"

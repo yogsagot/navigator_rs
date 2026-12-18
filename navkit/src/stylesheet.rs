@@ -330,6 +330,34 @@ pub fn register_property(names: &[&str]) {
     }
 }
 
+/// Every part `widget` and the components it is built on declare they paint.
+///
+/// The counterpart of [`crate::events::emitted`], and it **unions down the
+/// bases** for the same reason: a derived component that paints a new part
+/// is adding to what its base paints, never replacing it, so a list keeps its
+/// base's `row` without restating it.
+///
+/// This is what makes a part name checkable at all.  A `::part` selector
+/// cannot be checked when a sheet is parsed -- selectors match by type
+/// *name*, so the parser has no widget to ask, and a sheet may legally name a
+/// type it has never heard of.  The check therefore lives where the widget is
+/// in hand: [`crate::widget::Geometry::part_style`] refuses a part its widget
+/// never declared, which fires at the first paint, in the widget, naming
+/// both.
+pub fn parts_of(widget: &dyn crate::Widget) -> Vec<&'static str> {
+    let mut found: Vec<&'static str> = Vec::new();
+    let mut current = Some(widget);
+    while let Some(widget) = current {
+        for part in widget.parts() {
+            if !found.contains(part) {
+                found.push(part);
+            }
+        }
+        current = widget.base();
+    }
+    found
+}
+
 /// What a sheet may say about `name`, or `None` if it may not say it.
 ///
 /// The read side of the registry, for anything that has to check a

@@ -15,7 +15,8 @@ use navkit::reactive::Reactive;
 use navkit::style::{Color, DEFAULT_STYLE, Style};
 use navkit::stylesheet::{
     Declarations, PartRequest, PropertySpec, Source, StyleProperty, Stylesheet, Value,
-    check_declarations, declared_property, load, parse, parse_source, read, register_property,
+    check_declarations, declared_property, load, parse, parse_source, parts_of, read,
+    register_property,
 };
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::widget::BORDER;
@@ -27,7 +28,12 @@ use navkit::{Application, Frame, Tree, Widget, WidgetId};
 /// and restyle.
 struct Panel;
 
-impl Widget for Panel {}
+impl Widget for Panel {
+    /// Declared because `part_style` refuses a part its widget does not paint.
+    fn parts(&self) -> &'static [&'static str] {
+        &["row", "title"]
+    }
+}
 
 /// Stands in for a subclass of `Panel`.
 struct Special;
@@ -914,4 +920,68 @@ fn resolving_a_variable_is_still_an_error_on_the_ordinary_path() {
         error.message.contains("undefined variable $nothing"),
         "{error}"
     );
+}
+
+// -- a part has to be declared ------------------------------------------------
+
+/// The message a panic carried, whichever string type it was raised with.
+fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_default()
+}
+
+/// A `::part` selector cannot be checked when a sheet is parsed -- it
+/// matches by type *name*, so the parser has no widget to ask and a sheet
+/// may legally name a type it has never heard of.  So the check lives where
+/// the widget is in hand, and fires at the first paint.
+#[test]
+fn a_part_a_widget_does_not_paint_is_refused() {
+    let mut tree = Tree::new();
+    let (root, _) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    let panic = std::panic::catch_unwind(|| geometry.part_style("rwo", &[], &[])).unwrap_err();
+    let message = panic_message(panic);
+    assert!(message.contains("Panel paints no part 'rwo'"), "{message}");
+    assert!(message.contains("row, title"), "{message}");
+}
+
+#[test]
+fn a_widget_that_paints_nothing_says_so() {
+    let mut tree = Tree::new();
+    let id = tree.insert(Label, Frame::default());
+    let geometry = tree.geometry(id);
+    let panic = std::panic::catch_unwind(|| geometry.part_style("anything", &[], &[])).unwrap_err();
+    assert!(panic_message(panic).contains("it declares none"));
+}
+
+/// A derived component *adds* to what its base paints: [`parts_of`] unions
+/// down [`Widget::base`], as `emitted` does.
+#[test]
+fn parts_union_down_the_bases() {
+    struct Listing {
+        base: Panel,
+    }
+
+    impl Widget for Listing {
+        fn parts(&self) -> &'static [&'static str] {
+            &["divider"]
+        }
+
+        fn base(&self) -> Option<&dyn Widget> {
+            Some(&self.base)
+        }
+    }
+
+    let listing = Listing { base: Panel };
+    let mut found = parts_of(&listing);
+    found.sort_unstable();
+    assert_eq!(found, ["divider", "row", "title"]);
+    let mut tree = Tree::new();
+    let id = tree.insert(listing, Frame::default());
+    let geometry = tree.geometry(id);
+    geometry.part_style("divider", &[], &[]); // the base's parts do not refuse it
+    geometry.part_style("row", &[], &[]);
 }

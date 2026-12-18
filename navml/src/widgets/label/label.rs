@@ -1,15 +1,24 @@
 //! The handlers behind `label.nml`.
 //!
-//! Nothing but the painting.  `label.nml` declares the two properties and this
-//! file reads them, which is the division the file layout is for -- and the
-//! markup half of this component has no children at all: a document is a good
-//! place to say *what a widget has* even when it places nothing.
+//! A label is the one control that never takes the keyboard and still wants a
+//! shortcut: pressing its letter focuses something *else*.  That is what its
+//! own `activate` is for, and it is why `accepts_focus` is a fact about the
+//! kind of control rather than about one of them -- no label ever changes its
+//! mind about it.
+//!
+//! `selected` is bound rather than a flag anybody sets, so `Label:selected` in
+//! a sheet lights the caption whenever its control holds the focus, with
+//! nothing keeping the two in step by hand.
 
+use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
+use navkit::reactive::Reactive;
 use navkit::screen::Surface;
 use navkit::widget::Geometry;
-use navkit::{Frame, Tree, Widget, WidgetId};
+use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::component::Component;
+use crate::widgets::control::{Control, parse_shortcut};
+use crate::widgets::static_text::draw_caption;
 
 /// The markup half, generated from `label.nml`, in its own module; see
 /// `button.rs`.
@@ -19,9 +28,15 @@ mod label_nml {
 
 pub use label_nml::LabelMarkup;
 
-/// A line of text.
+/// A caption that belongs to the control beside it.
 pub struct Label {
     pub markup: LabelMarkup,
+    /// Whether the control this caption names holds the keyboard.  Bound,
+    /// and registered as the `selected` state, so `Label:selected` is a
+    /// stylesheet state for free -- the same trick `:focused` plays, and for
+    /// the same reason.  Python's is a computed; a state is a `Reactive`
+    /// here, so this one is bound, and a bound cell is not written.
+    pub selected: Reactive<bool>,
 }
 
 impl std::ops::Deref for Label {
@@ -37,10 +52,24 @@ impl Label {
         tree.insert_building(frame, Label::build)
     }
 
+    /// A caption is never in the tab order: Turbo Vision's `TLabel` is not
+    /// selectable either, and a Tab stop on a piece of text that cannot do
+    /// anything is a stop the user has to press past.
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Label {
-        Label {
-            markup: LabelMarkup::build(tree, id, geometry),
-        }
+        let base = Control::build_accepting(tree, id, geometry, false);
+        let markup = LabelMarkup::build(tree, id, base);
+        let text = markup.text;
+        markup.base.caption.bind(move || text.get());
+        let (link, focus) = (markup.link, tree.focus_cell());
+        let selected = Reactive::new(false).named("Label.selected");
+        selected.bind(move || link.get().is_some() && link.get() == focus.get());
+        geometry.add_state("selected", selected);
+        Label { markup, selected }
+    }
+
+    /// Hand the keyboard to the control this caption belongs to.
+    pub async fn activate(&self, tree: &mut Tree, _letter: &str) -> bool {
+        self.link.get().is_some_and(|link| tree.focus(link))
     }
 }
 
@@ -49,20 +78,51 @@ impl Widget for Label {
         Component::layout(&self.markup, width, height);
     }
 
+    /// The marked letter.  `[40] Label shortcut` in the original.
+    fn parts(&self) -> &'static [&'static str] {
+        &["shortcut"]
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    /// A click on a caption means its control, which is what a user means.
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            if event.action == MouseAction::Press
+                && event.button == MouseButton::Left
+                && !self.disabled.get()
+            {
+                return self.activate(tree, "").await;
+            }
+            false
+        })
+    }
+
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        let text: String = self
-            .text
-            .get()
-            .chars()
-            .take(frame.width.max(0) as usize)
-            .collect();
-        let length = text.chars().count() as i32;
+        let text = self.text.get();
+        let length = parse_shortcut(&text).0.chars().count() as i32;
         let x = match self.align.get().as_str() {
             "right" => (frame.width - length).max(0),
             "center" => ((frame.width - length) / 2).max(0),
             _ => 0,
         };
-        surface.draw_text(x, 0, &text, frame.style, None);
+        let shortcut = self.markup.base.geometry.part_style("shortcut", &[], &[]);
+        draw_caption(
+            surface,
+            x,
+            0,
+            &text,
+            frame.style,
+            shortcut,
+            Some(frame.width - x),
+        );
     }
 
     fn type_names(&self) -> Vec<&'static str> {

@@ -1,9 +1,13 @@
-//! The glyph vocabulary: which character set a named border resolves to.
+//! The glyph vocabularies: which characters a named set resolves to.
 
 use navkit::glyphs::{
-    ASCII_BOX, DOUBLE_BOX, GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE, ROUND_BOX, SINGLE_BOX,
-    charset, tier_named,
+    ASCII_BOX, ASCII_JOINS, ASCII_MARKS, ASCII_SCROLLBAR, BOX_CHARSETS, BOX_JOINS, DOS_MARKS,
+    DOS_SCROLLBAR, DOUBLE_BOX, DOUBLE_JOINS, GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE, ROUND_BOX,
+    SINGLE_BOX, charset, joins, marks, scrollbar, tier_named,
 };
+use navkit::screen::char_width;
+use navkit::widget::Geometry;
+use navkit::{Declarations, Frame};
 
 const NAMES: [&str; 4] = ["single", "double", "round", "ascii"];
 
@@ -65,4 +69,122 @@ fn tier_named_falls_back_on_a_name_it_cannot_read() {
     assert_eq!(tier_named("lots").unwrap_or(GLYPHS_UNICODE), GLYPHS_UNICODE);
     assert_eq!(tier_named("").unwrap_or(GLYPHS_NERD), GLYPHS_NERD);
     assert_eq!(tier_named("wat"), None);
+}
+
+// -- the widget library's vocabularies ----------------------------------------
+
+/// One table keyed by the frame's own name, so the two cannot disagree.
+#[test]
+fn every_box_set_has_joins_that_match_it() {
+    let charsets: Vec<&str> = BOX_CHARSETS.iter().map(|(name, _)| *name).collect();
+    let joined: Vec<&str> = BOX_JOINS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(charsets, joined);
+}
+
+/// The whole reason joins are keyed by the frame rather than standing alone.
+#[test]
+fn a_double_frame_takes_double_joins() {
+    assert_eq!(joins("double", GLYPHS_UNICODE), ['╟', '╢', '╤', '╧', '┼']);
+    assert_eq!(joins("single", GLYPHS_UNICODE), ['├', '┤', '┬', '┴', '┼']);
+}
+
+/// Each vocabulary as plain strings, so one test covers all three: the
+/// lookup at a tier, and the name it is asked for.
+type Lookup = fn(&str, u8) -> String;
+
+fn vocabularies() -> Vec<(&'static str, Lookup, &'static str)> {
+    vec![
+        (
+            "joins",
+            |name, tier| joins(name, tier).iter().collect(),
+            "double",
+        ),
+        (
+            "scrollbar",
+            |name, tier| scrollbar(name, tier).iter().collect(),
+            "dos",
+        ),
+        (
+            "marks",
+            |name, tier| marks(name, tier).iter().collect(),
+            "dos",
+        ),
+    ]
+}
+
+/// The lower boundary is where a tier matters, exactly as for a box set.
+#[test]
+fn every_vocabulary_degrades_at_the_same_boundary() {
+    let expected: [(String, String); 3] = [
+        (DOUBLE_JOINS.iter().collect(), ASCII_JOINS.iter().collect()),
+        (
+            DOS_SCROLLBAR.iter().collect(),
+            ASCII_SCROLLBAR.iter().collect(),
+        ),
+        (DOS_MARKS.iter().collect(), ASCII_MARKS.iter().collect()),
+    ];
+    for ((label, lookup, name), (unicode_form, ascii_form)) in
+        vocabularies().into_iter().zip(expected)
+    {
+        assert_eq!(lookup(name, GLYPHS_ASCII), ascii_form, "{label}");
+        assert_eq!(lookup(name, GLYPHS_UNICODE), unicode_form, "{label}");
+    }
+}
+
+/// The third answer each new set owed, and it is the same one every time.
+///
+/// Box drawing, block elements and geometric shapes are all ordinary
+/// Unicode.  The Private Use Area carries icons, and an icon is a
+/// *replacement* for one of these rather than a better version of it -- a
+/// single-glyph check box would collapse three cells into one and move every
+/// caption beside it.
+#[test]
+fn a_nerd_font_improves_on_none_of_them() {
+    for (label, lookup, name) in vocabularies() {
+        assert_eq!(
+            lookup(name, GLYPHS_NERD),
+            lookup(name, GLYPHS_UNICODE),
+            "{label}"
+        );
+    }
+}
+
+/// The posture `charset` already takes towards a name it cannot read.
+#[test]
+fn an_unknown_name_answers_rather_than_panicking() {
+    let fallbacks = ["single", "dos", "dos"];
+    for ((label, lookup, _), fallback) in vocabularies().into_iter().zip(fallbacks) {
+        assert_eq!(
+            lookup("nonsense", GLYPHS_UNICODE),
+            lookup(fallback, GLYPHS_UNICODE),
+            "{label}"
+        );
+    }
+}
+
+/// A cluster paints `[`, a mark and `]`, so a wide mark would misalign it.
+#[test]
+fn the_marks_are_four_single_cells() {
+    for chars in [DOS_MARKS, ASCII_MARKS] {
+        assert!(chars.iter().all(|char| char_width(*char) == 1), "{chars:?}");
+    }
+}
+
+/// Up, down, left, right, track, thumb -- one cell each, in that order.
+#[test]
+fn the_scrollbar_is_six_single_cells() {
+    for chars in [DOS_SCROLLBAR, ASCII_SCROLLBAR] {
+        assert!(chars.iter().all(|char| char_width(*char) == 1), "{chars:?}");
+    }
+}
+
+#[test]
+fn a_widget_reads_its_joins_from_the_border_it_already_has() {
+    let geometry = Geometry::new(Frame::default());
+    assert_eq!(geometry.box_joins(), joins("single", GLYPHS_UNICODE));
+    geometry
+        .inline_style
+        .set(Declarations::parse("border: double").unwrap());
+    assert_eq!(geometry.box_charset(), DOUBLE_BOX);
+    assert_eq!(geometry.box_joins(), joins("double", GLYPHS_UNICODE));
 }

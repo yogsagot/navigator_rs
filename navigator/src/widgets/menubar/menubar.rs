@@ -21,6 +21,11 @@ impl MenuBar {
 }
 
 impl Widget for MenuBar {
+    /// The highlighted letter in each name.
+    fn parts(&self) -> &'static [&'static str] {
+        &["hotkey"]
+    }
+
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         let (label, hotkey_style) = (frame.style, self.geometry.part_style("hotkey", &[], &[]));
         surface.fill(0, 0, frame.width, 1, ' ', label);

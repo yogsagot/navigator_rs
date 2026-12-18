@@ -1,10 +1,10 @@
-use crate::widgets::label::Label;
+use crate::widgets::static_text::StaticText;
 
 #: A pressable box with a centred caption.
 Button:
     property text: ""
 
-    Label:
+    StaticText:
         id: caption
         x: 1
         y: 0

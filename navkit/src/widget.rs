@@ -39,13 +39,16 @@ use std::rc::Rc;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseClickEvent};
-use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
+use crate::glyphs::{
+    BOX_CHARSET_NAMES, BoxCharset, BoxJoins, DEFAULT_BOX, GLYPHS_UNICODE, charset, joins,
+};
 use crate::reactive::{Computed, Effect, Reactive, effect, revision};
 use crate::screen::Surface;
 use crate::style::{DEFAULT_STYLE, Style};
 use crate::stylesheet::{
-    Declarations, PartRequest, STYLE_FIELDS, Stylable, StyleProperty, Stylesheet, Value,
+    Declarations, PartRequest, STYLE_FIELDS, Stylable, StyleProperty, Stylesheet, Value, parts_of,
 };
+use crate::tasks::{SpawnError, Tasks};
 use crate::terminal::CURSOR_SHAPE_NAMES;
 
 /// Which box-drawing characters a widget frames itself with.  A widget
@@ -196,6 +199,10 @@ pub struct Geometry {
     type_names: Reactive<Vec<&'static str>>,
     /// What `:state` matches; see [`Geometry::add_state`].
     states: Reactive<Vec<(String, Reactive<bool>)>>,
+    /// The `::part`s this widget paints -- what its [`Widget::parts`] and its
+    /// bases' said when it was inserted, which [`Geometry::part_style`]
+    /// checks every name against.
+    parts: Reactive<Vec<&'static str>>,
     part_styles: Computed<Rc<PartResolver>>,
 }
 
@@ -386,6 +393,7 @@ impl Geometry {
             style,
             type_names: target.type_names,
             states: target.states,
+            parts: Reactive::new(Vec::new()).named("Widget.parts"),
             part_styles,
         }
     }
@@ -442,6 +450,17 @@ impl Geometry {
         self.type_names.set(names);
     }
 
+    /// Say which `::part`s this widget paints; see [`Geometry::part_style`].
+    pub fn set_parts(&self, parts: Vec<&'static str>) {
+        self.parts.set(parts);
+    }
+
+    /// The `::part`s this widget paints -- what [`crate::stylesheet::parts_of`]
+    /// said of it when it was inserted.
+    pub fn parts(&self) -> Vec<&'static str> {
+        self.parts.get_untracked()
+    }
+
     /// The names a type selector matches this widget by, most specific first
     /// -- what its [`Widget::type_names`] said when it was inserted.
     pub fn type_names(&self) -> Vec<&'static str> {
@@ -477,7 +496,34 @@ impl Geometry {
     /// `Panel:active::row` with no widget-level `Panel:active` rule -- never
     /// alters the widget's own style, so nothing would mark the resolver
     /// stale when it flips.
+    ///
+    /// The name is checked against what the widget declared in
+    /// [`Widget::parts`], which is the only place it *can* be checked: a
+    /// `.nss` selector matches by type name and may legally name a type the
+    /// parser has never heard of, so the sheet half of the question has no
+    /// type to ask.  Here there is one, and a typo panics at the first paint
+    /// naming the widget and what it really paints -- Python's `LookupError`.
     pub fn part_style(&self, part: &str, classes: &[&str], states: &[(&str, bool)]) -> Style {
+        let parts = self.parts.get_untracked();
+        if !parts.contains(&part) {
+            let owner = self
+                .type_names
+                .get_untracked()
+                .first()
+                .copied()
+                .unwrap_or("Widget");
+            let mut known = parts.clone();
+            known.sort_unstable();
+            let known = if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            };
+            panic!(
+                "{owner} paints no part '{part}'; it declares {known}.  A part is named in \
+                 `Widget::parts` on the type that paints it."
+            );
+        }
         let resolver = self.part_styles.get();
         let target = resolver.target;
         let own: BTreeSet<String> = resolver
@@ -553,9 +599,27 @@ impl Geometry {
 
     /// [`Geometry::box_charset`] for a widget that declared `border` again.
     pub fn box_charset_of(&self, border: &StyleProperty) -> BoxCharset {
+        charset(&self.border_name(border), self.glyphs())
+    }
+
+    /// The five tee characters that match this widget's frame.
+    ///
+    /// Read off the same `border` property rather than one of its own, so a
+    /// divider inside a double frame cannot end up drawn with single tees.
+    /// See [`crate::glyphs::joins`].
+    pub fn box_joins(&self) -> BoxJoins {
+        self.box_joins_of(&BORDER)
+    }
+
+    /// [`Geometry::box_joins`] for a widget that declared `border` again.
+    pub fn box_joins_of(&self, border: &StyleProperty) -> BoxJoins {
+        joins(&self.border_name(border), self.glyphs())
+    }
+
+    fn border_name(&self, border: &StyleProperty) -> String {
         match self.property(border) {
-            Value::Keyword(name) => charset(&name, self.glyphs()),
-            _ => charset(DEFAULT_BOX, self.glyphs()),
+            Value::Keyword(name) => name,
+            _ => DEFAULT_BOX.to_string(),
         }
     }
 
@@ -821,6 +885,16 @@ pub trait Widget: Any {
         Vec::new()
     }
 
+    /// The names this widget paints as `::part`s, its public styling surface
+    /// beside the properties it declares.  Read through
+    /// [`crate::stylesheet::parts_of`], which adds what [`Widget::base`]
+    /// paints, the way [`Widget::emits`] is and for the same reason: a derived
+    /// component that paints a new part adds to what its base paints.
+    /// [`Geometry::part_style`] refuses a name that is not here.
+    fn parts(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The component this one is built on, if it embeds one -- navml's
     /// derived component holds its base (`FramedButtonMarkup { base: Button,
     /// .. }`).  What Python finds in the class's MRO; read by
@@ -994,10 +1068,16 @@ pub struct Tree {
     modal_changes: u64,
     /// Set by [`Tree::exit`], for the application to act on.
     is_exit_requested: Cell<bool>,
+    /// [`Tree::focused`], read-only, for a binding that has no tree to ask;
+    /// see [`Tree::focus_cell`].
+    focus_cell: Computed<Option<WidgetId>>,
+    /// The work [`Tree::spawn`] started.
+    tasks: Tasks,
 }
 
 impl Default for Tree {
     fn default() -> Tree {
+        let focused = Reactive::new(None).named("Tree.focused");
         Tree {
             nodes: SlotMap::default(),
             root: None,
@@ -1006,10 +1086,12 @@ impl Default for Tree {
             stylesheet: stylesheet_value(Stylesheet::default()),
             glyphs: Reactive::new(GLYPHS_UNICODE).named("Tree.glyphs"),
             unclaimed: Vec::new(),
-            focused: Reactive::new(None).named("Tree.focused"),
+            focused,
             modals: Vec::new(),
             modal_changes: 0,
             is_exit_requested: Cell::new(false),
+            focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
+            tasks: Tasks::default(),
         }
     }
 }
@@ -1057,6 +1139,7 @@ impl Tree {
         let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
         let widget = make(geometry);
         geometry.set_type_names(widget.type_names());
+        geometry.set_parts(parts_of(&widget));
         self.nodes
             .insert(Node::new(geometry, Some(Box::new(widget))))
     }
@@ -1080,6 +1163,7 @@ impl Tree {
         let id = self.nodes.insert(Node::new(geometry, None));
         let widget = build(self, id, geometry);
         geometry.set_type_names(widget.type_names());
+        geometry.set_parts(parts_of(&widget));
         self.nodes[id].behaviour = Some(Box::new(widget));
         id
     }
@@ -1702,12 +1786,46 @@ impl Tree {
         self.set_focused(self.focusable(modal).first().copied());
     }
 
+    // -- work that outlives a handler --------------------------------------
+
+    /// Run `work` beside the event loop, so that it may wait for input; see
+    /// [`crate::tasks`].
+    ///
+    /// The shorthand a widget reaches for, because the thing most likely to
+    /// need it is a widget opening a dialog: a handler that *awaits* one holds
+    /// the event queue's only consumer, so the dialog is never painted and
+    /// the key that would dismiss it is never dispatched.  Spawning the work
+    /// instead lets the handler return and the frame appear.  Refused while
+    /// the application is not running -- Python's `RuntimeError`.
+    pub fn spawn<F>(&mut self, work: F) -> Result<tokio::task::JoinHandle<F::Output>, SpawnError>
+    where
+        F: Future + 'static,
+        F::Output: 'static,
+    {
+        self.tasks.spawn(work)
+    }
+
+    /// The work [`Tree::spawn`] started: how much is still pending, and the
+    /// application's way to start and stop accepting it.
+    pub fn tasks(&mut self) -> &mut Tasks {
+        &mut self.tasks
+    }
+
     // -- focus --------------------------------------------------------------
 
     /// The widget keys are sent to, or `None` while nothing holds the
     /// keyboard.
     pub fn focused(&self) -> Option<WidgetId> {
         self.focused.get()
+    }
+
+    /// [`Tree::focused`] as a handle a binding can hold, which it cannot hold
+    /// the tree: `label.selected` follows whether its link has the keyboard
+    /// with `move || link.get().is_some() && link.get() == focus.get()`.
+    /// Read-only -- the focus moves through [`Tree::focus`] and
+    /// [`Tree::set_focused`], which keep every widget's `:focused` in step.
+    pub fn focus_cell(&self) -> Computed<Option<WidgetId>> {
+        self.focus_cell
     }
 
     /// Point the keyboard at `id`, or at nothing.  Unpoliced, as assigning
@@ -2008,6 +2126,7 @@ mod tests {
             style,
             type_names: _,
             states: _,
+            parts: _,
             part_styles: _,
         } = Geometry::new(Default::default());
         let actual = [

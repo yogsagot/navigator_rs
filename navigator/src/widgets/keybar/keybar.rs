@@ -23,6 +23,11 @@ impl KeyBar {
 }
 
 impl Widget for KeyBar {
+    /// The digit in front of each label.
+    fn parts(&self) -> &'static [&'static str] {
+        &["number"]
+    }
+
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         let label_style = frame.style;
         let number_style = self.geometry.part_style("number", &[], &[]);

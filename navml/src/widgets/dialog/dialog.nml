@@ -1,5 +1,5 @@
 use crate::widgets::button::Button;
-use crate::widgets::label::Label;
+use crate::widgets::static_text::StaticText;
 
 #: A prompt with three buttons.
 #:
@@ -11,7 +11,7 @@ use crate::widgets::label::Label;
 Dialog:
     property prompt: ""
 
-    Label:
+    StaticText:
         id: message
         x: 1
         y: 1

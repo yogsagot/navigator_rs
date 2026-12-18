@@ -34,17 +34,17 @@
 
 use std::future::Future;
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::LocalSet;
 use tokio::time::Instant;
 
 use crate::capabilities::Palette;
@@ -56,6 +56,7 @@ use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
 use crate::stylesheet::{Stylesheet, Value};
+use crate::tasks::{CatchUnwind, SpawnError};
 use crate::terminal::{
     HIDE_CURSOR, Terminal, TerminalDevice, from_crossterm, move_cursor, place_cursor,
 };
@@ -229,6 +230,16 @@ impl AppContext {
     /// A handle that wakes the loop from another task or thread.
     pub fn waker(&self) -> Waker {
         Waker(self.sender.clone())
+    }
+
+    /// Run `work` beside the event loop, so that it may wait for input; see
+    /// [`crate::tasks`] and [`Tree::spawn`], which this is.
+    pub fn spawn<F>(&mut self, work: F) -> Result<tokio::task::JoinHandle<F::Output>, SpawnError>
+    where
+        F: Future + 'static,
+        F::Output: 'static,
+    {
+        self.tree.spawn(work)
     }
 }
 
@@ -494,20 +505,33 @@ impl<H: Hooks> Application<H> {
         // a loop that is parked on the event queue.
         let waker = self.context.waker();
         set_wake(Some(Rc::new(move || waker.wake())));
-        let outcome = CatchUnwind(Box::pin(async {
-            let (width, height) = self.terminal.size();
-            self.resize(width, height);
-            self.hooks.on_start(&mut self.context).await;
-            self.deliver_unclaimed().await;
-            if self.context.tree.take_exit_request() {
-                self.context.exit();
-            }
-            self.main_loop().await
-        }))
-        .await;
+        // What `spawn` starts runs in here, on this thread, beside the loop.
+        let tasks = LocalSet::new();
+        let waker = self.context.waker();
+        self.context
+            .tree
+            .tasks()
+            .start(Rc::new(move || waker.wake()));
+        let outcome = tasks
+            .run_until(CatchUnwind(Box::pin(async {
+                let (width, height) = self.terminal.size();
+                self.resize(width, height);
+                self.hooks.on_start(&mut self.context).await;
+                self.deliver_unclaimed().await;
+                if self.context.tree.take_exit_request() {
+                    self.context.exit();
+                }
+                self.main_loop().await
+            })))
+            .await;
 
         self.context.running = false;
         set_wake(None);
+        // Whatever `spawn` started and is still waiting: cancelled, and
+        // dropped with its set, so a dialog left open at exit tears itself
+        // down -- its guards run -- before `on_stop`.
+        self.context.tree.tasks().stop();
+        drop(tasks);
         stop.store(true, Ordering::Relaxed);
         if let Some(input) = input {
             let _ = input.join();
@@ -632,6 +656,12 @@ impl<H: Hooks> Application<H> {
                     break;
                 };
                 self.receive(Some(message)).await;
+            }
+            if let Some(panic) = self.context.tree.tasks().take_failure() {
+                // A spawned task failed: stop, then let the panic out the way
+                // a handler's does, once `run_async` has restored the terminal.
+                self.context.exit();
+                resume_unwind(panic);
             }
             if self.context.running {
                 // Effects assign reactive values, so they belong here rather
@@ -796,21 +826,4 @@ fn spawn_input_thread(sender: UnboundedSender<Message>, stop: Arc<AtomicBool>) -
             }
         }
     })
-}
-
-/// A future that turns a panic while polling `F` into an `Err`, so the
-/// terminal can be restored before the panic carries on.
-struct CatchUnwind<F>(Pin<Box<F>>);
-
-impl<F: Future> Future for CatchUnwind<F> {
-    type Output = std::thread::Result<F::Output>;
-
-    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let inner = self.0.as_mut();
-        match catch_unwind(AssertUnwindSafe(|| inner.poll(context))) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
-            Err(panic) => Poll::Ready(Err(panic)),
-        }
-    }
 }

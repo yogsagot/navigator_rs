@@ -13,7 +13,14 @@ use navml_build::build::compile_document;
 use navml_build::generator::MARKER;
 use navml_build::resolve::{Resolver, Root};
 
-const SHIPPED: [&str; 5] = ["field", "label", "button", "framed_button", "dialog"];
+const SHIPPED: [&str; 6] = [
+    "field",
+    "static_text",
+    "label",
+    "button",
+    "framed_button",
+    "dialog",
+];
 
 fn navml_source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../navml/src")
@@ -81,12 +88,17 @@ fn the_generated_half_says_where_it_came_from() {
     }
 }
 
+/// `StaticText:` names no base, so only the shared one is listed.  `Label`
+/// used to be this example and is now `Label(Control):`, the *other* case.
 #[test]
 fn a_bare_head_names_only_the_shared_base() {
     assert!(
-        build("label")
-            .contains("TYPE_NAMES: &[&str] = &[\"Label\", ::navml::component::TYPE_NAME];")
+        build("static_text")
+            .contains("TYPE_NAMES: &[&str] = &[\"StaticText\", ::navml::component::TYPE_NAME];")
     );
+    assert!(build("label").contains(
+        "TYPE_NAMES: &[&str] = &[\"Label\", \"Control\", ::navml::component::TYPE_NAME];"
+    ));
 }
 
 #[test]
@@ -346,8 +358,8 @@ fn a_handler_calling_root_takes_the_component_out_of_the_tree() {
 #[test]
 fn a_compound_assignment_reads_and_writes_the_cell() {
     let source = generated(
-        "use navml::widgets::label::Label;\n\n\
-         Panel:\n    property presses: 0\n\n    Label:\n        on_mouse_click: root.presses += 1\n",
+        "use navml::widgets::static_text::StaticText;\n\n\
+         Panel:\n    property presses: 0\n\n    StaticText:\n        on_mouse_click: root.presses += 1\n",
     );
     assert!(source.contains("presses.set(presses.get() + (1));"));
 }

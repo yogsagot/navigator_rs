@@ -29,6 +29,19 @@
 //! `screen` takes the six characters and draws them; it never learns their
 //! names, which is what keeps the buffer free of any knowledge of
 //! capabilities.
+//!
+//! The widget library's vocabularies -- frame joins, scrollbar characters,
+//! check and radio marks -- sit beside the box sets for the same reason, and
+//! every one of them answers the same three questions a box set does.  **The
+//! third answer is the same for all of them: a Nerd Font improves on none of
+//! them.**  Every shape here is box-drawing, block-element or geometric-shape,
+//! all of which [`GLYPHS_UNICODE`] already guarantees; the Private Use Area
+//! carries icons and no better arrow, shade or tee.  The one case with a real
+//! candidate is a check box, where `nf-fa-check_square` is a single glyph --
+//! and it is refused because it collapses three cells into one and would move
+//! every caption in a cluster.  Icons remain the application's vocabulary, and
+//! `navigator/src/icons.rs` records why they are the project's one deliberate
+//! departure rather than a licence for more.
 
 /// The glyph repertoires, as ordered tiers.  Compared with `>=` throughout,
 /// so only their order is meaningful.
@@ -105,6 +118,107 @@ pub fn charset(name: &str, tier: u8) -> BoxCharset {
         return ASCII_BOX;
     }
     named_box(name).unwrap_or(SINGLE_BOX)
+}
+
+// -- the widget library's vocabularies ---------------------------------------
+
+/// Where an inner rule meets a frame: left tee, right tee, top tee, bottom
+/// tee, cross.
+pub type BoxJoins = [char; 5];
+
+/// Keyed by the **frame's** name rather than standing alone, because a tee
+/// has to line up with the corners around it -- a single divider descending
+/// from a double top edge is `╤` and not `┬`.  Every divider DOS Navigator
+/// draws is single, which is what makes one table enough instead of a matrix
+/// of frame against rule.
+pub const SINGLE_JOINS: BoxJoins = ['├', '┤', '┬', '┴', '┼'];
+pub const DOUBLE_JOINS: BoxJoins = ['╟', '╢', '╤', '╧', '┼'];
+pub const ROUND_JOINS: BoxJoins = ['├', '┤', '┬', '┴', '┼'];
+pub const ASCII_JOINS: BoxJoins = ['+', '+', '+', '+', '+'];
+
+/// Parallel to [`BOX_CHARSETS`], one entry per key.  A widget reads it
+/// through the same `border` property, so the two cannot disagree: there is
+/// deliberately no `joins` declaration a sheet could set on its own, because
+/// `border: double` with `+` tees is a bug and not a preference.
+pub const BOX_JOINS: [(&str, BoxJoins); 4] = [
+    ("single", SINGLE_JOINS),
+    ("double", DOUBLE_JOINS),
+    ("round", ROUND_JOINS),
+    ("ascii", ASCII_JOINS),
+];
+
+/// A scrollbar's six characters, in the order a scrollbar draws them: up,
+/// down, left, right, track, thumb.
+pub type ScrollbarChars = [char; 6];
+
+/// Turbo Vision keeps the same characters in `TScrollBar.Chars` and DOS
+/// Navigator inherits them unchanged -- CP437 30, 31, 17, 16 for the arrows,
+/// 177 for the shaded track and 254 for the thumb.
+pub const DOS_SCROLLBAR: ScrollbarChars = ['▲', '▼', '◄', '►', '▒', '■'];
+pub const ASCII_SCROLLBAR: ScrollbarChars = ['^', 'v', '<', '>', ':', '#'];
+
+/// The sets a `chars` declaration may name on a scrollbar.
+pub const SCROLLBARS: [(&str, ScrollbarChars); 2] =
+    [("dos", DOS_SCROLLBAR), ("ascii", ASCII_SCROLLBAR)];
+pub const DEFAULT_SCROLLBAR: &str = "dos";
+
+/// Four marks: check box off, check box on, radio off, radio on.
+pub type Marks = [char; 4];
+
+/// The brackets around a mark are *not* here.  `[ ]` and `( )` are ASCII in
+/// the original too and are fixed in the widget, which is how Turbo Vision
+/// spells them -- what varies between tiers is only what goes in the middle.
+pub const DOS_MARKS: Marks = [' ', 'X', ' ', '\u{2022}'];
+pub const ASCII_MARKS: Marks = [' ', 'X', ' ', '*'];
+
+/// The sets a `marks` declaration may name on a cluster.
+pub const MARKS: [(&str, Marks); 2] = [("dos", DOS_MARKS), ("ascii", ASCII_MARKS)];
+pub const DEFAULT_MARKS: &str = "dos";
+
+fn named<T: Copy>(table: &[(&str, T)], name: &str, default: &str) -> T {
+    let find = |wanted: &str| {
+        table
+            .iter()
+            .find(|(known, _)| *known == wanted)
+            .map(|(_, chars)| *chars)
+    };
+    find(name)
+        .or_else(|| find(default))
+        .expect("the default is in its table")
+}
+
+/// The five tee characters that match the named box set.
+///
+/// Takes the *frame's* name, not a name of its own, because the two have to
+/// agree: a single rule meeting a double frame is `╤` and a double frame
+/// drawn with `+` tees is simply wrong.  One argument makes that
+/// unexpressible.
+pub fn joins(name: &str, tier: u8) -> BoxJoins {
+    if tier < GLYPHS_UNICODE {
+        return ASCII_JOINS;
+    }
+    named(&BOX_JOINS, name, DEFAULT_BOX)
+}
+
+/// The named scrollbar characters, degraded to what `tier` can render.
+pub fn scrollbar(name: &str, tier: u8) -> ScrollbarChars {
+    if tier < GLYPHS_UNICODE {
+        return ASCII_SCROLLBAR;
+    }
+    named(&SCROLLBARS, name, DEFAULT_SCROLLBAR)
+}
+
+/// The named check and radio marks, degraded to what `tier` can render.
+///
+/// Only the radio dot actually moves: `X` and the two blanks are ASCII in
+/// every set, which is why the ASCII form reads as a near-copy rather than as
+/// a fallback.  That is the original's doing -- CP437's check box was `[X]`
+/// on a VGA text screen too.
+pub fn marks(name: &str, tier: u8) -> Marks {
+    if tier < GLYPHS_UNICODE {
+        return ASCII_MARKS;
+    }
+    named(&MARKS, name, DEFAULT_MARKS)
 }
 
 /// The tier `name` stands for, or `None` if it names nothing.

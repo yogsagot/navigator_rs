@@ -98,6 +98,23 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `BORDER.with_default(..)`), and
   `draw_box` takes the six characters. One known difference: Python's interpreter coerces a `C` locale to
   `LC_CTYPE=C.UTF-8` (PEP 538) before detection runs, so under `LANG=C` Python draws Unicode where Rust draws ASCII.
+  The widget library's vocabularies sit beside the box sets as char arrays: `joins` (`BoxJoins`, five tees keyed by
+  the *frame's* name, read by `Geometry::box_joins` off the same `border`), `scrollbar` (`ScrollbarChars`, six) and
+  `marks` (`Marks`, four); each degrades to ASCII below `GLYPHS_UNICODE` and a Nerd Font changes none of them.
+- Parts are declared (Python's `parts` class attribute): `Widget::parts() -> &'static [&'static str]`, unioned down
+  `Widget::base()` by `navkit::stylesheet::parts_of` as `emitted` does, recorded on the `Geometry` at insert
+  (`Geometry::set_parts`, beside the type names; a test building a widget by hand copies both), and
+  `Geometry::part_style` **panics** on an undeclared name -- Python's `LookupError` at the first paint, naming the widget
+  and what it declares. The parser cannot check a `::part` (a selector names a type it may not know), so nav's tests
+  hold the shipped sheet's parts against its widgets.
+- `spawn` (Python's `Application.spawn`/`Widget.spawn`): a handler that awaits holds the loop's only consumer, so work
+  that waits for input is spawned. `navkit::tasks::Tasks`, owned by the `Tree` (a widget reaches only the tree):
+  `Tree::spawn`/`AppContext::spawn` return a tokio `JoinHandle` or `SpawnError` when no application runs. The loop runs
+  inside a `LocalSet` (`run_async`), so tasks need not be `Send` and may hold reactive handles; one that needs the tree
+  asks with `Waker::call`. Tasks are held as `AbortHandle`s, forgotten when finished (`tasks().len()`), aborted and
+  dropped with the set before `on_stop` (a guard in a task runs then); a panicking task stops the loop and the panic
+  carries on after the terminal is restored. `Tree::focus_cell()` is a read-only `Computed` of the focus, for a
+  binding that cannot hold the tree.
 - Ctrl+O: `navkit::console::ConsoleScreen` wraps a `vt100::Parser` (Python's pyte) and mirrors it into a
   `ScreenBuffer` that `Surface::blit` copies by rows; `color_of` folds a triple equal to one of the sixteen back onto
   its index, as pyte's hex lookup did. `navkit::process::PtyProcess` runs a child on a pty (libc `openpty`, `setsid` +
@@ -177,8 +194,20 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   it cannot collide with the including module's `use`s; `parent` in a child block resolves statically to the
   component (in the root block it is refused: nothing outside the document can be read while it is built). Every
   component offers `build(tree, id, geometry)` -- a derived markup-only one calls its base's -- and `insert(tree,
-  frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` Rust only, `Field` markup only (`pub mod
-  field { include!(..) }` in `widgets/field/mod.rs`), `Label`/`Button`/`Dialog` both, `FramedButton` both and derived. A
+  frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` and `Control` Rust only, `Field` markup only (`pub mod
+  field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Button`/`Dialog` both, `FramedButton` both and
+  derived, `Label` both and derived from the Rust-only `Control` (`Label(Control):`; its hand-written `build` calls
+  `Control::build_accepting(.., false)`, since `accepts_focus` is a fact about the kind of control, and binds
+  `base.caption` to its `text` -- Python's overridable `caption` property). A Rust-only base needs only `build(tree, id,
+  geometry)`. `Control` holds `disabled` (a state; `can_focus` is bound to `accepts_focus && !disabled`), `caption`,
+  the `shortcut` computed from `parse_shortcut` (`~A~`, `~~`), `shortcut_match`, and focuses on a left press without
+  claiming it. `activate` is an inherent async method on `Control` and on `Label` (which focuses its `link:
+  Option<WidgetId>`); Python's virtual dispatch arrives with the first container that calls it. `Label::selected` is a
+  bound `Reactive` registered as the `selected` state (a state must be a `Reactive`). `Button`, `Dialog` and `Field`
+  compose `StaticText` (plain text, `wrap`, `draw_caption`/`wrapped` beside it); `FramedButton`'s hint stays a `Label`,
+  as Python's does. navml's `tests/markup/panel.nml` clicks a `StaticText`, since a `Label` now has its own
+  `on_mouse_click` and an assignment may not replace a method. `tests/test_widgets.rs` (Python's `test_widgets.py`)
+  paints every widget, its list held to the `widgets/` directories in place of Python's `__all__`. A
   markup-only component derived from another delegates every `Widget` method and `base()` to it. A test checks every
   `.nml` under `src/widgets` is generated into `OUT_DIR` and nothing generated is checked in; the crate package carries
   the `.nml` files, which its build script reads.
@@ -264,7 +293,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `09cfcb6d0` "one widget per directory rule". Next: `517a51719` "Widget library".
+Last ported Python commit: `517a51719` "Widget library". Next: `233dc93a9` "Widget library" (a second commit with
+the same subject).
 
 ## Commands
 

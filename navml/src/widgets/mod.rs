@@ -19,15 +19,19 @@
 //! requires no directory, and its own tests build flat crates on purpose.
 
 pub mod button;
+pub mod control;
 pub mod dialog;
 pub mod field;
 pub mod framed_button;
 pub mod label;
 pub mod spacer;
+pub mod static_text;
 
 pub use button::Button;
+pub use control::Control;
 pub use dialog::Dialog;
 pub use field::Field;
 pub use framed_button::FramedButton;
 pub use label::Label;
 pub use spacer::Spacer;
+pub use static_text::StaticText;

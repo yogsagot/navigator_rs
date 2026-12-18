@@ -384,6 +384,13 @@ impl Panel {
 }
 
 impl Widget for Panel {
+    /// What a sheet may reach inside a listing: the path across the top
+    /// frame, one row, the summary along the bottom, and the message a
+    /// directory that would not open leaves in place of the rows.
+    fn parts(&self) -> &'static [&'static str] {
+        &["title", "row", "footer", "error"]
+    }
+
     /// Open the row that was double-clicked: a directory, or `..` up.
     ///
     /// The original's mouse, and the panel's own rather than the
