@@ -71,11 +71,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   and dnf repositories on this repository's `gh-pages` (`yogsagot.github.io/navigator_rs`). The repository scripts
   (`packaging/linux/repo/`) add to the checked-out site and refuse to publish fewer packages than `EXPECT_AT_LEAST`;
   the apt index is per architecture (`binary-amd64`, `binary-arm64`), not Python's `binary-all`. Secrets and variables
-  as Python's: `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID` (the *signing subkey's* 16-hex-digit long id: nfpm
+  as Python's: `GPG_PRIVATE_KEY`, `GPG_KEY_ID` (the *signing subkey's* 16-hex-digit long id: nfpm
   rejects a fingerprint as out of range and the stub primary of an `--export-secret-subkeys` export with `no valid
   signing keys`; the published-key check matches it against the keyring's `pub` or `sub` records), plus
   the variable `GPG_SIGNING_FINGERPRINT` (the signing subkey's, where Python's workflow writes its own literally);
-  `make-signing-key.sh` makes them. The Rust release signs with **its own key**, not Python's: Python's public
+  `make-signing-key.sh` makes them. CI's subkey is exported **without a passphrase**, as Python's: nfpm cannot
+  decrypt a protected subkey under the `gnu-dummy` primary stub (`signing key is encrypted`, re-measured against
+  nfpm 2.49.2), so there is no `GPG_PASSPHRASE` secret -- do not reintroduce one. The Rust release signs with **its own key**, not Python's: Python's public
   keyring files are not copied; the maintainer runs `make-signing-key.sh` (with a different `NAME=`, since Python's
   key holds the default name) and commits the two public files it writes to `packaging/linux/repo/`. The apt half is verified locally like Python's -- real `apt-get` with private
   `Dir::State`/`Dir::Cache` and a `file://` source, using a throwaway `GNUPGHOME` -- and the rpm half only in CI.
@@ -90,8 +92,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `68e87e078` "release: GPG_KEY_ID is the signing subkey, not the primary". Next:
-`4ee5a51bc` "release: CI's signing subkey carries no passphrase".
+Last ported Python commit: `4ee5a51bc` "release: CI's signing subkey carries no passphrase". Next: `33115bd3a` "release: say what the signing material actually is".
 
 ## Commands
 
