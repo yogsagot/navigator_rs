@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use navkit::events::{MouseAction, MouseButton};
 use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
-use navkit::testing::{FakeTerminal, key, run_app, settle};
+use navkit::terminal::encode_key;
+use navkit::testing::{Action, FakeTerminal, key, run_app, settle};
 use navkit::widget::Geometry;
 use navkit::{
     Application, Frame, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget, WidgetId,
@@ -20,8 +21,8 @@ use navkit::{
 use tempfile::TempDir;
 
 use super::{
-    DirEntry, Manager, Navigator, Panel, THEMES, desktop_style, load_scheme, parse_arguments,
-    scheme, theme_names,
+    Console, DirEntry, Manager, Navigator, Panel, THEMES, desktop_style, load_scheme,
+    parse_arguments, scheme, theme_names,
 };
 
 /// A small directory tree to list, and its resolved path.
@@ -711,4 +712,222 @@ fn the_command_line_reads_like_argparse() {
             .unwrap()
             .reprogram_palette
     );
+}
+
+// -- the console and Ctrl+O ----------------------------------------------------
+
+fn ctrl(name: &str) -> KeyEvent {
+    KeyEvent {
+        ctrl: true,
+        ..key(name)
+    }
+}
+
+fn console(app: &Application<Navigator>) -> &Console {
+    app.context
+        .tree
+        .get::<Console>(manager(app).console)
+        .unwrap()
+}
+
+/// The application on `path`, its console kept from forking a shell.
+///
+/// Most of what Ctrl+O does has nothing to do with the child: it is which
+/// widgets paint, and that is worth testing without a process in the way.
+/// `the_console_runs_a_real_child` covers the other half.
+fn quiet_navigator(path: &Path) -> Application<Navigator> {
+    let app = navigator(path);
+    console(&app).is_quiet.set(true);
+    app
+}
+
+/// Run `call` on the console from inside the loop.
+fn on_console(call: impl FnOnce(&Console) + Send + 'static) -> Action {
+    Action::call(move |context| {
+        let root = context.tree.root().unwrap();
+        let id = context.tree.get::<Manager>(root).unwrap().console;
+        call(context.tree.get::<Console>(id).unwrap());
+    })
+}
+
+/// Paint the whole desktop and hand back the buffer.
+fn desktop(app: &mut Application<Navigator>) -> ScreenBuffer {
+    let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+    let root = app.hooks.manager;
+    app.context.tree.layout(root, 80, 24);
+    settle();
+    app.context.tree.render_tree(root, &mut buffer);
+    buffer
+}
+
+fn row_of(buffer: &ScreenBuffer, y: i32) -> String {
+    (0..buffer.width)
+        .map(|x| {
+            let text = buffer.get(x, y).text;
+            if text.is_empty() {
+                " ".to_string()
+            } else {
+                text.to_string()
+            }
+        })
+        .collect()
+}
+
+fn sixty_lines() -> Vec<u8> {
+    (0..60)
+        .flat_map(|n| format!("line{n}\r\n").into_bytes())
+        .collect()
+}
+
+#[test]
+fn ctrl_o_shows_the_console_in_place_of_the_panels() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl("o").into()]).unwrap();
+    let manager = manager(&app);
+    assert!(manager.console_visible.get());
+    // One flag, three widgets: nothing was made visible by hand.
+    let tree = &app.context.tree;
+    assert!(tree.geometry(manager.console).visible.get());
+    assert!(!tree.geometry(manager.left).visible.get());
+    assert!(!tree.geometry(manager.right).visible.get());
+}
+
+#[test]
+fn ctrl_o_toggles_back() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl("o").into(), ctrl("o").into()]).unwrap();
+    assert!(!manager(&app).console_visible.get());
+    assert!(app.context.tree.geometry(manager(&app).left).visible.get());
+}
+
+#[test]
+fn the_menu_bar_and_key_bar_stay_over_the_console() {
+    // The whole point of Ctrl+O, and what Midnight Commander cannot do.
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            ctrl("o").into(),
+            on_console(|console| console.on_output(b"previous output")),
+        ],
+    )
+    .unwrap();
+    let buffer = desktop(&mut app);
+    assert!(row_of(&buffer, 0).contains("File")); // the menu bar, still there
+    assert!(row_of(&buffer, 23).contains("Quit")); // the key bar, still there
+    assert!(row_of(&buffer, 1).contains("previous output")); // and the output behind them
+    // The panels really are gone rather than merely covered.
+    assert!(!row_of(&buffer, 1).contains('╔'));
+}
+
+#[test]
+fn the_console_is_the_size_of_the_band_the_panels_shared() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl("o").into()]).unwrap();
+    let frame = app.context.tree.frame(manager(&app).console);
+    assert_eq!((frame.width, frame.height), (80, 22));
+    // And the screen behind it was resized to match, without a layout pass.
+    let screen = console(&app).screen.borrow();
+    assert_eq!((screen.columns(), screen.lines()), (80, 22));
+}
+
+#[test]
+fn keys_go_to_the_console_while_it_is_showing() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let x = KeyEvent {
+        char: Some('x'),
+        ..key("x")
+    };
+    run_app(
+        &mut app,
+        vec![
+            ctrl("o").into(),
+            on_console(|console| *console.typed.borrow_mut() = Some(Vec::new())),
+            key("down").into(),
+            x.into(),
+        ],
+    )
+    .unwrap();
+    let typed = console(&app).typed.borrow().clone().unwrap();
+    assert_eq!(typed, [b"\x1b[B".to_vec(), b"x".to_vec()]);
+    assert_eq!(typed[0], encode_key(&key("down")));
+    // The panel did not also act on them.
+    assert_eq!(left(&app).cursor.get(), 0);
+}
+
+#[test]
+fn quit_still_works_from_the_console() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![ctrl("o").into(), key("f10").into(), key("down").into()],
+    )
+    .unwrap();
+    assert!(!app.is_running());
+}
+
+#[test]
+fn shift_pageup_scrolls_the_console_back() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let shift_pageup = KeyEvent {
+        shift: true,
+        ..key("pageup")
+    };
+    run_app(
+        &mut app,
+        vec![
+            ctrl("o").into(),
+            on_console(|console| console.on_output(&sixty_lines())),
+            shift_pageup.into(),
+        ],
+    )
+    .unwrap();
+    assert!(console(&app).screen.borrow().scrolled_back());
+}
+
+#[test]
+fn the_wheel_scrolls_the_console_rather_than_a_panel() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            ctrl("o").into(),
+            on_console(|console| console.on_output(&sixty_lines())),
+            press(10, 10, MouseButton::WheelUp).into(),
+        ],
+    )
+    .unwrap();
+    assert!(console(&app).screen.borrow().scrolled_back());
+    assert_eq!(left(&app).cursor.get(), 0);
+}
+
+#[test]
+fn the_console_runs_a_real_child() {
+    // End to end: a program's output really does end up behind the panels.
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let start_child = Action::call(|context| {
+        let root = context.tree.root().unwrap();
+        let manager = *context.tree.get::<Manager>(root).unwrap();
+        // Started before the toggle, so `toggle_console' finds a child
+        // already running and does not lay a shell over it.
+        let argv = ["/bin/sh", "-c", "printf 'captured\\r\\n'; sleep 5"];
+        let argv = argv.map(String::from).to_vec();
+        manager
+            .console(&context.tree)
+            .start(manager.console, context, Some(argv));
+        manager.console_visible.set(true);
+    });
+    // Generous: the child's output reaches the loop from a reader thread.
+    let wait = || Action::now(|| std::thread::sleep(std::time::Duration::from_millis(150)));
+    run_app(&mut app, vec![start_child, wait(), wait()]).unwrap();
+    assert!(row_of(&desktop(&mut app), 1).contains("captured"));
 }

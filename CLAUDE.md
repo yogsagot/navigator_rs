@@ -12,7 +12,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Keep the same layering: `navkit` (terminal core) ← `navml` (markup and widgets) ← `navigator` (the `nav` binary).
   Dependencies point one way only. The `navml` crate is added at the first Python commit that puts code in `navml/`.
 - Allowed crates where std falls short: crossterm (raw mode, size, input decoding), tokio (event loop), unicode-width,
-  slotmap, compact_str. Escape sequences that are written out stay hand-written, as in Python.
+  slotmap, compact_str, vt100 (the console's VT emulator, as Python added pyte), libc (pty calls). Escape sequences
+  that are written out stay hand-written, as in Python.
 - Widget tree: an arena (`navkit::widget::Tree`) keyed by `WidgetId`. Shared state (geometry, style, visibility,
   parent) is reactive, in a `Copy` `Geometry` (`tree.geometry(id)`; `tree.frame(id)` is a plain snapshot); a widget's
   own state is a `Box<dyn Widget>`, reached with `tree.get/get_mut::<T>(id)`. Widgets paint from `0, 0` into a
@@ -31,6 +32,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `TerminalInfo::palette` pins what an index means (`VGA_PALETTE`; `NAVKIT_PALETTE` overrides the caller): navkit
   leaves it unset, `nav` pins it unless `--palette terminal`. `Terminal::reprogramming_palette` (opt-in,
   `--reprogram-palette`) rewrites the sixteen registers with OSC 4 and resets them with OSC 104 on stop.
+- Ctrl+O: `navkit::console::ConsoleScreen` wraps a `vt100::Parser` (Python's pyte) and mirrors it into a
+  `ScreenBuffer` that `Surface::blit` copies by rows; `color_of` folds a triple equal to one of the sixteen back onto
+  its index, as pyte's hex lookup did. `navkit::process::PtyProcess` runs a child on a pty (libc `openpty`, `setsid` +
+  `TIOCSCTTY` in `pre_exec`) and reads it on a thread that hands output and exit to the loop through `Waker::call`, so
+  its handlers get `&mut AppContext`. `encode_key` turns a `KeyEvent` back into bytes.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -42,7 +48,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `8a1e1d99b` "Reprogram palette so app looks the same on all terminals". Next: `a30688457` "Ctrl+O handling via Console and Process".
+Last ported Python commit: `a30688457` "Ctrl+O handling via Console and Process". Next: `2c0b7ac83` "Code evaluation before navml phase".
 
 ## Commands
 

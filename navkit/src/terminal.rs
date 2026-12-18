@@ -50,6 +50,96 @@ pub fn palette_sgr(palette: &Palette) -> String {
 /// so a panic undoes exactly what was asked for and nothing else.
 static RESTORE: Mutex<String> = Mutex::new(String::new());
 
+/// What a named key is sent back out as -- the inverse of the naming in
+/// [`from_crossterm`], in the form a terminal in its normal (rather than
+/// application) cursor mode emits.  `enter` is a carriage return because that
+/// is what a tty in raw mode actually delivers, whatever the key is named.
+const KEY_SEQUENCES: [(&str, &str); 27] = [
+    ("up", "\x1b[A"),
+    ("down", "\x1b[B"),
+    ("right", "\x1b[C"),
+    ("left", "\x1b[D"),
+    ("home", "\x1b[H"),
+    ("end", "\x1b[F"),
+    ("insert", "\x1b[2~"),
+    ("delete", "\x1b[3~"),
+    ("pageup", "\x1b[5~"),
+    ("pagedown", "\x1b[6~"),
+    ("f1", "\x1bOP"),
+    ("f2", "\x1bOQ"),
+    ("f3", "\x1bOR"),
+    ("f4", "\x1bOS"),
+    ("f5", "\x1b[15~"),
+    ("f6", "\x1b[17~"),
+    ("f7", "\x1b[18~"),
+    ("f8", "\x1b[19~"),
+    ("f9", "\x1b[20~"),
+    ("f10", "\x1b[21~"),
+    ("f11", "\x1b[23~"),
+    ("f12", "\x1b[24~"),
+    ("tab", "\t"),
+    ("enter", "\r"),
+    ("backspace", "\x7f"),
+    ("escape", "\x1b"),
+    ("space", " "),
+];
+
+/// The control bytes 0x1C-0x1F, by the symbol on the key that sends them.
+const CTRL_SYMBOLS: [(&str, u8); 4] = [("\\", 0x1C), ("]", 0x1D), ("^", 0x1E), ("_", 0x1F)];
+
+fn key_sequence(key: &str) -> Option<&'static str> {
+    KEY_SEQUENCES
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, sequence)| *sequence)
+}
+
+/// Turn a key press back into the bytes a terminal would have sent.
+///
+/// The inverse of the input decoding, and needed for the same reason
+/// [`crate::console`] exists: a child program on a pty this application owns
+/// has to be typed at, and what it expects is bytes, not events.
+///
+/// Alt is the ESC prefix, which is how the decoder recognises it coming the
+/// other way.  A key with no encoding -- a bare modifier, or a name the
+/// decoder never produces -- produces nothing rather than guessing.
+pub fn encode_key(event: &KeyEvent) -> Vec<u8> {
+    let key = event.key.as_str();
+    let mut single = key.chars();
+    let only = match (single.next(), single.next()) {
+        (Some(char), None) => Some(char),
+        _ => None,
+    };
+    let text: String = if event.ctrl {
+        if let Some(letter @ 'a'..='z') = only {
+            char::from(letter as u8 - b'a' + 1).to_string()
+        } else if key == "space" {
+            "\0".to_string()
+        } else if let Some((_, byte)) = CTRL_SYMBOLS.iter().find(|(symbol, _)| *symbol == key) {
+            char::from(*byte).to_string()
+        } else {
+            key_sequence(key).unwrap_or("").to_string()
+        }
+    } else if let Some(sequence) = key_sequence(key) {
+        sequence.to_string()
+    } else if let Some(char) = event.char {
+        char.to_string()
+    } else if let Some(char) = only {
+        char.to_string()
+    } else {
+        String::new()
+    };
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let text = if event.alt {
+        format!("\x1b{text}")
+    } else {
+        text
+    };
+    text.into_bytes()
+}
+
 /// What the application draws on and reads its size from.
 ///
 /// [`Terminal`] is the real tty; tests put a fake in its place.

@@ -11,6 +11,10 @@ tokio.workspace = true
 unicode-width.workspace = true
 slotmap.workspace = true
 compact_str.workspace = true
+# The VT emulator behind navkit::console -- Python's pyte -- and the pty calls
+# navkit::process needs, which std does not offer.
+vt100.workspace = true
+libc.workspace = true
 
 [features]
 # navkit::testing: the fake terminal and the run_app driver, for tests here

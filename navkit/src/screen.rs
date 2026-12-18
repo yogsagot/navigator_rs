@@ -72,6 +72,69 @@ fn text_width(text: &str) -> i32 {
     text.chars().next().map_or(0, char_width)
 }
 
+/// Which part of a source surface a blit copies: from `x`, `y`, `width` by
+/// `height`, where `None` means "to the source's edge".  The default is the
+/// whole source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Region {
+    pub x: i32,
+    pub y: i32,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
+/// The source-relative rectangle a blit actually has to walk, as `(left,
+/// top, right, bottom)`.
+///
+/// Clipped against both surfaces at once, so neither the loop nor the row
+/// copy below it ever visits a cell that one of the two would throw away.
+fn blit_bounds(
+    target: &dyn Surface,
+    source: &dyn Surface,
+    x: i32,
+    y: i32,
+    region: Region,
+) -> (i32, i32, i32, i32) {
+    let span = region.width.unwrap_or(source.width() - region.x);
+    let rows = region.height.unwrap_or(source.height() - region.y);
+    let left = 0.max(-x).max(-region.x);
+    let top = 0.max(-y).max(-region.y);
+    let right = span.min(target.width() - x).min(source.width() - region.x);
+    let bottom = rows
+        .min(target.height() - y)
+        .min(source.height() - region.y);
+    (left, top, left.max(right), top.max(bottom))
+}
+
+/// Blit cell by cell, through [`Surface::get`] and [`Surface::put`]: what any
+/// surface can do, and what [`ScreenBuffer`] improves on.
+///
+/// Both edges of a copy can fall in the middle of a double-width character.
+/// A cell whose owner was clipped away, and a wide character whose trailing
+/// half was, both become a blank -- the same bargain
+/// [`ScreenBuffer::set_cell`] makes at the edge of the screen.
+fn blit_cells(target: &mut dyn Surface, source: &dyn Surface, x: i32, y: i32, region: Region) {
+    let (left, top, right, bottom) = blit_bounds(target, source, x, y, region);
+    for row in top..bottom {
+        for col in left..right {
+            let cell = source.get(region.x + col, region.y + row);
+            let is_cut = if cell.text.is_empty() {
+                // The trailing half of a wide character, whose owner is the
+                // cell just clipped off the left edge.
+                col == left
+            } else {
+                // A wide character whose trailing half is off the right edge.
+                text_width(&cell.text) == 2 && col + 1 >= right
+            };
+            if is_cut {
+                target.put(x + col, y + row, Cell::new(' ', cell.style));
+            } else {
+                target.put(x + col, y + row, cell);
+            }
+        }
+    }
+}
+
 /// Somewhere a widget can paint, in its own coordinates.
 ///
 /// Implementations provide [`Surface::get`], [`Surface::set_cell`] and
@@ -96,6 +159,26 @@ pub trait Surface {
 
     /// Fill a rectangle with `char`.
     fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, char: char, style: Style);
+
+    /// Store `cell` at `x`, `y` exactly as it is -- several characters, or the
+    /// empty trailing half of a wide one.  What a copy of cells needs, where
+    /// [`Surface::set_cell`] is what painting needs.  Out of bounds, nothing.
+    fn put(&mut self, x: i32, y: i32, cell: Cell);
+
+    /// Copy `region` of `source` into this surface at `x`, `y`, clipped to
+    /// both.
+    ///
+    /// The generic version goes cell by cell; [`ScreenBuffer`] and [`View`]
+    /// override it with something that moves whole rows.
+    fn blit(&mut self, source: &dyn Surface, x: i32, y: i32, region: Region) {
+        blit_cells(self.as_surface(), source, x, y, region);
+    }
+
+    /// This surface as the grid it is, if it is one -- what lets a blit
+    /// between two of them copy rows rather than cells.
+    fn as_screen_buffer(&self) -> Option<&ScreenBuffer> {
+        None
+    }
 
     /// A surface onto the `width` x `height` area at `x`, `y`.
     ///
@@ -248,6 +331,33 @@ impl Surface for View<'_> {
         self.target.set_cell(self.x + x, self.y + y, char, style)
     }
 
+    fn put(&mut self, x: i32, y: i32, cell: Cell) {
+        if self.contains(x, y) {
+            self.target.put(self.x + x, self.y + y, cell);
+        }
+    }
+
+    fn blit(&mut self, source: &dyn Surface, x: i32, y: i32, region: Region) {
+        // Clip here, then hand the whole rectangle to the target in one call.
+        // Forwarding rather than looping is what lets a widget -- which only
+        // ever sees a view -- reach ScreenBuffer's row copy underneath.
+        let (left, top, right, bottom) = blit_bounds(self, source, x, y, region);
+        if right <= left || bottom <= top {
+            return;
+        }
+        self.target.blit(
+            source,
+            self.x + x + left,
+            self.y + y + top,
+            Region {
+                x: region.x + left,
+                y: region.y + top,
+                width: Some(right - left),
+                height: Some(bottom - top),
+            },
+        );
+    }
+
     fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, char: char, style: Style) {
         let (left, top) = (x.max(0), y.max(0));
         let (right, bottom) = ((x + width).min(self.width), (y + height).min(self.height));
@@ -376,6 +486,50 @@ impl Surface for ScreenBuffer {
         for row in y.max(0)..(y + height).min(self.height) {
             let start = (row * self.width) as usize;
             self.cells[start + left as usize..start + right as usize].fill(cell.clone());
+        }
+    }
+
+    fn put(&mut self, x: i32, y: i32, cell: Cell) {
+        if let Some(index) = self.index(x, y) {
+            self.cells[index] = cell;
+        }
+    }
+
+    fn as_screen_buffer(&self) -> Option<&ScreenBuffer> {
+        Some(self)
+    }
+
+    fn blit(&mut self, source: &dyn Surface, x: i32, y: i32, region: Region) {
+        let Some(grid) = source.as_screen_buffer() else {
+            blit_cells(self, source, x, y, region);
+            return;
+        };
+        let (left, top, right, bottom) = blit_bounds(self, source, x, y, region);
+        if right <= left || bottom <= top {
+            return;
+        }
+        // Both grids hold cells in the same representation, so a row is a
+        // slice copy rather than a call per cell.  This is the path a console
+        // screen full of output takes every frame, which is the whole reason
+        // for the override.
+        let span = (right - left) as usize;
+        for row in top..bottom {
+            let from = grid
+                .index(region.x + left, region.y + row)
+                .expect("clipped to the source");
+            let to = self
+                .index(x + left, y + row)
+                .expect("clipped to the target");
+            self.cells[to..to + span].clone_from_slice(&grid.cells[from..from + span]);
+            if self.cells[to].text.is_empty() {
+                // Its owner was clipped off the left edge.
+                self.cells[to].text = CompactString::const_new(" ");
+            }
+            let last = to + span - 1;
+            if text_width(&self.cells[last].text) == 2 {
+                // Its trailing half was clipped off the right edge.
+                self.cells[last].text = CompactString::const_new(" ");
+            }
         }
     }
 }

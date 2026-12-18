@@ -5,17 +5,19 @@
 //! by hand.  As navml grows, these screens move into `*.nml` markup and this
 //! module keeps only the event handlers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
 use navkit::capabilities::{TerminalInfo, VGA_PALETTE};
+use navkit::console::{ConsoleScreen, seed_from_host};
+use navkit::process::PtyProcess;
 use navkit::reactive::{Computed, Reactive, effect};
 use navkit::stylesheet::{
     Source, Stylesheet, StylesheetError, Value, parse_value, read, register_property,
 };
-use navkit::terminal::{Terminal, is_a_tty};
+use navkit::terminal::{Terminal, encode_key, is_a_tty};
 use navkit::widget::Geometry;
 use navkit::{
     AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Style,
@@ -503,6 +505,191 @@ impl Widget for KeyBar {
     }
 }
 
+/// The screen a program Navigator started paints on.
+///
+/// This is what Ctrl+O reveals.  DOS Navigator could show the last command's
+/// output behind its panels because in DOS there was one screen and the
+/// output was still in it; a terminal will not give its cells back, so the
+/// only way to have them is to have received them.  A shell runs on a pty
+/// this widget owns, its output goes through [`ConsoleScreen`], and what
+/// arrives is a grid of cells like any other -- which is why the menu bar and
+/// the key bar can stay painted over it, and why it can be scrolled back
+/// through.
+struct Console {
+    geometry: Geometry,
+    cwd: PathBuf,
+    /// Bumped whenever the child writes, so the reactive layer knows the cells
+    /// moved.  The screen behind it is not observable -- it is a great deal of
+    /// mutable state that changes together -- so one counter stands for it.
+    revision: Reactive<u64>,
+    screen: Rc<RefCell<ConsoleScreen>>,
+    process: Rc<RefCell<Option<PtyProcess>>>,
+    is_seeded: Cell<bool>,
+    /// Never start a child: most of what Ctrl+O does is which widgets paint,
+    /// and that is worth testing without a process in the way.
+    is_quiet: Cell<bool>,
+    /// When set, what [`Console::send`] would have typed is kept here instead.
+    typed: RefCell<Option<Vec<Vec<u8>>>>,
+}
+
+impl Console {
+    fn new(cwd: PathBuf, geometry: Geometry) -> Console {
+        let screen = Rc::new(RefCell::new(ConsoleScreen::new(80, 24)));
+        let process = Rc::new(RefCell::new(None::<PtyProcess>));
+        // The pty is told how big it is whenever this widget is, which is the
+        // whole of the resize handling: the kernel raises SIGWINCH on the
+        // child itself once the size is set.
+        let (follow_screen, follow_process) = (screen.clone(), process.clone());
+        effect(move || {
+            let (columns, lines) = (geometry.width.get().max(1), geometry.height.get().max(1));
+            follow_screen.borrow_mut().resize(columns, lines);
+            if let Some(process) = follow_process.borrow_mut().as_mut() {
+                process.set_size(clamp_u16(columns), clamp_u16(lines));
+            }
+        })
+        .named("Console.follow_size");
+        Console {
+            geometry,
+            cwd,
+            revision: Reactive::new(0).named("Console.revision"),
+            screen,
+            process,
+            is_seeded: Cell::new(false),
+            is_quiet: Cell::new(false),
+            typed: RefCell::new(None),
+        }
+    }
+
+    // -- the child ------------------------------------------------------------
+
+    /// Start a program on the console -- `$SHELL` unless `argv` says -- unless
+    /// one is already running.  `id` is this widget's, which is how the
+    /// child's output finds its way back here on the loop.
+    fn start(&self, id: WidgetId, context: &AppContext, argv: Option<Vec<String>>) {
+        if self.is_quiet.get() || self.is_running() {
+            return;
+        }
+        if !self.is_seeded.get() {
+            // Whatever was on the real screen before Navigator ran, if this
+            // host happens to keep it.  Once only, and before the shell's
+            // first prompt lands on top of it.
+            self.is_seeded.set(true);
+            seed_from_host(&mut self.screen.borrow_mut());
+        }
+        let shell = argv.unwrap_or_else(|| {
+            vec![
+                std::env::var("SHELL")
+                    .ok()
+                    .filter(|shell| !shell.is_empty())
+                    .unwrap_or_else(|| "/bin/sh".to_string()),
+            ]
+        });
+        let frame = self.geometry.frame();
+        let mut process = PtyProcess::new(&shell)
+            .with_cwd(self.cwd.clone())
+            .with_size(clamp_u16(frame.width), clamp_u16(frame.height))
+            .on_output(move |context, data| {
+                if let Some(console) = context.tree.get::<Console>(id) {
+                    console.on_output(&data);
+                }
+            })
+            .on_exit(move |context, _status| {
+                if let Some(console) = context.tree.get::<Console>(id) {
+                    console.on_exit();
+                }
+            });
+        if process.start(&context.waker()).is_ok() {
+            *self.process.borrow_mut() = Some(process);
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.process
+            .borrow()
+            .as_ref()
+            .is_some_and(PtyProcess::is_running)
+    }
+
+    fn stop(&self) {
+        if let Some(mut process) = self.process.borrow_mut().take() {
+            process.terminate();
+            process.close();
+        }
+    }
+
+    fn on_output(&self, data: &[u8]) {
+        self.screen.borrow_mut().feed(data);
+        self.revision.update(|revision| revision + 1);
+    }
+
+    fn on_exit(&self) {
+        // Only the child that finished: a newer one may have been started
+        // while its exit was on its way here.
+        let mut process = self.process.borrow_mut();
+        if process
+            .as_ref()
+            .is_some_and(|process| !process.is_running())
+        {
+            *process = None;
+        }
+        drop(process);
+        self.revision.update(|revision| revision + 1);
+    }
+
+    // -- input ----------------------------------------------------------------
+
+    /// Type `event` at the child; `false` if there is nobody to type at.
+    fn send(&self, event: &KeyEvent) -> bool {
+        if let Some(typed) = self.typed.borrow_mut().as_mut() {
+            typed.push(encode_key(event));
+            return true;
+        }
+        let process = self.process.borrow();
+        let Some(process) = process.as_ref().filter(|process| process.is_running()) else {
+            return false;
+        };
+        let data = encode_key(event);
+        if data.is_empty() {
+            return false;
+        }
+        process.write(&data);
+        true
+    }
+
+    fn scroll_back(&self) {
+        self.screen.borrow_mut().prev_page();
+        self.revision.update(|revision| revision + 1);
+    }
+
+    fn scroll_forward(&self) {
+        self.screen.borrow_mut().next_page();
+        self.revision.update(|revision| revision + 1);
+    }
+}
+
+fn clamp_u16(value: i32) -> u16 {
+    value.clamp(1, i32::from(u16::MAX)) as u16
+}
+
+impl Widget for Console {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.revision.get(); // read for the dependency: this is what output moves
+        surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
+        let mut screen = self.screen.borrow_mut();
+        screen.blit_into(surface, 0, 0);
+        let (column, row, is_hidden) = screen.cursor();
+        if !is_hidden && (0..frame.width).contains(&column) && (0..frame.height).contains(&row) {
+            let cell = surface.get(column, row);
+            let char = cell.text.chars().next().unwrap_or(' ');
+            let style = Style {
+                reverse: true,
+                ..cell.style
+            };
+            surface.set_cell(column, row, char, style);
+        }
+    }
+}
+
 /// The Navigator desktop: menu bar, two panels and the key bar.
 ///
 /// `Copy`, because it is only handles: the hooks take a copy out of the tree
@@ -512,7 +699,12 @@ struct Manager {
     menu: WidgetId,
     left: WidgetId,
     right: WidgetId,
+    console: WidgetId,
     keybar: WidgetId,
+    /// Whether Ctrl+O has swapped the panels for the console.  Reactive, so
+    /// the three widgets that care bind to it and nothing has to be repainted
+    /// by hand.
+    console_visible: Reactive<bool>,
     left_active: Reactive<bool>,
     right_active: Reactive<bool>,
     /// Whichever panel currently has the cursor.
@@ -523,6 +715,9 @@ impl Manager {
     /// Build the desktop in `tree` and return its id.
     fn build(tree: &mut Tree, left: PathBuf, right: PathBuf, scheme: Stylesheet) -> WidgetId {
         let menu = tree.insert_with(Frame::default(), |geometry| MenuBar { geometry });
+        let console = tree.insert_with(Frame::default(), |geometry| {
+            Console::new(left.clone(), geometry)
+        });
         let left = tree.insert_with(Frame::default(), |geometry| Panel::new(left, geometry));
         let right = tree.insert_with(Frame::default(), |geometry| Panel::new(right, geometry));
         let keybar = tree.insert_with(Frame::default(), |geometry| KeyBar { geometry });
@@ -534,7 +729,9 @@ impl Manager {
             menu,
             left,
             right,
+            console,
             keybar,
+            console_visible: Reactive::new(false).named("Manager.console_visible"),
             left_active,
             right_active,
             active_panel,
@@ -543,7 +740,7 @@ impl Manager {
         // The desktop brings its own look, so the tree is styled with or
         // without an application around it.
         tree.geometry(id).set_stylesheet(scheme);
-        for child in [menu, left, right, keybar] {
+        for child in [menu, left, right, console, keybar] {
             tree.add(id, child);
         }
         manager.place(tree);
@@ -588,6 +785,36 @@ impl Manager {
         right
             .height
             .bind(move || (right.container().height.get() - 2).max(3));
+
+        // The console covers the band the two panels share, and the three of
+        // them take turns.  This is the whole of Ctrl+O: `visible' is
+        // reactive, so flipping the flag repaints without a layout pass, and
+        // the menu bar and key bar are simply left alone -- which is why they
+        // stay drawn over the output, as they were in DOS Navigator.
+        let console = tree.geometry(self.console);
+        console.x.set(0);
+        console.y.set(1);
+        console.width.bind(move || console.container().width.get());
+        console
+            .height
+            .bind(move || (console.container().height.get() - 2).max(1));
+        let console_visible = self.console_visible;
+        console.visible.bind(move || console_visible.get());
+        left.visible.bind(move || !console_visible.get());
+        right.visible.bind(move || !console_visible.get());
+    }
+
+    /// Show or hide the console, starting its shell the first time.
+    fn toggle_console(&self, context: &AppContext) {
+        let is_showing = !self.console_visible.get();
+        if is_showing && let Some(console) = context.tree.get::<Console>(self.console) {
+            console.start(self.console, context, None);
+        }
+        self.console_visible.set(is_showing);
+    }
+
+    fn console<'a>(&self, tree: &'a Tree) -> &'a Console {
+        tree.get::<Console>(self.console).expect("a Console")
     }
 
     fn switch_panel(&self) {
@@ -636,12 +863,37 @@ impl Navigator {
 }
 
 impl Hooks for Navigator {
+    fn on_stop(&mut self, context: &mut AppContext) {
+        // The shell would otherwise outlive the terminal it was talking to.
+        self.manager(&context.tree).console(&context.tree).stop();
+    }
+
     fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
+        let manager = self.manager(&context.tree);
+        if event.matches(&["ctrl+o"]) {
+            manager.toggle_console(context);
+            return true;
+        }
+        if manager.console_visible.get() {
+            // Everything else belongs to the program on the console -- it has
+            // the screen, so it should have the keyboard.  Only the two ways
+            // out and the scrollback are kept back.
+            let console = manager.console(&context.tree);
+            if event.matches(&["f10", "ctrl+q"]) {
+                context.exit();
+            } else if event.matches(&["shift+pageup"]) {
+                console.scroll_back();
+            } else if event.matches(&["shift+pagedown"]) {
+                console.scroll_forward();
+            } else {
+                return console.send(event);
+            }
+            return true;
+        }
         if event.matches(&["f10", "ctrl+q", "alt+x"]) {
             context.exit();
             return true;
         }
-        let manager = self.manager(&context.tree);
         if event.matches(&["tab"]) {
             manager.switch_panel();
             return true;
@@ -675,6 +927,23 @@ impl Hooks for Navigator {
 
     fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
         let manager = self.manager(&context.tree);
+        if manager.console_visible.get() {
+            if event.is_wheel()
+                && context
+                    .tree
+                    .frame(manager.console)
+                    .contains(event.x, event.y)
+            {
+                let console = manager.console(&context.tree);
+                if event.button == MouseButton::WheelUp {
+                    console.scroll_back();
+                } else {
+                    console.scroll_forward();
+                }
+                return true;
+            }
+            return false;
+        }
         for id in [manager.left, manager.right] {
             let frame = context.tree.frame(id);
             if !frame.contains(event.x, event.y) {

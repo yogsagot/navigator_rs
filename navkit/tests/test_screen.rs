@@ -1,6 +1,6 @@
 //! Painting into the screen buffer and diffing it against the last frame.
 
-use navkit::screen::{Cell, ScreenBuffer, Surface, char_width, render_diff};
+use navkit::screen::{Cell, Region, ScreenBuffer, Surface, char_width, render_diff};
 use navkit::style::{Color, DEFAULT_STYLE, RESET_SGR, Style};
 
 const RED: Style = Style {
@@ -346,4 +346,142 @@ fn an_untouched_row_is_not_re_emitted() {
     assert_eq!(output.matches("\x1b[").count(), 3); // position, style, final reset
     assert!(output.contains("\x1b[2;1H"));
     assert!(!output.contains("\x1b[1;1H") && !output.contains("\x1b[3;1H"));
+}
+
+// -- blit ---------------------------------------------------------------------
+
+/// Row `y` of `surface`, one entry per cell.
+fn row_cells(surface: &dyn Surface, y: i32) -> Vec<String> {
+    (0..surface.width())
+        .map(|x| surface.get(x, y).text.to_string())
+        .collect()
+}
+
+/// Row `y` of `surface` as text, a wide character's trailing half as nothing.
+fn row_text(surface: &dyn Surface, y: i32) -> String {
+    row_cells(surface, y).concat()
+}
+
+#[test]
+fn blit_copies_a_whole_surface() {
+    let mut source = ScreenBuffer::new(4, 2, DEFAULT_STYLE);
+    source.draw_text(0, 0, "abcd", RED, None);
+    source.draw_text(0, 1, "efgh", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(4, 2, DEFAULT_STYLE);
+    target.blit(&source, 0, 0, Region::default());
+    assert_eq!(target.get(0, 0), Cell::new('a', RED));
+    assert_eq!(target.get(3, 1), Cell::new('h', DEFAULT_STYLE));
+}
+
+#[test]
+fn blit_lands_where_it_is_told_and_leaves_the_rest_alone() {
+    let mut source = ScreenBuffer::new(2, 1, DEFAULT_STYLE);
+    source.draw_text(0, 0, "xy", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(5, 3, DEFAULT_STYLE);
+    target.fill(0, 0, 5, 3, '.', DEFAULT_STYLE);
+    target.blit(&source, 2, 1, Region::default());
+    assert_eq!(row_text(&target, 1), "..xy.");
+    assert_eq!(row_text(&target, 0), ".....");
+}
+
+#[test]
+fn blit_clips_at_the_target_edge() {
+    let mut source = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    source.draw_text(0, 0, "abcd", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(3, 1, DEFAULT_STYLE);
+    target.blit(&source, 1, 0, Region::default());
+    assert_eq!(row_text(&target, 0), " ab");
+}
+
+#[test]
+fn blit_clips_at_negative_coordinates() {
+    let mut source = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    source.draw_text(0, 0, "abcd", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    target.blit(&source, -2, 0, Region::default());
+    assert_eq!(row_text(&target, 0), "cd  ");
+}
+
+#[test]
+fn blit_takes_a_sub_rectangle_of_the_source() {
+    let mut source = ScreenBuffer::new(4, 2, DEFAULT_STYLE);
+    source.draw_text(0, 0, "abcd", DEFAULT_STYLE, None);
+    source.draw_text(0, 1, "efgh", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(2, 1, DEFAULT_STYLE);
+    let region = Region {
+        x: 1,
+        y: 1,
+        width: Some(2),
+        height: Some(1),
+    };
+    target.blit(&source, 0, 0, region);
+    assert_eq!(row_text(&target, 0), "fg");
+}
+
+#[test]
+fn a_wide_character_survives_a_blit_whole() {
+    let mut source = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    source.draw_text(0, 0, "a\u{65e5}b", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    target.blit(&source, 0, 0, Region::default());
+    assert_eq!(target.get(1, 0).text, "\u{65e5}");
+    assert_eq!(target.get(2, 0).text, "");
+}
+
+#[test]
+fn a_wide_character_cut_in_half_becomes_a_blank() {
+    let mut source = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    source.draw_text(0, 0, "a\u{65e5}b", DEFAULT_STYLE, None);
+    // Its owner is off the left edge of the copy: nothing to show but a blank.
+    let mut left = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    let from_two = Region {
+        x: 2,
+        ..Region::default()
+    };
+    left.blit(&source, 0, 0, from_two);
+    assert_eq!(row_cells(&left, 0), [" ", "b", " ", " "]);
+    // Its trailing half is off the right edge of the copy: the same bargain.
+    let mut right = ScreenBuffer::new(2, 1, DEFAULT_STYLE);
+    right.blit(&source, 0, 0, Region::default());
+    assert_eq!(row_cells(&right, 0), ["a", " "]);
+}
+
+#[test]
+fn a_wide_character_cut_in_half_becomes_a_blank_cell_by_cell_too() {
+    // The same through the generic copy, which a source that is not a grid
+    // takes.
+    let mut grid = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    grid.draw_text(0, 0, "a\u{65e5}b", DEFAULT_STYLE, None);
+    let mut left = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    let from_two = Region {
+        x: 2,
+        ..Region::default()
+    };
+    left.blit(&grid.view(0, 0, 4, 1), 0, 0, from_two);
+    assert_eq!(row_cells(&left, 0), [" ", "b", " ", " "]);
+    let mut right = ScreenBuffer::new(2, 1, DEFAULT_STYLE);
+    right.blit(&grid.view(0, 0, 4, 1), 0, 0, Region::default());
+    assert_eq!(row_cells(&right, 0), ["a", " "]);
+}
+
+#[test]
+fn blit_through_a_view_is_offset_and_clipped() {
+    let mut source = ScreenBuffer::new(4, 1, DEFAULT_STYLE);
+    source.draw_text(0, 0, "abcd", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(6, 3, DEFAULT_STYLE);
+    target.fill(0, 0, 6, 3, '.', DEFAULT_STYLE);
+    target
+        .view(1, 1, 3, 1)
+        .blit(&source, 0, 0, Region::default());
+    assert_eq!(row_text(&target, 1), ".abc..");
+    assert_eq!(row_text(&target, 0), "......");
+}
+
+#[test]
+fn blit_from_a_view_reads_the_right_cells() {
+    let mut source = ScreenBuffer::new(6, 2, DEFAULT_STYLE);
+    source.draw_text(0, 1, "abcdef", DEFAULT_STYLE, None);
+    let mut target = ScreenBuffer::new(3, 1, DEFAULT_STYLE);
+    target.blit(&source.view(2, 1, 3, 1), 0, 0, Region::default());
+    assert_eq!(row_text(&target, 0), "cde");
 }
