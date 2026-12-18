@@ -436,7 +436,7 @@ impl Navigator {
 
 impl Hooks for Navigator {
     fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
-        if event.matches(&["f10", "ctrl+q"]) {
+        if event.matches(&["f10", "ctrl+q", "alt+x"]) {
             context.exit();
             return true;
         }

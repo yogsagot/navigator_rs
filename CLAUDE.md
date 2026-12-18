@@ -19,12 +19,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `781c276d0` "tests". Next: `0b93e9797` "Alt+X".
+Last ported Python commit: `0b93e9797` "Alt+X". Next: `5178fd255` "Reactive properties".
 
 ## Commands
 
 - `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
-- Run: `cargo run -p navigator --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10 or Ctrl+Q quits)
+- Run: `cargo run -p navigator --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10, Ctrl+Q or Alt+X quits)
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;
   navigator's: `cargo test -p navigator`
 

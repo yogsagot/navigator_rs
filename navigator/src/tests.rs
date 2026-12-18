@@ -325,7 +325,12 @@ fn quit_keys_stop_the_application() {
         ctrl: true,
         ..key("q")
     };
-    for quit in [key("f10"), ctrl_q] {
+    let alt_x = KeyEvent {
+        alt: true,
+        char: Some('x'),
+        ..key("x")
+    };
+    for quit in [key("f10"), ctrl_q, alt_x] {
         let mut app = navigator(&root);
         run_app(&mut app, vec![quit.clone().into(), key("down").into()]).unwrap();
         assert!(!app.is_running());
