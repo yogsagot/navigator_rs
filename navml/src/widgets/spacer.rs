@@ -1,8 +1,9 @@
 //! A blank, stylable gap -- a component written in Rust alone.
 //!
 //! There is no `spacer.nml` and no `spacer_nml.rs`.  That is the point of it:
-//! an ordinary [`navkit::Widget`] already *is* a component, with no trait of
-//! navml's and no registration.
+//! an ordinary [`navkit::Widget`] already *is* a component, carrying no mark
+//! of navml's on the type -- no trait, no derive, no attribute macro and no
+//! registration.
 
 use navkit::screen::Surface;
 use navkit::{Frame, Tree, Widget, WidgetId};

@@ -186,7 +186,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `59d284823` "github deploy fix". Next: `8e7875cee` "No metaclass rule".
+Last ported Python commit: `8e7875cee` "No metaclass rule". Next: `38cac9a3d` "Parser specs and parser".
 
 ## Commands
 
