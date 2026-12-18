@@ -6,6 +6,7 @@
 //! happens to be written in never reaches the call site.
 
 pub mod button;
+pub mod dialog;
 pub mod framed_button;
 pub mod spacer;
 
@@ -15,6 +16,7 @@ pub mod label {
 }
 
 pub use button::Button;
+pub use dialog::Dialog;
 pub use framed_button::FramedButton;
 pub use label::Label;
 pub use spacer::Spacer;

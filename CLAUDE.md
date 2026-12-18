@@ -122,6 +122,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   it cannot collide with the including module's `use`s; `parent` in a child block resolves statically to the
   component. The `*_nml.rs` are hand-written stand-ins until the generator exists; a test checks each ships beside its
   `.nml`, which the crate package carries.
+- A child's event reaches the hand-written half as `on_<id>_<event>` (navml's `Dialog`, the fifth component). Python's
+  generated base declares a declining stub per (id'd child, emitted event) that the hand-written class overrides;
+  Rust's is a generated trait with default methods (`DialogEvents`, `async fn on_ok_click(&mut self, id, tree,
+  event) -> bool { false }`) that the hand-written half implements, overriding only what it names. `build` assigns
+  each child a `set_handler` that takes the component out with `Tree::take_widget::<super::Dialog>(id)` (back with
+  `restore_widget`) and calls the trait method -- the one place the generated half names the hand-written one. An
+  explicit `on_click: root.show_info(event).await` line suppresses that child's stub; `root` is the taken component
+  and the generated handler returns true. The event's type is spelled as a full path beside the component that
+  declares it (`crate::widgets::button::ClickEvent`); how the generator learns at build time what an imported
+  component emits is open, like the typeless property.
 - Packaging (Python's PyPI step, here crates.io): the `nav` package is **`navigator-fm`** -- plain `navigator` is taken
   on crates.io as it was on PyPI -- while its directory stays `navigator/` and its binary `nav`. `navkit` and `navml` are
   publishable too (each workspace dependency carries a version beside its path; the release publishes navkit, navml,
@@ -167,7 +177,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `efb0a35a8` "Event rules". Next: `61da95d81` "Nested component event handlers".
+Last ported Python commit: `61da95d81` "Nested component event handlers". Next: `471756e97` "Nested component event handlers".
 
 ## Commands
 

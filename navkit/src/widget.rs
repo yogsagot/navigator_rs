@@ -1182,7 +1182,27 @@ impl Tree {
         self.nodes.get_mut(id)?.behaviour.take()
     }
 
-    fn restore_widget(&mut self, id: WidgetId, widget: Box<dyn Widget>) {
+    /// Take the widget `id` out of the arena as a `T`, so one of its own
+    /// methods can run with the tree: how a handler assigned onto a child
+    /// reaches the component that assigned it, where Python's closes over
+    /// `self`.  None if `id` is not a `T`, or is already out -- its own
+    /// method is running further down the stack.  While it is out the tree
+    /// treats it as busy; hand it back with [`Tree::restore_widget`].
+    pub fn take_widget<T: Widget>(&mut self, id: WidgetId) -> Option<Box<T>> {
+        let node = self.nodes.get_mut(id)?;
+        let is_type = node
+            .behaviour
+            .as_deref()
+            .is_some_and(|widget| (widget as &dyn Any).is::<T>());
+        if !is_type {
+            return None;
+        }
+        let widget: Box<dyn Any> = node.behaviour.take()?;
+        widget.downcast::<T>().ok()
+    }
+
+    /// Put back a widget [`Tree::take_widget`] took out.
+    pub fn restore_widget(&mut self, id: WidgetId, widget: Box<dyn Widget>) {
         if let Some(node) = self.nodes.get_mut(id) {
             node.behaviour = Some(widget);
         }

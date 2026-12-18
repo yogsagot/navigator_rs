@@ -11,9 +11,12 @@
 //! `pub use` costs nothing at run time and nothing loads a component but the
 //! code that uses it.
 //!
-//! The four components under `navml::widgets` are one per shape: `Spacer` is
-//! Rust alone, `Label` is markup alone, `Button` is both, and `FramedButton`
-//! is both *and* derived from a component that is itself both.
+//! The components under `navml::widgets` are one per shape: `Spacer` is Rust
+//! alone, `Label` is markup alone, `Button` is both, and `FramedButton` is
+//! both *and* derived from a component that is itself both.  `Dialog` is a
+//! fifth, on a different axis: it is the one whose *children* raise the
+//! events its hand-written half handles, and it pins the `on_<id>_<event>`
+//! convention the generator has to emit for them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,7 +27,8 @@ use navkit::stylesheet::parse;
 use navkit::testing::awaited;
 use navkit::{Container, Frame, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId, handled};
 use navml::widgets::button::ClickEvent;
-use navml::widgets::{Button, FramedButton, Label, Spacer};
+use navml::widgets::dialog::DialogEvents;
+use navml::widgets::{Button, Dialog, FramedButton, Label, Spacer};
 
 fn sized(width: i32, height: i32) -> Frame {
     Frame {
@@ -188,7 +192,7 @@ fn a_framed_button_paints_its_frame_under_both_levels_children() {
 
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 3] = ["label", "button", "framed_button"];
+const MARKUP_HALVES: [&str; 4] = ["label", "button", "framed_button", "dialog"];
 
 fn widget_file(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -292,7 +296,7 @@ fn every_generated_half_has_its_markup_beside_it() {
             assert!(markup.is_file(), "{component} has no {}", markup.display());
         }
     }
-    assert_eq!(generated, 3);
+    assert_eq!(generated, MARKUP_HALVES.len());
 }
 
 // -- a component with an event of its own ----------------------------------
@@ -398,4 +402,145 @@ fn a_derived_component_keeps_the_event_its_base_emits() {
         [EventType::of::<ClickEvent>()]
     );
     assert_eq!(tree.geometry(id).type_names(), ["FramedButton", "Button"]);
+}
+
+// -- a child's event reaches the hand-written half -------------------------
+//
+// `Dialog` has three buttons in it and never asks which one spoke: the
+// generated half wires each id'd child to an `on_<id>_<event>` method, so the
+// question is answered by the time `dialog.rs` runs.  Python calls
+// `dialog.ok.press()`; a Rust component's methods take its id and the tree,
+// so the press goes in by its key, which calls the same `press`.
+
+fn dialog(tree: &mut Tree) -> WidgetId {
+    let id = Dialog::insert(tree, sized(40, 6));
+    tree.set_root(Some(id));
+    id
+}
+
+fn press(tree: &mut Tree, button: WidgetId) -> bool {
+    awaited(tree.dispatch_key(button, &KeyEvent::new("enter")))
+}
+
+/// `ok` raises a ClickEvent and `on_ok_click` is what runs.
+///
+/// The name is composed from the `id:` line and the handler navkit derives
+/// from the event type -- no registry, and no second naming rule.
+#[test]
+fn a_child_event_reaches_the_method_its_id_names() {
+    let mut tree = Tree::new();
+    let id = dialog(&mut tree);
+    let ok = tree.get::<Dialog>(id).unwrap().ok;
+    assert!(press(&mut tree, ok));
+    assert_eq!(tree.get::<Dialog>(id).unwrap().result.get(), Some(true));
+}
+
+/// The property the whole convention rests on.
+///
+/// `dialog.rs` overrides `on_ok_click` and leaves `on_cancel_click` alone, so
+/// the generated stub answers for Cancel, declines, and `emit` walks on to
+/// the dialog's own `on_custom_event`.
+#[test]
+fn an_unoverridden_stub_declines_and_the_click_carries_on() {
+    let mut tree = Tree::new();
+    let id = dialog(&mut tree);
+    let cancel = tree.get::<Dialog>(id).unwrap().cancel;
+    assert!(press(&mut tree, cancel));
+    assert_eq!(tree.get::<Dialog>(id).unwrap().result.get(), Some(false));
+}
+
+/// Implements the generated trait and overrides nothing.
+struct Bare;
+
+/// Which is what makes the override work.  Python checks `vars()` of the two
+/// classes; here a type that names no method gets the generated stubs, and
+/// they decline.
+#[test]
+fn the_stub_is_on_the_generated_half_and_the_override_on_the_other() {
+    let mut tree = Tree::new();
+    let id = tree.insert(Container, sized(1, 1));
+    let event = ClickEvent;
+    assert!(!awaited(Bare.on_ok_click(id, &mut tree, &event)));
+    assert!(!awaited(Bare.on_cancel_click(id, &mut tree, &event)));
+
+    let generated = widget_file("dialog_nml.rs");
+    let handwritten = widget_file("dialog.rs");
+    assert!(generated.contains("async fn on_cancel_click("));
+    assert!(!handwritten.contains("fn on_cancel_click("));
+    assert!(generated.contains("async fn on_ok_click("));
+    assert!(handwritten.contains("async fn on_ok_click("));
+}
+
+impl DialogEvents for Bare {}
+
+/// `info` carries an `on_click:` line, so no stub is generated for it: both
+/// would have been assigned onto the same child and one would have won
+/// silently.  A missing trait method is a compile error to call, so what is
+/// left to check is the source.
+#[test]
+fn an_explicit_markup_handler_suppresses_the_convention() {
+    let generated = widget_file("dialog_nml.rs");
+    assert!(!generated.contains("fn on_info_"));
+    assert!(generated.contains("root.show_info(event).await"));
+}
+
+/// `show_info` returns nothing; the generated handler supplies the `true`.
+#[test]
+fn a_markup_handler_consumes_whatever_its_body_returns() {
+    let mut tree = Tree::new();
+    let id = dialog(&mut tree);
+    let info = tree.get::<Dialog>(id).unwrap().info;
+    assert!(press(&mut tree, info));
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    assert_eq!(dialog.prompt.get(), "OK accepts, Cancel dismisses.");
+    assert_eq!(dialog.result.get(), None);
+}
+
+/// Python checks every generated `on_*` is a coroutine function.  Here an
+/// override of an `async fn` that is not one fails to compile; what is left
+/// is that every stub the generated half declares is one.
+#[test]
+fn every_generated_handler_is_async() {
+    let generated = widget_file("dialog_nml.rs");
+    let handlers: Vec<&str> = generated
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("fn on_"))
+        .collect();
+    assert!(!handlers.is_empty());
+    for line in handlers {
+        assert!(line.starts_with("async fn on_"), "{line}");
+    }
+}
+
+/// The orphan check, run against the shipped component.
+///
+/// A renamed `id:` would leave an `on_<id>_<event>` in `dialog.rs` that
+/// nothing calls -- the method still there, the button silently dead.  In
+/// Rust an override of a method the generated trait no longer has is a
+/// compile error already; this asserts the shipped pair is consistent, which
+/// is the question the generator is specified to ask.
+#[test]
+fn the_markup_names_every_composed_handler_the_rust_half_defines() {
+    let markup = widget_file("dialog.nml");
+    let ids: Vec<&str> = markup
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("id: "))
+        .collect();
+    assert_eq!(ids, ["message", "ok", "cancel", "info"]);
+
+    let source = widget_file("dialog.rs");
+    let composed: Vec<&str> = source
+        .split("async fn on_")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("_click("))
+        .map(|(stem, _)| stem)
+        .collect();
+    assert!(!composed.is_empty(), "the example is supposed to have one");
+    for stem in composed {
+        assert!(
+            ids.contains(&stem),
+            "on_{stem}_click names no id in dialog.nml"
+        );
+    }
 }

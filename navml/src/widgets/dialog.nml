@@ -1,0 +1,39 @@
+use crate::widgets::button::Button;
+use crate::widgets::label::Label;
+
+Dialog:
+    property prompt: ""
+
+    Label:
+        id: message
+        x: 1
+        y: 1
+        width: (parent.width - 2).max(0)
+        height: 1
+        text: parent.prompt
+        align: "left"
+
+    Button:
+        id: ok
+        x: 1
+        y: 3
+        width: 10
+        height: 1
+        text: "OK"
+
+    Button:
+        id: cancel
+        x: 12
+        y: 3
+        width: 10
+        height: 1
+        text: "Cancel"
+
+    Button:
+        id: info
+        x: 23
+        y: 3
+        width: 10
+        height: 1
+        text: "Help"
+        on_click: root.show_info(event).await

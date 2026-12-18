@@ -32,6 +32,12 @@
 //! runs `FramedButton` -> `FramedButtonMarkup` -> `Button` -> `ButtonMarkup`
 //! and the base's tree is built first.
 //!
+//! A child's event reaches the hand-written half under `on_<id>_<event>`:
+//! the generated half declares a trait of declining stubs (`DialogEvents`),
+//! the hand-written half implements it, overriding what it wants, and `build`
+//! wires each id'd child to its stub.  An explicit `on_click:` line on a
+//! child replaces that child's stub.
+//!
 //! What Python's merge has to guard -- a hand-written half whose base
 //! contradicts the markup's, or that lacks the component, or a class that
 //! cannot be spliced -- is a compile error here, so there is no loader and no
