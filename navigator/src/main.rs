@@ -5,10 +5,14 @@
 //! by hand.  As navml grows, these screens move into `*.nml` markup and this
 //! module keeps only the event handlers.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
+use navkit::reactive::{Computed, Reactive, effect};
 use navkit::style::{BLACK, BLUE, CYAN, LIGHT_CYAN, RED, WHITE};
+use navkit::widget::Geometry;
 use navkit::{
     AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent,
     ScreenBuffer, Style, Tree, Widget, WidgetId,
@@ -41,6 +45,7 @@ fn char_count(text: &str) -> i32 {
 }
 
 /// One line in a panel: a name, whether it is a directory, and its size.
+#[derive(Debug, Clone, PartialEq)]
 struct DirEntry {
     name: String,
     is_dir: bool,
@@ -85,126 +90,222 @@ fn error_text(error: &std::io::Error) -> String {
 }
 
 /// A file listing panel with a frame, a header and a cursor.
+///
+/// The model is declarative: `path` is the only thing a command really
+/// assigns, and the listing, the cursor and the scroll offset follow it.  So
+/// the invariants -- the cursor sits on a row that exists, the scroll keeps it
+/// visible -- hold no matter which path changed the state, including a
+/// terminal resize, which the old imperative version got wrong.
 struct Panel {
-    path: PathBuf,
-    entries: Vec<DirEntry>,
-    cursor: i32,
-    scroll: i32,
-    active: bool,
-    error: Option<String>,
+    path: Reactive<PathBuf>,
+    entries: Reactive<Vec<DirEntry>>,
+    error: Reactive<Option<String>>,
+    cursor: Reactive<i32>,
+    scroll: Reactive<i32>,
+    active: Reactive<bool>,
+    /// Bumped to re-read a directory whose path has not changed.
+    reload_token: Reactive<u64>,
+    /// How many listing lines fit between the top and bottom frame.
+    rows: Computed<i32>,
+    /// The entry the cursor is on, if the listing has one.
+    selected: Computed<Option<DirEntry>>,
+    /// The path across the top frame, clipped to fit.
+    title_text: Computed<String>,
+    /// The selected name, or an item count when there is nothing to name.
+    footer_text: Computed<String>,
+    /// How much of a listing line is left once the size column is taken.
+    name_width: Computed<i32>,
+    /// Set by [`Panel::enter`] for the rescan that is about to happen, so the
+    /// cursor can land on the directory we just climbed out of.
+    return_to: Rc<RefCell<Option<String>>>,
+}
+
+/// Read `path` as a panel lists it: ".." first, then directories, then
+/// files; an error replaces the listing but keeps "..".
+fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
+    let mut entries = Vec::new();
+    let mut error = None;
+    if path.parent().is_some() {
+        entries.push(DirEntry {
+            name: "..".to_string(),
+            is_dir: true,
+            size: 0,
+        });
+    }
+    match std::fs::read_dir(path) {
+        Ok(scan) => {
+            for item in scan.flatten() {
+                // Follow symbolic links, as os.scandir's is_dir() and stat()
+                // do.
+                let (is_dir, size) = match std::fs::metadata(item.path()) {
+                    Ok(metadata) if metadata.is_dir() => (true, 0),
+                    Ok(metadata) => (false, metadata.len()),
+                    Err(_) => (false, 0),
+                };
+                entries.push(DirEntry {
+                    name: item.file_name().to_string_lossy().into_owned(),
+                    is_dir,
+                    size,
+                });
+            }
+        }
+        Err(problem) => error = Some(error_text(&problem)),
+    }
+    entries.sort_by_key(DirEntry::sort_key);
+    (entries, error)
 }
 
 impl Panel {
-    fn new(path: PathBuf) -> Panel {
-        let mut panel = Panel {
+    fn new(path: PathBuf, geometry: Geometry) -> Panel {
+        let path = Reactive::new(path).named("Panel.path");
+        let entries = Reactive::new(Vec::<DirEntry>::new()).named("Panel.entries");
+        let error = Reactive::new(None::<String>).named("Panel.error");
+        let cursor = Reactive::new(0).named("Panel.cursor");
+        let scroll = Reactive::new(0).named("Panel.scroll");
+        let active = Reactive::new(false).named("Panel.active");
+        let reload_token = Reactive::new(0_u64).named("Panel.reload_token");
+        let return_to = Rc::new(RefCell::new(None::<String>));
+
+        let rows = Computed::new(move || (geometry.height.get() - 2).max(0)).named("Panel.rows");
+        let selected = Computed::new(move || {
+            let cursor = cursor.get();
+            entries.with(|entries| {
+                usize::try_from(cursor)
+                    .ok()
+                    .and_then(|index| entries.get(index).cloned())
+            })
+        })
+        .named("Panel.selected");
+        let title_text = Computed::new(move || {
+            let mut title = path.with(|path| path.to_string_lossy().into_owned());
+            let room = (geometry.width.get() - 4).max(1);
+            if char_count(&title) > room {
+                let keep = (room - 3).max(0) as usize;
+                let skip = title.chars().count() - keep;
+                title = format!("...{}", title.chars().skip(skip).collect::<String>());
+            }
+            format!(" {title} ")
+        })
+        .named("Panel.title_text");
+        let footer_text = Computed::new(move || {
+            let summary = match selected.get() {
+                Some(entry) => format!(" {} ", entry.name),
+                None => format!(" {} items ", entries.with(Vec::len)),
+            };
+            let room = (geometry.width.get() - 4).max(1);
+            if char_count(&summary) > room {
+                summary
+                    .chars()
+                    .take((room - 1) as usize)
+                    .collect::<String>()
+                    + " "
+            } else {
+                summary
+            }
+        })
+        .named("Panel.footer_text");
+        let name_width =
+            Computed::new(move || (geometry.width.get() - 12).max(1)).named("Panel.name_width");
+
+        // Creation order is flush order: rebuild the listing, put the cursor
+        // somewhere real, then scroll to it.
+        let note = return_to.clone();
+        effect(move || {
+            // Re-read the directory whenever the path or the token changes.
+            reload_token.get(); // read for the dependency; this is what Ctrl+R moves
+            let (listing, problem) = path.with(|path| read_directory(path));
+            let target = note.borrow_mut().take();
+            let index = target
+                .and_then(|target| listing.iter().position(|item| item.name == target))
+                .unwrap_or(0);
+            entries.set(listing);
+            error.set(problem);
+            cursor.set(index as i32);
+            scroll.set(0);
+        })
+        .named("Panel.rescan");
+        effect(move || {
+            // Keep the cursor on a row that exists, however the listing
+            // changed.  Assigning what it also reads is allowed here: an
+            // effect's own writes are part of the run it is in.
+            let last = entries.with(Vec::len) as i32 - 1;
+            let current = cursor.get();
+            cursor.set(if last >= 0 { current.clamp(0, last) } else { 0 });
+        })
+        .named("Panel.clamp_cursor");
+        effect(move || {
+            // Scroll just far enough to keep the cursor on screen.  The
+            // scroll is read untracked because this is the effect that
+            // assigns it; subscribing to it would be a loop.
+            let (current, rows) = (cursor.get(), rows.get());
+            let offset = scroll.get_untracked();
+            if current < offset {
+                scroll.set(current);
+            } else if current >= offset + rows {
+                scroll.set(current - rows + 1);
+            }
+        })
+        .named("Panel.follow_cursor");
+
+        Panel {
             path,
-            entries: Vec::new(),
-            cursor: 0,
-            scroll: 0,
-            active: false,
-            error: None,
-        };
-        panel.reload();
-        panel
+            entries,
+            error,
+            cursor,
+            scroll,
+            active,
+            reload_token,
+            rows,
+            selected,
+            title_text,
+            footer_text,
+            name_width,
+            return_to,
+        }
     }
 
     // -- model ---------------------------------------------------------------
 
     /// Re-read the directory this panel shows.
-    fn reload(&mut self) {
-        let mut entries = Vec::new();
-        self.error = None;
-        if self.path.parent().is_some() {
-            entries.push(DirEntry {
-                name: "..".to_string(),
-                is_dir: true,
-                size: 0,
-            });
-        }
-        match std::fs::read_dir(&self.path) {
-            Ok(scan) => {
-                for item in scan.flatten() {
-                    // Follow symbolic links, as os.scandir's is_dir() and
-                    // stat() do.
-                    let (is_dir, size) = match std::fs::metadata(item.path()) {
-                        Ok(metadata) if metadata.is_dir() => (true, 0),
-                        Ok(metadata) => (false, metadata.len()),
-                        Err(_) => (false, 0),
-                    };
-                    entries.push(DirEntry {
-                        name: item.file_name().to_string_lossy().into_owned(),
-                        is_dir,
-                        size,
-                    });
-                }
-            }
-            Err(error) => self.error = Some(error_text(&error)),
-        }
-        entries.sort_by_key(DirEntry::sort_key);
-        self.entries = entries;
-        self.cursor = 0;
-        self.scroll = 0;
+    fn reload(&self) {
+        self.reload_token.update(|token| token + 1);
     }
 
-    /// How many listing lines fit between the top and bottom frame.
-    fn rows(frame: &Frame) -> i32 {
-        (frame.height - 2).max(0)
-    }
-
-    fn selected(&self) -> Option<&DirEntry> {
-        usize::try_from(self.cursor)
-            .ok()
-            .and_then(|index| self.entries.get(index))
-    }
-
-    fn move_cursor(&mut self, frame: &Frame, delta: i32) {
-        if self.entries.is_empty() {
+    fn move_cursor(&self, delta: i32) {
+        if self.entries.with(Vec::is_empty) {
             return;
         }
-        let last = self.entries.len() as i32 - 1;
-        self.cursor = (self.cursor + delta).clamp(0, last);
-        if self.cursor < self.scroll {
-            self.scroll = self.cursor;
-        } else if self.cursor >= self.scroll + Panel::rows(frame) {
-            self.scroll = self.cursor - Panel::rows(frame) + 1;
-        }
+        // Deliberately unclamped: the clamping effect owns that invariant.
+        self.cursor.update(|cursor| cursor + delta);
     }
 
     /// Descend into the selected directory.
-    fn enter(&mut self, frame: &Frame) {
-        let Some(entry) = self.selected() else { return };
+    fn enter(&self) {
+        let Some(entry) = self.selected.get() else {
+            return;
+        };
         if !entry.is_dir {
             return;
         }
-        let name = entry.name.clone();
-        let previous = self
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-        let target = self.path.join(&name);
-        self.path = std::fs::canonicalize(&target).unwrap_or(target);
-        self.reload();
-        if name == ".."
-            && let Some(previous) = previous
-            && let Some(index) = self.entries.iter().position(|item| item.name == previous)
-        {
-            // Put the cursor back on the directory we came out of.
-            self.move_cursor(frame, index as i32);
-        }
+        let path = self.path.get();
+        // The rescan is deferred, so the cursor we want afterwards has to be
+        // left behind as a note rather than applied on the next line.
+        *self.return_to.borrow_mut() = if entry.name == ".." {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let target = path.join(&entry.name);
+        self.path
+            .set(std::fs::canonicalize(&target).unwrap_or(target));
     }
 
     // -- painting ------------------------------------------------------------
 
     fn render_title(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        let mut title = self.path.to_string_lossy().into_owned();
-        let room = (frame.width - 4).max(1);
-        if char_count(&title) > room {
-            let keep = (room - 3).max(0) as usize;
-            let skip = title.chars().count() - keep;
-            title = format!("...{}", title.chars().skip(skip).collect::<String>());
-        }
-        let label = format!(" {title} ");
-        let style = if self.active {
+        let label = self.title_text.get();
+        let style = if self.active.get() {
             PANEL_TITLE
         } else {
             PANEL_TITLE_DIM
@@ -214,55 +315,57 @@ impl Panel {
     }
 
     fn render_entries(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.get() {
             buffer.draw_text(
                 frame.x + 2,
                 frame.y + 2,
-                error,
+                &error,
                 PANEL_TEXT,
                 Some(frame.width - 4),
             );
             return;
         }
-        let name_width = (frame.width - 12).max(1);
-        for row in 0..Panel::rows(frame) {
-            let index = (self.scroll + row) as usize;
-            let Some(entry) = self.entries.get(index) else {
-                break;
-            };
-            let selected = index as i32 == self.cursor && self.active;
-            let style = if selected {
-                CURSOR
-            } else if entry.is_dir {
-                PANEL_DIR
-            } else {
-                PANEL_TEXT
-            };
-            let y = frame.y + 1 + row;
-            if selected {
-                buffer.fill(frame.x + 1, y, frame.width - 2, 1, ' ', style);
+        let (name_width, scroll, cursor, active) = (
+            self.name_width.get(),
+            self.scroll.get(),
+            self.cursor.get(),
+            self.active.get(),
+        );
+        self.entries.with(|entries| {
+            for row in 0..self.rows.get() {
+                let index = scroll + row;
+                let Some(entry) = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| entries.get(index))
+                else {
+                    break;
+                };
+                let selected = index == cursor && active;
+                let style = if selected {
+                    CURSOR
+                } else if entry.is_dir {
+                    PANEL_DIR
+                } else {
+                    PANEL_TEXT
+                };
+                let y = frame.y + 1 + row;
+                if selected {
+                    buffer.fill(frame.x + 1, y, frame.width - 2, 1, ' ', style);
+                }
+                buffer.draw_text(frame.x + 1, y, &entry.name, style, Some(name_width));
+                buffer.draw_text(
+                    frame.x + frame.width - 9,
+                    y,
+                    &entry.display_size(),
+                    style,
+                    Some(8),
+                );
             }
-            buffer.draw_text(frame.x + 1, y, &entry.name, style, Some(name_width));
-            buffer.draw_text(
-                frame.x + frame.width - 9,
-                y,
-                &entry.display_size(),
-                style,
-                Some(8),
-            );
-        }
+        });
     }
 
     fn render_footer(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
-        let mut summary = match self.selected() {
-            Some(entry) => format!(" {} ", entry.name),
-            None => format!(" {} items ", self.entries.len()),
-        };
-        let room = (frame.width - 4).max(1);
-        if char_count(&summary) > room {
-            let keep = (room - 1) as usize;
-            summary = summary.chars().take(keep).collect::<String>() + " ";
-        }
+        let summary = self.footer_text.get();
         let x = frame.x + ((frame.width - char_count(&summary)) / 2).max(1);
         buffer.draw_text(x, frame.y + frame.height - 1, &summary, PANEL, None);
     }
@@ -276,7 +379,7 @@ impl Widget for Panel {
             frame.width,
             frame.height,
             PANEL,
-            self.active,
+            self.active.get(),
             Some(' '),
         );
         self.render_title(frame, buffer);
@@ -329,77 +432,97 @@ impl Widget for KeyBar {
 }
 
 /// The Navigator desktop: menu bar, two panels and the key bar.
+///
+/// `Copy`, because it is only handles: the hooks take a copy out of the tree
+/// and leave the tree free to change.
 #[derive(Clone, Copy)]
 struct Manager {
     menu: WidgetId,
     left: WidgetId,
     right: WidgetId,
     keybar: WidgetId,
+    left_active: Reactive<bool>,
+    right_active: Reactive<bool>,
+    /// Whichever panel currently has the cursor.
+    active_panel: Computed<WidgetId>,
 }
 
 impl Manager {
     /// Build the desktop in `tree` and return its id.
     fn build(tree: &mut Tree, left: PathBuf, right: PathBuf) -> WidgetId {
-        let id = tree.insert(
-            Manager {
-                menu: WidgetId::default(),
-                left: WidgetId::default(),
-                right: WidgetId::default(),
-                keybar: WidgetId::default(),
-            },
-            Frame::styled(DESKTOP),
-        );
-        let menu = tree.insert_child(id, MenuBar, Frame::styled(MENU));
-        let left = tree.insert_child(id, Panel::new(left), Frame::styled(PANEL));
-        let right = tree.insert_child(id, Panel::new(right), Frame::styled(PANEL));
-        let keybar = tree.insert_child(id, KeyBar, Frame::styled(KEYBAR_LABEL));
-        if let Some((panel, _)) = tree.get_mut::<Panel>(left) {
-            panel.active = true;
+        let menu = tree.insert(MenuBar, Frame::styled(MENU));
+        let left = tree.insert_with(Frame::styled(PANEL), |geometry| Panel::new(left, geometry));
+        let right = tree.insert_with(Frame::styled(PANEL), |geometry| Panel::new(right, geometry));
+        let keybar = tree.insert(KeyBar, Frame::styled(KEYBAR_LABEL));
+        let left_active = tree.get::<Panel>(left).expect("a Panel").active;
+        let right_active = tree.get::<Panel>(right).expect("a Panel").active;
+        let active_panel = Computed::new(move || if left_active.get() { left } else { right })
+            .named("Manager.active_panel");
+        let manager = Manager {
+            menu,
+            left,
+            right,
+            keybar,
+            left_active,
+            right_active,
+            active_panel,
+        };
+        let id = tree.insert(manager, Frame::styled(DESKTOP));
+        for child in [menu, left, right, keybar] {
+            tree.add(id, child);
         }
-        if let Some((manager, _)) = tree.get_mut::<Manager>(id) {
-            *manager = Manager {
-                menu,
-                left,
-                right,
-                keybar,
-            };
-        }
+        manager.place(tree);
+        left_active.set(true);
         id
     }
 
-    /// The panel the keyboard drives.
-    fn active_panel(&self, tree: &Tree) -> WidgetId {
-        match tree.get::<Panel>(self.left) {
-            Some((panel, _)) if panel.active => self.left,
-            _ => self.right,
-        }
+    /// Say how the desktop is divided, once, in terms of its own size.
+    ///
+    /// There is no `layout` method to go with this: every size that depends
+    /// on the terminal is an expression, so a resize propagates by itself.
+    /// This is the shape a `*.nml` file will compile to.
+    fn place(&self, tree: &Tree) {
+        let menu = tree.geometry(self.menu);
+        menu.x.set(0);
+        menu.y.set(0);
+        menu.width.bind(move || menu.container().width.get());
+        menu.height.bind(|| 1);
+
+        let keybar = tree.geometry(self.keybar);
+        keybar.x.set(0);
+        keybar
+            .y
+            .bind(move || (keybar.container().height.get() - 1).max(1));
+        keybar.width.bind(move || keybar.container().width.get());
+        keybar.height.bind(|| 1);
+
+        let left = tree.geometry(self.left);
+        left.x.set(0);
+        left.y.set(1);
+        left.width.bind(move || left.container().width.get() / 2);
+        left.height
+            .bind(move || (left.container().height.get() - 2).max(3));
+
+        let right = tree.geometry(self.right);
+        right.y.set(1);
+        right.x.bind(move || right.container().width.get() / 2);
+        right.width.bind(move || {
+            let width = right.container().width.get();
+            width - width / 2
+        });
+        right
+            .height
+            .bind(move || (right.container().height.get() - 2).max(3));
     }
 
-    fn switch_panel(&self, tree: &mut Tree) {
-        for id in [self.left, self.right] {
-            if let Some((panel, _)) = tree.get_mut::<Panel>(id) {
-                panel.active = !panel.active;
-            }
-        }
+    fn switch_panel(&self) {
+        let (left, right) = (self.left_active.get(), self.right_active.get());
+        self.left_active.set(right);
+        self.right_active.set(left);
     }
 }
 
 impl Widget for Manager {
-    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
-        let frame = tree.frame_mut(id);
-        frame.width = width;
-        frame.height = height;
-        tree.frame_mut(self.menu).place(0, 0, width, 1);
-        tree.frame_mut(self.keybar)
-            .place(0, (height - 1).max(1), width, 1);
-
-        let body_height = (height - 2).max(3);
-        let half = width / 2;
-        tree.frame_mut(self.left).place(0, 1, half, body_height);
-        tree.frame_mut(self.right)
-            .place(half, 1, width - half, body_height);
-    }
-
     fn render(&self, frame: &Frame, buffer: &mut ScreenBuffer) {
         buffer.fill(frame.x, frame.y, frame.width, frame.height, ' ', DESKTOP);
     }
@@ -425,12 +548,11 @@ impl Navigator {
         application
     }
 
-    /// The desktop: a copy of its ids, so the tree stays free to change.
+    /// The desktop: a copy of its handles.
     fn manager(&self, tree: &Tree) -> Manager {
-        let (manager, _) = tree
+        *tree
             .get::<Manager>(self.manager)
-            .expect("the root is a Manager");
-        *manager
+            .expect("the root is a Manager")
     }
 }
 
@@ -442,29 +564,28 @@ impl Hooks for Navigator {
         }
         let manager = self.manager(&context.tree);
         if event.matches(&["tab"]) {
-            manager.switch_panel(&mut context.tree);
+            manager.switch_panel();
             return true;
         }
-        let id = manager.active_panel(&context.tree);
-        let Some((panel, frame)) = context.tree.get_mut::<Panel>(id) else {
+        let Some(panel) = context.tree.get::<Panel>(manager.active_panel.get()) else {
             return false;
         };
-        let page = (Panel::rows(frame) - 1).max(1);
-        let count = panel.entries.len() as i32;
+        let page = (panel.rows.get() - 1).max(1);
+        let count = panel.entries.with(Vec::len) as i32;
         if event.matches(&["up"]) {
-            panel.move_cursor(frame, -1);
+            panel.move_cursor(-1);
         } else if event.matches(&["down"]) {
-            panel.move_cursor(frame, 1);
+            panel.move_cursor(1);
         } else if event.matches(&["pageup"]) {
-            panel.move_cursor(frame, -page);
+            panel.move_cursor(-page);
         } else if event.matches(&["pagedown"]) {
-            panel.move_cursor(frame, page);
+            panel.move_cursor(page);
         } else if event.matches(&["home"]) {
-            panel.move_cursor(frame, -count);
+            panel.move_cursor(-count);
         } else if event.matches(&["end"]) {
-            panel.move_cursor(frame, count);
+            panel.move_cursor(count);
         } else if event.matches(&["enter"]) {
-            panel.enter(frame);
+            panel.enter();
         } else if event.matches(&["ctrl+r"]) {
             panel.reload();
         } else {
@@ -476,27 +597,26 @@ impl Hooks for Navigator {
     fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
         let manager = self.manager(&context.tree);
         for id in [manager.left, manager.right] {
-            if !context.tree.frame(id).contains(event.x, event.y) {
+            let frame = context.tree.frame(id);
+            if !frame.contains(event.x, event.y) {
                 continue;
             }
-            if manager.active_panel(&context.tree) != id {
-                manager.switch_panel(&mut context.tree);
+            if manager.active_panel.get() != id {
+                manager.switch_panel();
             }
-            let Some((panel, frame)) = context.tree.get_mut::<Panel>(id) else {
+            let Some(panel) = context.tree.get::<Panel>(id) else {
                 return false;
             };
             if event.is_wheel() {
-                let delta = if event.button == MouseButton::WheelUp {
+                panel.move_cursor(if event.button == MouseButton::WheelUp {
                     -3
                 } else {
                     3
-                };
-                panel.move_cursor(frame, delta);
+                });
             } else if event.action == MouseAction::Press && event.button == MouseButton::Left {
                 let row = event.y - frame.y - 1;
-                if (0..Panel::rows(frame)).contains(&row) {
-                    let delta = panel.scroll + row - panel.cursor;
-                    panel.move_cursor(frame, delta);
+                if (0..panel.rows.get()).contains(&row) {
+                    panel.move_cursor(panel.scroll.get() + row - panel.cursor.get());
                 }
             }
             return true;

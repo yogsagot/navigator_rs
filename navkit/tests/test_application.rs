@@ -1,14 +1,17 @@
 //! The application lifecycle and its event loop.
 
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use navkit::events::{MouseAction, MouseButton};
+use navkit::reactive::{Reactive, effect};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, key, run_app};
 use navkit::{
     AppContext, Application, Event, Frame, Hooks, KeyEvent, MouseEvent, PasteEvent, ResizeEvent,
-    Style, WidgetId,
+    ScreenBuffer, Style, Tree, Widget, WidgetId,
 };
 
 /// An application on `terminal` whose root is `root`.
@@ -28,13 +31,14 @@ fn recording<H: Hooks>(app: &Application<H>, id: WidgetId) -> &RecordingWidget {
         .tree
         .get::<RecordingWidget>(id)
         .expect("a RecordingWidget")
-        .0
 }
 
+/// Change a plain field, which is not observed: ask for the repaint too.
 fn set_fill(context: &mut AppContext, id: WidgetId, fill: char) {
-    if let Some((widget, _)) = context.tree.get_mut::<RecordingWidget>(id) {
+    if let Some(widget) = context.tree.get_mut::<RecordingWidget>(id) {
         widget.fill = Some(fill);
     }
+    context.invalidate();
 }
 
 #[test]
@@ -276,7 +280,6 @@ fn widget_changes_reach_the_application() {
             ..Frame::default()
         },
     );
-    // Changing a widget through the tree asks for a repaint by itself.
     run_app(
         &mut app,
         vec![Action::call(move |context| set_fill(context, child, 'z'))],
@@ -400,4 +403,94 @@ fn a_second_terminal_size_is_picked_up_on_resize() {
     .unwrap();
     let frame = app.context.tree.frame(root);
     assert_eq!((frame.width, frame.height), (60, 20));
+}
+
+/// A widget whose label is kept in step with the last key by an effect.
+struct ReactingWidget {
+    last_key: Reactive<String>,
+    label: Reactive<String>,
+    painted: RefCell<Vec<String>>,
+    runs: Rc<Cell<u32>>,
+}
+
+impl ReactingWidget {
+    fn new() -> ReactingWidget {
+        let last_key = Reactive::new("-".to_string());
+        let label = Reactive::new(String::new());
+        let runs = Rc::new(Cell::new(0));
+        let count = runs.clone();
+        effect(move || {
+            count.set(count.get() + 1);
+            label.set(format!("key {}", last_key.get()));
+        });
+        ReactingWidget {
+            last_key,
+            label,
+            painted: RefCell::new(Vec::new()),
+            runs,
+        }
+    }
+}
+
+impl Widget for ReactingWidget {
+    fn render(&self, _frame: &Frame, _buffer: &mut ScreenBuffer) {
+        self.painted.borrow_mut().push(self.label.get_untracked());
+    }
+
+    fn on_key(&mut self, _id: WidgetId, _tree: &mut Tree, event: &KeyEvent) -> bool {
+        self.last_key.set(event.name());
+        true
+    }
+}
+
+fn reacting_application(terminal: &FakeTerminal) -> (Application<NoHooks>, WidgetId) {
+    let mut app = Application::new(NoHooks).with_terminal(terminal.clone());
+    let root = app
+        .context
+        .tree
+        .insert(ReactingWidget::new(), Frame::default());
+    app.set_root(Some(root));
+    (app, root)
+}
+
+#[test]
+fn effects_run_before_the_frame_is_painted() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = reacting_application(&terminal);
+    run_app(&mut app, vec![key("a").into()]).unwrap();
+    let widget = app.context.tree.get::<ReactingWidget>(root).unwrap();
+    // The second frame already sees what the effect assigned.
+    assert_eq!(*widget.painted.borrow(), ["key -", "key a"]);
+}
+
+#[test]
+fn a_batch_of_events_flushes_effects_once() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = reacting_application(&terminal);
+    // All five are queued before the loop wakes, so they form one batch.
+    let burst = (0..5)
+        .map(|index| Event::Key(key(&index.to_string())))
+        .collect();
+    run_app(&mut app, vec![Action::Batch(burst)]).unwrap();
+    let widget = app.context.tree.get::<ReactingWidget>(root).unwrap();
+    // One run when the effect was created, one for the whole batch.
+    assert_eq!(
+        (widget.runs.get(), widget.label.get()),
+        (2, "key 4".to_string())
+    );
+}
+
+#[test]
+fn an_effect_scheduled_while_the_loop_is_idle_wakes_it() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let n = Reactive::new(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    effect(move || log.borrow_mut().push(n.get()));
+    // Assigning from the driver, not from an event handler or a call on the
+    // loop: nothing but the runtime's wake hook can get the parked loop to
+    // notice.  The driver sleeps long enough for the loop to flush first.
+    run_app(&mut app, vec![Action::now(move || n.set(7))]).unwrap();
+    assert_eq!(*seen.borrow(), [0, 7]);
 }

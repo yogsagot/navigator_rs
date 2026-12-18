@@ -19,7 +19,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `0b93e9797` "Alt+X". Next: `5178fd255` "Reactive properties".
+Last ported Python commit: `5178fd255` "Reactive properties". Next: `1da6f3120` "Widget surface".
 
 ## Commands
 
@@ -43,6 +43,9 @@ own tests by depending on itself; navigator in its dev-dependencies):
   with `Arc<Mutex<_>>`.
 - A Python application subclass in a test becomes a small `Hooks` struct; read its state afterwards through
   `app.hooks`.
+- Reactive state (`navkit::reactive`) is thread-local, so each test has its own runtime. A test driving a model without
+  an application calls `settle()` (flushes effects, as the loop does per batch); `Action::now` runs a non-`Send`
+  closure from the driver, outside the loop.
 
 crossterm decodes input, so `test_input_parser.py` became `test_input.rs`: it feeds `from_crossterm` the event crossterm
 produces for each byte sequence (crossterm's parser is private). For what a fake cannot cover -- raw mode, real

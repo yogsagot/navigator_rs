@@ -172,11 +172,19 @@ pub enum Action {
     Batch(Vec<Event>),
     /// Run a closure on the loop with the application's context.
     Call(Box<dyn FnOnce(&mut AppContext) + Send>),
+    /// Run a closure from the driver, outside any dispatch -- as a timer
+    /// would.  Only the reactive runtime's wake hook can get a parked loop to
+    /// notice what it changes.
+    Now(Box<dyn FnOnce()>),
 }
 
 impl Action {
     pub fn call(call: impl FnOnce(&mut AppContext) + Send + 'static) -> Action {
         Action::Call(Box::new(call))
+    }
+
+    pub fn now(call: impl FnOnce() + 'static) -> Action {
+        Action::Now(Box::new(call))
     }
 }
 
@@ -217,6 +225,7 @@ pub fn run_app<H: Hooks>(app: &mut Application<H>, actions: Vec<Action>) -> io::
                 Action::Event(event) => waker.post(event),
                 Action::Batch(events) => events.into_iter().for_each(|event| waker.post(event)),
                 Action::Call(call) => waker.call(call),
+                Action::Now(call) => call(),
             }
             tokio::time::sleep(SETTLE).await;
         }
@@ -231,6 +240,17 @@ pub fn run_app<H: Hooks>(app: &mut Application<H>, actions: Vec<Action>) -> io::
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the application did not stop"))?
     })
+}
+
+/// Run the effects a change has queued, as the event loop would.
+///
+/// Only needed by tests that drive a widget's model directly: with no
+/// application running, nothing drains the scheduler, so a deferred reaction
+/// such as rescanning a directory has not happened yet.  (Each test runs on
+/// its own thread with its own reactive runtime, so one test's queued effects
+/// never leak into the next.)
+pub fn settle() {
+    crate::reactive::flush_effects();
 }
 
 /// Convenience: a key press.

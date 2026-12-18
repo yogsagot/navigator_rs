@@ -5,19 +5,24 @@
 //! [`ScreenBuffer`] the frame is being composed in.
 //!
 //! Widgets live in a [`Tree`], an arena addressed by [`WidgetId`].  The tree
-//! keeps what every widget has -- parent, children, geometry, style,
-//! visibility -- in a [`Frame`]; a widget's own state and behaviour are the
-//! boxed [`Widget`] trait object beside it.
+//! keeps what every widget has -- parent, children, and the [`Geometry`]
+//! holding its rectangle, style and visibility; a widget's own state and
+//! behaviour are the boxed [`Widget`] trait object beside it.
 //!
-//! Observable attributes -- where assigning one recomputes every attribute
-//! that references it -- will be layered on later; until then, any mutable
-//! access through the tree marks it dirty.
+//! Geometry, visibility, style and the link to the parent are observable:
+//! assign one and everything derived from it goes out of date, and the screen
+//! is marked for a repaint without anybody calling [`Tree::invalidate`] by
+//! hand.  A size may also be *bound* to an expression --
+//! `geometry.width.bind(move || geometry.container().width.get() / 2)` --
+//! which is what markup compiles to and what makes a container able to place
+//! its children without a [`Widget::layout`] method at all.
 
 use std::any::Any;
 
 use slotmap::{SlotMap, new_key_type};
 
 use crate::events::{KeyEvent, MouseEvent};
+use crate::reactive::{Reactive, revision};
 use crate::screen::ScreenBuffer;
 use crate::style::{DEFAULT_STYLE, Style};
 
@@ -26,7 +31,9 @@ new_key_type! {
     pub struct WidgetId;
 }
 
-/// What every widget has: its rectangle, its style and whether it is shown.
+/// What every widget has -- its rectangle, its style and whether it is shown
+/// -- as plain values: what a widget is created with and what it is painted
+/// with.  [`Geometry`] holds the live, observable version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
     pub x: i32,
@@ -63,13 +70,73 @@ impl Frame {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
     }
+}
 
-    /// Place this frame at `x`, `y` with the given size.
-    pub fn place(&mut self, x: i32, y: i32, width: i32, height: i32) {
-        self.x = x;
-        self.y = y;
-        self.width = width;
-        self.height = height;
+/// A widget's observable geometry: one reactive value per attribute.
+///
+/// `Copy`, because it is only handles: a binding captures the geometry it
+/// reads from, and `parent` holds the parent's geometry, so an expression
+/// written in terms of the parent needs no access to the tree and is
+/// re-evaluated when the widget moves to a different one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    pub x: Reactive<i32>,
+    pub y: Reactive<i32>,
+    pub width: Reactive<i32>,
+    pub height: Reactive<i32>,
+    pub style: Reactive<Style>,
+    pub visible: Reactive<bool>,
+    pub parent: Reactive<Option<Geometry>>,
+}
+
+impl Geometry {
+    /// Observable values starting from `frame`, without a parent.
+    pub fn new(frame: Frame) -> Geometry {
+        Geometry {
+            x: Reactive::new(frame.x).named("Widget.x"),
+            y: Reactive::new(frame.y).named("Widget.y"),
+            width: Reactive::new(frame.width).named("Widget.width"),
+            height: Reactive::new(frame.height).named("Widget.height"),
+            style: Reactive::new(frame.style).named("Widget.style"),
+            visible: Reactive::new(frame.visible).named("Widget.visible"),
+            parent: Reactive::new(None).named("Widget.parent"),
+        }
+    }
+
+    /// The current values, read like any others.
+    pub fn frame(&self) -> Frame {
+        Frame {
+            x: self.x.get(),
+            y: self.y.get(),
+            width: self.width.get(),
+            height: self.height.get(),
+            style: self.style.get(),
+            visible: self.visible.get(),
+        }
+    }
+
+    /// The geometry of the widget this one sits in.  Panics on an orphan,
+    /// as reading `parent.width` of nothing did in Python.
+    pub fn container(&self) -> Geometry {
+        self.parent.get().expect("the widget has no parent")
+    }
+
+    /// Place the widget at `x`, `y` with the given size.
+    pub fn place(&self, x: i32, y: i32, width: i32, height: i32) {
+        self.x.set(x);
+        self.y.set(y);
+        self.width.set(width);
+        self.height.set(height);
+    }
+
+    /// Take every value out of the reactive graph.
+    pub fn dispose(&self) {
+        for value in [self.x, self.y, self.width, self.height] {
+            value.dispose();
+        }
+        self.style.dispose();
+        self.visible.dispose();
+        self.parent.dispose();
     }
 }
 
@@ -84,8 +151,8 @@ pub trait Widget: Any {
     /// Fit this widget into `width` x `height`.
     ///
     /// Called on the root widget whenever the terminal is resized.  The
-    /// default fills the area and hands the same size to every child;
-    /// containers override this to place their children.
+    /// default fills the area and hands its own size to every child;
+    /// containers either override this or bind their children's geometry.
     fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
         tree.default_layout(id, width, height);
     }
@@ -109,7 +176,7 @@ impl Widget for Container {}
 struct Node {
     parent: Option<WidgetId>,
     children: Vec<WidgetId>,
-    frame: Frame,
+    geometry: Geometry,
     /// `None` only while one of its methods runs with the tree borrowed.
     behaviour: Option<Box<dyn Widget>>,
 }
@@ -120,6 +187,8 @@ pub struct Tree {
     nodes: SlotMap<WidgetId, Node>,
     root: Option<WidgetId>,
     dirty: bool,
+    /// The reactive revision the last frame was painted at.
+    clean_revision: u64,
 }
 
 impl Tree {
@@ -131,10 +200,22 @@ impl Tree {
 
     /// Put `widget` into the arena, unattached, and return its id.
     pub fn insert(&mut self, widget: impl Widget, frame: Frame) -> WidgetId {
+        self.insert_with(frame, |_| widget)
+    }
+
+    /// Put a widget into the arena whose own values derive from its
+    /// geometry: `make` receives the geometry before the widget exists.
+    pub fn insert_with<W: Widget>(
+        &mut self,
+        frame: Frame,
+        make: impl FnOnce(Geometry) -> W,
+    ) -> WidgetId {
+        let geometry = Geometry::new(frame);
+        let widget = make(geometry);
         self.nodes.insert(Node {
             parent: None,
             children: Vec::new(),
-            frame,
+            geometry,
             behaviour: Some(Box::new(widget)),
         })
     }
@@ -158,6 +239,8 @@ impl Tree {
         }
         self.nodes[child].parent = Some(parent);
         self.nodes[parent].children.push(child);
+        let parent_geometry = self.nodes[parent].geometry;
+        self.nodes[child].geometry.parent.set(Some(parent_geometry));
         self.invalidate();
     }
 
@@ -167,6 +250,7 @@ impl Tree {
         if let Some(index) = children.iter().position(|&id| id == child) {
             children.remove(index);
             self.nodes[child].parent = None;
+            self.nodes[child].geometry.parent.set(None);
             self.invalidate();
         }
     }
@@ -191,30 +275,27 @@ impl Tree {
 
     // -- access -------------------------------------------------------------
 
-    pub fn frame(&self, id: WidgetId) -> &Frame {
-        &self.nodes[id].frame
+    /// The current geometry of `id`, as plain values.
+    pub fn frame(&self, id: WidgetId) -> Frame {
+        self.nodes[id].geometry.frame()
     }
 
-    /// The frame of `id`, for changing; marks the tree dirty.
-    pub fn frame_mut(&mut self, id: WidgetId) -> &mut Frame {
-        self.dirty = true;
-        &mut self.nodes[id].frame
+    /// The observable geometry of `id`: assign to move or resize it.
+    pub fn geometry(&self, id: WidgetId) -> Geometry {
+        self.nodes[id].geometry
     }
 
     /// The widget `id` as a `T`, if it is one.
-    pub fn get<T: Widget>(&self, id: WidgetId) -> Option<(&T, &Frame)> {
-        let node = self.nodes.get(id)?;
-        let widget: &dyn Any = node.behaviour.as_deref()?;
-        Some((widget.downcast_ref::<T>()?, &node.frame))
+    pub fn get<T: Widget>(&self, id: WidgetId) -> Option<&T> {
+        let widget: &dyn Any = self.nodes.get(id)?.behaviour.as_deref()?;
+        widget.downcast_ref::<T>()
     }
 
-    /// The widget `id` as a `T` with its frame, for changing; marks the tree
-    /// dirty.
-    pub fn get_mut<T: Widget>(&mut self, id: WidgetId) -> Option<(&mut T, &mut Frame)> {
-        self.dirty = true;
-        let node = self.nodes.get_mut(id)?;
-        let widget: &mut dyn Any = node.behaviour.as_deref_mut()?;
-        Some((widget.downcast_mut::<T>()?, &mut node.frame))
+    /// The widget `id` as a `T`, for changing.  A change to a plain field is
+    /// not observed: call [`Tree::invalidate`] if the screen has to follow.
+    pub fn get_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        let widget: &mut dyn Any = self.nodes.get_mut(id)?.behaviour.as_deref_mut()?;
+        widget.downcast_mut::<T>()
     }
 
     /// Run `call` with the widget `id` lifted out of the arena, so it may use
@@ -234,9 +315,14 @@ impl Tree {
 
     // -- painting -----------------------------------------------------------
 
-    /// True if something changed since the last frame.
+    /// True if something changed since the last frame: a repaint was asked
+    /// for, or a reactive value changed.
+    ///
+    /// Any change counts, which is enough: the application tracks dirtiness
+    /// with a single flag, and per-widget damage tracking would have to look
+    /// at the derived values as well.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty || revision() != self.clean_revision
     }
 
     /// Ask for a repaint on the next turn of the event loop.
@@ -247,16 +333,18 @@ impl Tree {
     /// Called by the application once a frame is flushed.
     pub fn mark_clean(&mut self) {
         self.dirty = false;
+        self.clean_revision = revision();
     }
 
     /// Paint `id` and then, on top of it, its children.
     pub fn render_tree(&self, id: WidgetId, buffer: &mut ScreenBuffer) {
         let node = &self.nodes[id];
-        if !node.frame.visible {
+        let frame = node.geometry.frame();
+        if !frame.visible {
             return;
         }
         if let Some(widget) = &node.behaviour {
-            widget.render(&node.frame, buffer);
+            widget.render(&frame, buffer);
         }
         for &child in &node.children {
             self.render_tree(child, buffer);
@@ -275,12 +363,22 @@ impl Tree {
         }
     }
 
-    /// The default layout: fill the area and hand the same size to every
-    /// child.
+    /// The default layout: fill the area and hand the resulting size to
+    /// every child.
+    ///
+    /// A size that carries a binding is left alone.  The binding is the
+    /// widget's own declaration of how big it wants to be, and assigning over
+    /// it is an error rather than a silent override -- so the cascade has to
+    /// step around it, or the first resize would take the whole tree down.
     pub fn default_layout(&mut self, id: WidgetId, width: i32, height: i32) {
-        let frame = self.frame_mut(id);
-        frame.width = width;
-        frame.height = height;
+        let geometry = self.nodes[id].geometry;
+        if !geometry.width.is_bound() {
+            geometry.width.set(width);
+        }
+        if !geometry.height.is_bound() {
+            geometry.height.set(height);
+        }
+        let (width, height) = (geometry.width.get(), geometry.height.get());
         for child in self.nodes[id].children.clone() {
             self.layout(child, width, height);
         }
@@ -291,7 +389,7 @@ impl Tree {
     /// Offer a key to the children (topmost first), then to `id` itself.
     pub fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
         for child in self.nodes[id].children.clone().into_iter().rev() {
-            if self.nodes[child].frame.visible && self.dispatch_key(child, event) {
+            if self.nodes[child].geometry.visible.get() && self.dispatch_key(child, event) {
                 return true;
             }
         }
@@ -302,7 +400,7 @@ impl Tree {
     /// Offer a mouse action to the child under the pointer, then to `id`.
     pub fn dispatch_mouse(&mut self, id: WidgetId, event: &MouseEvent) -> bool {
         for child in self.nodes[id].children.clone().into_iter().rev() {
-            let frame = &self.nodes[child].frame;
+            let frame = self.nodes[child].geometry.frame();
             if frame.visible
                 && frame.contains(event.x, event.y)
                 && self.dispatch_mouse(child, event)

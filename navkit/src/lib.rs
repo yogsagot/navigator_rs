@@ -6,6 +6,7 @@
 
 pub mod application;
 pub mod events;
+pub mod reactive;
 pub mod screen;
 pub mod style;
 pub mod terminal;

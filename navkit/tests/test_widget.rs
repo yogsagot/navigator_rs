@@ -7,8 +7,10 @@
 
 use navkit::events::{MouseAction, MouseButton};
 use navkit::style::{Color, DEFAULT_STYLE};
-use navkit::testing::RecordingWidget;
-use navkit::{Container, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style, Tree, WidgetId};
+use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
+use navkit::{
+    Application, Container, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style, Tree, WidgetId,
+};
 
 fn frame(x: i32, y: i32, width: i32, height: i32) -> Frame {
     Frame {
@@ -21,15 +23,12 @@ fn frame(x: i32, y: i32, width: i32, height: i32) -> Frame {
 }
 
 fn recording(tree: &Tree, id: WidgetId) -> &RecordingWidget {
-    tree.get::<RecordingWidget>(id)
-        .expect("a RecordingWidget")
-        .0
+    tree.get::<RecordingWidget>(id).expect("a RecordingWidget")
 }
 
 fn recording_mut(tree: &mut Tree, id: WidgetId) -> &mut RecordingWidget {
     tree.get_mut::<RecordingWidget>(id)
         .expect("a RecordingWidget")
-        .0
 }
 
 fn click(x: i32, y: i32) -> MouseEvent {
@@ -135,7 +134,7 @@ fn invisible_widgets_and_their_children_are_skipped() {
     let mut tree = Tree::new();
     let parent = tree.insert(RecordingWidget::new('-'), frame(0, 0, 4, 1));
     let child = tree.insert_child(parent, RecordingWidget::new('#'), frame(0, 0, 4, 1));
-    tree.frame_mut(parent).visible = false;
+    tree.geometry(parent).visible.set(false);
     tree.render_tree(parent, &mut ScreenBuffer::new(4, 1, DEFAULT_STYLE));
     assert_eq!(
         (
@@ -223,4 +222,80 @@ fn get_checks_the_widget_type() {
     let widget = tree.insert(Container, Frame::default());
     assert!(tree.get::<RecordingWidget>(widget).is_none());
     assert!(tree.get::<Container>(widget).is_some());
+}
+
+/// An application on a fake terminal whose root is a `RecordingWidget`.
+fn recording_application(frame: Frame) -> (Application<NoHooks>, WidgetId) {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::default());
+    let root = app.context.tree.insert(RecordingWidget::default(), frame);
+    app.set_root(Some(root));
+    (app, root)
+}
+
+#[test]
+fn changing_the_geometry_asks_for_a_repaint() {
+    let (mut app, root) = recording_application(Frame::default());
+    let geometry = app.context.tree.geometry(root);
+    run_app(&mut app, vec![Action::call(move |_| geometry.x.set(3))]).unwrap();
+    // The initial paint, then one more because moving the widget dirtied it.
+    assert_eq!(recording(&app.context.tree, root).renders.get(), 2);
+}
+
+#[test]
+fn a_style_assigned_the_same_value_asks_for_no_repaint() {
+    let style = Style {
+        fg: Some(Color::Indexed(1)),
+        ..DEFAULT_STYLE
+    };
+    let (mut app, root) = recording_application(Frame::styled(style));
+    let geometry = app.context.tree.geometry(root);
+    run_app(
+        &mut app,
+        vec![Action::call(move |_| geometry.style.set(style))],
+    )
+    .unwrap();
+    assert_eq!(recording(&app.context.tree, root).renders.get(), 1); // an equal style is not a change
+}
+
+/// A parent with one child whose width is bound to half the parent's.
+fn half_width_child() -> (Tree, WidgetId, WidgetId) {
+    let mut tree = Tree::new();
+    let parent = tree.insert(Container, Frame::default());
+    let child = tree.insert_child(parent, Container, Frame::default());
+    let geometry = tree.geometry(child);
+    geometry
+        .width
+        .bind(move || geometry.container().width.get() / 2);
+    (tree, parent, child)
+}
+
+#[test]
+fn layout_does_not_overwrite_a_bound_size() {
+    let (mut tree, parent, child) = half_width_child();
+    tree.layout(parent, 20, 10);
+    let frame = tree.frame(child);
+    assert_eq!((frame.width, frame.height), (10, 10));
+}
+
+#[test]
+fn a_bound_child_follows_the_terminal_across_a_resize() {
+    let (mut tree, parent, child) = half_width_child();
+    tree.layout(parent, 20, 10);
+    tree.layout(parent, 60, 10);
+    assert_eq!(tree.frame(child).width, 30);
+}
+
+#[test]
+fn reparenting_re_evaluates_a_binding() {
+    let mut tree = Tree::new();
+    let first = tree.insert(Container, frame(0, 0, 20, 0));
+    let second = tree.insert(Container, frame(0, 0, 60, 0));
+    let child = tree.insert_child(first, Container, Frame::default());
+    let geometry = tree.geometry(child);
+    geometry
+        .width
+        .bind(move || geometry.container().width.get() / 2);
+    assert_eq!(tree.frame(child).width, 10);
+    tree.add(second, child);
+    assert_eq!(tree.frame(child).width, 30);
 }

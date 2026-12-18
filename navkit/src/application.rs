@@ -6,6 +6,11 @@
 //! once per event -- so a burst of keystrokes or a fast mouse drag costs a
 //! single frame.
 //!
+//! The order within one turn of the loop is fixed: dispatch the whole batch,
+//! run the reactive effects it queued, then paint.  Effects may change state
+//! and so must run before the frame is composed; nothing reactive runs during
+//! the paint itself.
+//!
 //! What a Python application did by subclassing, a Rust one does by
 //! implementing [`Hooks`]:
 //!
@@ -31,6 +36,7 @@ use std::future::Future;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
@@ -42,6 +48,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
 use crate::events::{Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
+use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
 use crate::terminal::{Terminal, TerminalDevice, from_crossterm};
@@ -284,6 +291,11 @@ impl<H: Hooks> Application<H> {
             .is_tty()
             .then(|| spawn_input_thread(self.context.sender.clone(), stop.clone()));
 
+        // An effect queued from outside a dispatch -- a timer callback, or a
+        // write to something that is not a widget -- has to be able to nudge
+        // a loop that is parked on the event queue.
+        let waker = self.context.waker();
+        set_wake(Some(Rc::new(move || waker.wake())));
         let outcome = CatchUnwind(Box::pin(async {
             let (width, height) = self.terminal.size();
             self.resize(width, height);
@@ -293,6 +305,7 @@ impl<H: Hooks> Application<H> {
         .await;
 
         self.context.running = false;
+        set_wake(None);
         stop.store(true, Ordering::Relaxed);
         if let Some(input) = input {
             let _ = input.join();
@@ -347,8 +360,10 @@ impl<H: Hooks> Application<H> {
     async fn main_loop(&mut self) -> io::Result<()> {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut hangup = signal(SignalKind::hangup())?;
+        flush_effects();
         self.render().await;
         while self.context.running {
+            arm_wake();
             tokio::select! {
                 message = self.receiver.recv() => self.receive(message),
                 _ = terminate.recv() => self.context.exit(),
@@ -361,6 +376,13 @@ impl<H: Hooks> Application<H> {
                     break;
                 };
                 self.receive(Some(message));
+            }
+            if self.context.running {
+                // Effects assign reactive values, so they belong here rather
+                // than inside the render: whatever they change is part of the
+                // frame about to be composed.  A failing reaction takes the
+                // application down the same way a failing handler does.
+                flush_effects();
             }
             if self.context.running && self.context.tree.is_dirty() {
                 self.render().await;
