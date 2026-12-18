@@ -20,15 +20,26 @@
 //! `geometry.width.bind(move || geometry.container().width.get() / 2)` --
 //! which is what markup compiles to and what makes a container able to place
 //! its children without a [`Widget::layout`] method at all.
+//!
+//! A widget's style is not assigned but derived, by the cascade in
+//! [`crate::stylesheet`]: the parent's resolved style (so appearance
+//! inherits), then the tree's stylesheet rules matching the widget, then the
+//! widget's own inline declarations.  Its name, classes, registered states
+//! and inline declarations are observable as well, so changing any of them --
+//! or replacing the sheet -- restyles exactly the widgets it concerns.
 
 use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
 use crate::events::{KeyEvent, MouseEvent};
-use crate::reactive::{Reactive, revision};
+use crate::reactive::{Computed, Reactive, revision};
 use crate::screen::Surface;
 use crate::style::{DEFAULT_STYLE, Style};
+use crate::stylesheet::{Declarations, PartRequest, STYLE_FIELDS, Stylable, Stylesheet, Value};
 
 new_key_type! {
     /// A handle to a widget in a [`Tree`].
@@ -38,6 +49,10 @@ new_key_type! {
 /// What every widget has -- its rectangle, its style and whether it is shown
 /// -- as plain values: what a widget is created with and what it is painted
 /// with.  [`Geometry`] holds the live, observable version.
+///
+/// Painted with, `style` is the resolved style.  Created with, it is the
+/// widget's inline style -- unless it is [`DEFAULT_STYLE`], which means
+/// nothing was authored and everything inherits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
     pub x: i32,
@@ -76,34 +91,195 @@ impl Frame {
     }
 }
 
-/// A widget's observable geometry: one reactive value per attribute.
+/// A widget's observable attributes: one reactive value per attribute, and
+/// the style derived from them.
 ///
 /// `Copy`, because it is only handles: a binding captures the geometry it
 /// reads from, and `parent` holds the parent's geometry, so an expression
 /// written in terms of the parent needs no access to the tree and is
 /// re-evaluated when the widget moves to a different one.
+///
+/// `style` is a [`Computed`], not a value to assign: author through
+/// `inline_style` or [`Geometry::merge_style`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
     pub x: Reactive<i32>,
     pub y: Reactive<i32>,
     pub width: Reactive<i32>,
     pub height: Reactive<i32>,
-    pub style: Reactive<Style>,
     pub visible: Reactive<bool>,
     pub parent: Reactive<Option<Geometry>>,
+    /// What `#name` matches.  Deliberately not a navml `id`, which is a
+    /// compile-time label with no run-time existence.
+    pub name: Reactive<String>,
+    /// What `.tag` matches.  Replaced, never changed in place -- use
+    /// [`Geometry::add_class`] and [`Geometry::remove_class`].
+    pub classes: Reactive<BTreeSet<String>>,
+    /// Declarations authored for this widget alone.  Partial: it overlays the
+    /// cascade property by property rather than replacing it, so it does not
+    /// stop the properties it leaves alone from being inherited.
+    pub inline_style: Reactive<Declarations>,
+    /// The sheet this widget resolves against: the tree's, shared by every
+    /// widget in it, so replacing it restyles the whole tree.
+    pub stylesheet: Reactive<Rc<Stylesheet>>,
+    /// Everything the cascade says about this widget: matching rules in
+    /// `(specificity, order)`, then the inline declarations on top.
+    pub declarations: Computed<Declarations>,
+    /// How this widget's own cells look, cascade and inheritance resolved.
+    pub style: Computed<Style>,
+    /// What a type selector matches, most specific first; see
+    /// [`Widget::type_names`].
+    type_names: Reactive<Vec<&'static str>>,
+    /// What `:state` matches; see [`Geometry::add_state`].
+    states: Reactive<Vec<(String, Reactive<bool>)>>,
+    part_styles: Computed<Rc<PartResolver>>,
+}
+
+/// The handles the cascade matches selectors against.  Split out of
+/// [`Geometry`] because the computeds inside a geometry need them before the
+/// geometry itself exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyleTarget {
+    type_names: Reactive<Vec<&'static str>>,
+    name: Reactive<String>,
+    classes: Reactive<BTreeSet<String>>,
+    states: Reactive<Vec<(String, Reactive<bool>)>>,
+    parent: Reactive<Option<Geometry>>,
+}
+
+impl Stylable for StyleTarget {
+    /// By type name, as CSS, Qt and Textual all do.  Every widget is a
+    /// `Widget`, the one base all of them share.
+    fn is_a(&self, type_name: &str) -> bool {
+        type_name == "Widget" || self.type_names.with(|names| names.contains(&type_name))
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        self.name.with(|own| own == name)
+    }
+
+    fn has_class(&self, class: &str) -> bool {
+        self.classes.with(|classes| classes.contains(class))
+    }
+
+    /// Only a registered state matches, and a registered state is reactive:
+    /// so a state that matches also restyles when it flips.
+    fn state(&self, state: &str) -> bool {
+        let found = self.states.with(|states| {
+            states
+                .iter()
+                .find(|(name, _)| name == state)
+                .map(|(_, on)| *on)
+        });
+        found.is_some_and(|on| on.get())
+    }
+
+    fn parent(&self) -> Option<StyleTarget> {
+        self.parent.get().map(|parent| parent.target())
+    }
+}
+
+impl Stylable for Geometry {
+    fn is_a(&self, type_name: &str) -> bool {
+        self.target().is_a(type_name)
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        self.target().has_name(name)
+    }
+
+    fn has_class(&self, class: &str) -> bool {
+        self.target().has_class(class)
+    }
+
+    fn state(&self, state: &str) -> bool {
+        self.target().state(state)
+    }
+
+    fn parent(&self) -> Option<Geometry> {
+        self.parent.get()
+    }
+}
+
+/// Resolves the parts a widget paints itself, memoising for as long as it
+/// lives -- which is until the sheet or the widget's own style changes.
+struct PartResolver {
+    sheet: Rc<Stylesheet>,
+    base: Style,
+    target: StyleTarget,
+    cache: RefCell<HashMap<(PartRequest, BTreeSet<String>), Style>>,
 }
 
 impl Geometry {
-    /// Observable values starting from `frame`, without a parent.
+    /// Observable values starting from `frame`, without a parent and with a
+    /// stylesheet of its own that says nothing.
     pub fn new(frame: Frame) -> Geometry {
+        Geometry::with_stylesheet(frame, stylesheet_value(Stylesheet::default()))
+    }
+
+    /// Observable values starting from `frame`, resolving against
+    /// `stylesheet` -- which is how a [`Tree`] hands every widget its sheet.
+    pub fn with_stylesheet(frame: Frame, stylesheet: Reactive<Rc<Stylesheet>>) -> Geometry {
+        let parent = Reactive::new(None::<Geometry>).named("Widget.parent");
+        let inline = if frame.style == DEFAULT_STYLE {
+            Declarations::new()
+        } else {
+            Declarations::from(frame.style)
+        };
+        let inline_style = Reactive::new(inline).named("Widget.inline_style");
+        let target = StyleTarget {
+            type_names: Reactive::new(Vec::new()).named("Widget.type_names"),
+            name: Reactive::new(String::new()).named("Widget.name"),
+            classes: Reactive::new(BTreeSet::new()).named("Widget.classes"),
+            states: Reactive::new(Vec::new()).named("Widget.states"),
+            parent,
+        };
+        let declarations = Computed::new(move || {
+            let mut resolved = stylesheet
+                .get()
+                .declarations_for(&target, &PartRequest::widget());
+            resolved.merge(&inline_style.get());
+            resolved
+        })
+        .named("Widget.declarations");
+        // Inherits by starting from the parent's style rather than from
+        // nothing, so a widget the sheet says nothing about looks like its
+        // container.  Only what something actually declared stops descending.
+        let style = Computed::new(move || {
+            let base = parent
+                .get()
+                .map_or(DEFAULT_STYLE, |parent| parent.style.get());
+            declarations.get().appearance(base)
+        })
+        .named("Widget.style");
+        let part_styles = Computed::with_equal(
+            move || {
+                Rc::new(PartResolver {
+                    sheet: stylesheet.get(),
+                    base: style.get(),
+                    target,
+                    cache: RefCell::new(HashMap::new()),
+                })
+            },
+            Rc::ptr_eq,
+        )
+        .named("Widget.part_styles");
         Geometry {
             x: Reactive::new(frame.x).named("Widget.x"),
             y: Reactive::new(frame.y).named("Widget.y"),
             width: Reactive::new(frame.width).named("Widget.width"),
             height: Reactive::new(frame.height).named("Widget.height"),
-            style: Reactive::new(frame.style).named("Widget.style"),
             visible: Reactive::new(frame.visible).named("Widget.visible"),
-            parent: Reactive::new(None).named("Widget.parent"),
+            parent,
+            name: target.name,
+            classes: target.classes,
+            inline_style,
+            stylesheet,
+            declarations,
+            style,
+            type_names: target.type_names,
+            states: target.states,
+            part_styles,
         }
     }
 
@@ -116,6 +292,17 @@ impl Geometry {
             height: self.height.get(),
             style: self.style.get(),
             visible: self.visible.get(),
+        }
+    }
+
+    /// The handles a selector is matched against.
+    pub fn target(&self) -> StyleTarget {
+        StyleTarget {
+            type_names: self.type_names,
+            name: self.name,
+            classes: self.classes,
+            states: self.states,
+            parent: self.parent,
         }
     }
 
@@ -133,15 +320,146 @@ impl Geometry {
         self.height.set(height);
     }
 
-    /// Take every value out of the reactive graph.
+    // -- style ---------------------------------------------------------------
+
+    /// Say what a type selector should match this widget by.
+    pub fn set_type_names(&self, names: Vec<&'static str>) {
+        self.type_names.set(names);
+    }
+
+    /// Let `:name` match while `on` is true.
+    ///
+    /// Python matched any attribute by name; a Rust widget says which of its
+    /// values are states.  Only reactive ones can be, which removes Python's
+    /// sharp edge of a plain attribute that matched but never restyled.
+    pub fn add_state(&self, name: &str, on: Reactive<bool>) {
+        self.states.update(|states| {
+            let mut states: Vec<_> = states
+                .iter()
+                .filter(|(existing, _)| existing != name)
+                .cloned()
+                .collect();
+            states.push((name.to_string(), on));
+            states
+        });
+    }
+
+    /// How a `part` this widget paints itself should look.
+    ///
+    /// The widget supplies the part's classes and state because it is the
+    /// only thing that knows them -- `part_style("row", &[], &[("selected",
+    /// index == cursor)])`.  Only states that are on count, so a flag can be
+    /// passed straight through.
+    ///
+    /// The widget's own live states go into the cache key rather than being
+    /// relied on as a dependency: a state naming only a part --
+    /// `Panel:active::row` with no widget-level `Panel:active` rule -- never
+    /// alters the widget's own style, so nothing would mark the resolver
+    /// stale when it flips.
+    pub fn part_style(&self, part: &str, classes: &[&str], states: &[(&str, bool)]) -> Style {
+        let resolver = self.part_styles.get();
+        let target = resolver.target;
+        let own: BTreeSet<String> = resolver
+            .sheet
+            .state_names()
+            .into_iter()
+            .filter(|state| target.state(state))
+            .collect();
+        let request = PartRequest {
+            part: Some(part.to_string()),
+            classes: classes.iter().map(|class| class.to_string()).collect(),
+            states: states
+                .iter()
+                .filter(|(_, on)| *on)
+                .map(|(state, _)| state.to_string())
+                .collect(),
+        };
+        let key = (request, own);
+        if let Some(style) = resolver.cache.borrow().get(&key) {
+            return *style;
+        }
+        let style = resolver
+            .sheet
+            .declarations_for(&target, &key.0)
+            .appearance(resolver.base);
+        resolver.cache.borrow_mut().insert(key, style);
+        style
+    }
+
+    /// A declaration that is not a `Style` field -- `border`, say.
+    ///
+    /// Unlike appearance these do **not** inherit: a border that descended
+    /// would hand a frame to every child of a framed widget.
+    pub fn style_property(&self, name: &str) -> Option<Value> {
+        if STYLE_FIELDS.contains(&name) {
+            return None;
+        }
+        self.declarations
+            .with(|declarations| declarations.get(name).cloned())
+    }
+
+    /// Tag this widget, so `.name` selectors match it.
+    pub fn add_class(&self, names: &[&str]) {
+        self.classes.update(|classes| {
+            let mut classes = classes.clone();
+            classes.extend(names.iter().map(|name| name.to_string()));
+            classes
+        });
+    }
+
+    pub fn remove_class(&self, names: &[&str]) {
+        self.classes.update(|classes| {
+            let mut classes = classes.clone();
+            for name in names {
+                classes.remove(*name);
+            }
+            classes
+        });
+    }
+
+    /// Overlay `declarations` onto whatever is already authored here.
+    ///
+    /// Merging rather than replacing is what makes this behave like the
+    /// DOM's `el.style`: setting a background leaves an already-authored
+    /// foreground alone.
+    pub fn merge_style(&self, declarations: &Declarations) {
+        self.inline_style.update(|inline| {
+            let mut merged = inline.clone();
+            merged.merge(declarations);
+            merged
+        });
+    }
+
+    /// Take every value out of the reactive graph.  The stylesheet is shared
+    /// with the tree and stays.
     pub fn dispose(&self) {
+        self.part_styles.dispose();
+        self.style.dispose();
+        self.declarations.dispose();
         for value in [self.x, self.y, self.width, self.height] {
             value.dispose();
         }
-        self.style.dispose();
         self.visible.dispose();
         self.parent.dispose();
+        self.name.dispose();
+        self.classes.dispose();
+        self.inline_style.dispose();
+        self.type_names.dispose();
+        self.states.dispose();
     }
+}
+
+/// A stylesheet as a reactive value.  Compared by identity: replacing the
+/// sheet restyles even when the new one happens to say the same.
+fn stylesheet_value(sheet: Stylesheet) -> Reactive<Rc<Stylesheet>> {
+    Reactive::with_equal(Rc::new(sheet), Rc::ptr_eq).named("Tree.stylesheet")
+}
+
+/// The last segment of a type's path, generics dropped: `Panel` for
+/// `navigator::Panel`.
+fn short_type_name(full: &'static str) -> &'static str {
+    let plain = full.split('<').next().unwrap_or(full);
+    plain.rsplit("::").next().unwrap_or(plain)
 }
 
 /// A rectangular, nestable piece of user interface.
@@ -174,6 +492,14 @@ pub trait Widget: Any {
     fn on_mouse(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &MouseEvent) -> bool {
         false
     }
+
+    /// The names a stylesheet type selector matches this widget by, most
+    /// specific first.  The default is the type's own name; a widget standing
+    /// in for a subclass of another adds that one's name after its own, as
+    /// Python matched along the class hierarchy.  `Widget` always matches.
+    fn type_names(&self) -> Vec<&'static str> {
+        vec![short_type_name(std::any::type_name::<Self>())]
+    }
 }
 
 /// A widget with no behaviour of its own: a container.
@@ -190,18 +516,45 @@ struct Node {
 }
 
 /// The arena all widgets live in.
-#[derive(Default)]
 pub struct Tree {
     nodes: SlotMap<WidgetId, Node>,
     root: Option<WidgetId>,
     dirty: bool,
     /// The reactive revision the last frame was painted at.
     clean_revision: u64,
+    /// The sheet every widget in the tree resolves against.  Observable,
+    /// which is what makes loading a theme restyle the tree: each widget's
+    /// style is derived from this, so replacing it marks all of them stale.
+    stylesheet: Reactive<Rc<Stylesheet>>,
+}
+
+impl Default for Tree {
+    fn default() -> Tree {
+        Tree {
+            nodes: SlotMap::default(),
+            root: None,
+            dirty: false,
+            clean_revision: 0,
+            stylesheet: stylesheet_value(Stylesheet::default()),
+        }
+    }
 }
 
 impl Tree {
     pub fn new() -> Tree {
         Tree::default()
+    }
+
+    // -- style --------------------------------------------------------------
+
+    /// Restyle the whole tree against `sheet`.
+    pub fn set_stylesheet(&self, sheet: Stylesheet) {
+        self.stylesheet.set(Rc::new(sheet));
+    }
+
+    /// The sheet the tree resolves against.
+    pub fn stylesheet(&self) -> Rc<Stylesheet> {
+        self.stylesheet.get()
     }
 
     // -- tree ---------------------------------------------------------------
@@ -218,8 +571,9 @@ impl Tree {
         frame: Frame,
         make: impl FnOnce(Geometry) -> W,
     ) -> WidgetId {
-        let geometry = Geometry::new(frame);
+        let geometry = Geometry::with_stylesheet(frame, self.stylesheet);
         let widget = make(geometry);
+        geometry.set_type_names(widget.type_names());
         self.nodes.insert(Node {
             parent: None,
             children: Vec::new(),

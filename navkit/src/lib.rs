@@ -9,6 +9,7 @@ pub mod events;
 pub mod reactive;
 pub mod screen;
 pub mod style;
+pub mod stylesheet;
 pub mod terminal;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -18,5 +19,6 @@ pub use application::{AppContext, Application, Hooks, Waker};
 pub use events::{Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent};
 pub use screen::{ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};
+pub use stylesheet::{Declarations, Stylesheet, StylesheetError};
 pub use terminal::{Terminal, TerminalDevice};
 pub use widget::{Container, Frame, Tree, Widget, WidgetId};

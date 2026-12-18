@@ -9,8 +9,8 @@ use navkit::events::{MouseAction, MouseButton};
 use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::{
-    Application, Container, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style, Surface, Tree,
-    Widget, WidgetId,
+    Application, Container, Declarations, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style,
+    Surface, Tree, Widget, WidgetId,
 };
 
 fn frame(x: i32, y: i32, width: i32, height: i32) -> Frame {
@@ -214,6 +214,8 @@ fn widgets_keep_their_style() {
         ..DEFAULT_STYLE
     };
     let mut tree = Tree::new();
+    // A whole Style inline is the seven declarations it makes, so it resolves
+    // back to itself -- there is no stylesheet here to cascade under it.
     let widget = tree.insert(Container, Frame::styled(style));
     assert_eq!(tree.frame(widget).style, style);
 }
@@ -253,7 +255,9 @@ fn a_style_assigned_the_same_value_asks_for_no_repaint() {
     let geometry = app.context.tree.geometry(root);
     run_app(
         &mut app,
-        vec![Action::call(move |_| geometry.style.set(style))],
+        vec![Action::call(move |_| {
+            geometry.inline_style.set(Declarations::from(style))
+        })],
     )
     .unwrap();
     assert_eq!(recording(&app.context.tree, root).renders.get(), 1); // an equal style is not a change

@@ -51,6 +51,7 @@ use crate::events::{Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
+use crate::stylesheet::Stylesheet;
 use crate::terminal::{Terminal, TerminalDevice, from_crossterm};
 use crate::widget::{Tree, WidgetId};
 
@@ -217,6 +218,14 @@ impl<H: Hooks> Application<H> {
 
     pub fn with_background(mut self, background: Style) -> Self {
         self.background = background;
+        self
+    }
+
+    /// The sheet every widget in the tree resolves against.  Replace it later
+    /// with `context.tree.set_stylesheet` -- loading a theme -- and the whole
+    /// tree restyles.
+    pub fn with_stylesheet(self, sheet: Stylesheet) -> Self {
+        self.context.tree.set_stylesheet(sheet);
         self
     }
 

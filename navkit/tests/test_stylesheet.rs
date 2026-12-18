@@ -1,0 +1,622 @@
+//! The stylesheet language and its lookup engine.
+//!
+//! The parsing tests pin the grammar; the resolution tests pin the channels a
+//! widget's style can come from and the order they sit in.  Where a test
+//! exists because a design decision could plausibly have gone the other way,
+//! it says so.
+//!
+//! Python's `test_a_state_on_a_plain_attribute_matches_but_does_not_restyle`
+//! pinned a sharp edge Rust does not have: a state is a registered reactive
+//! value, so it is replaced by a test that an unregistered name never
+//! matches.
+
+use navkit::reactive::Reactive;
+use navkit::style::{Color, DEFAULT_STYLE, Style};
+use navkit::stylesheet::{
+    Declarations, PartRequest, Stylesheet, Value, load, parse, parse_source, register_property,
+};
+use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
+use navkit::widget::Geometry;
+use navkit::{Application, Frame, Tree, Widget, WidgetId};
+
+/// Matched by name, so the type has to be called this.  [`panel`] registers
+/// an `active` state for it, which is what makes `Panel:active` both match
+/// and restyle.
+struct Panel;
+
+impl Widget for Panel {}
+
+/// Stands in for a subclass of `Panel`.
+struct Special;
+
+impl Widget for Special {
+    fn type_names(&self) -> Vec<&'static str> {
+        vec!["Special", "Panel"]
+    }
+}
+
+struct Label;
+
+impl Widget for Label {}
+
+struct Manager;
+
+impl Widget for Manager {}
+
+/// Parse `text`, which must be valid.  Registers the one widget property
+/// these tests use first, as the Python module did on import.
+fn sheet(text: &str) -> Stylesheet {
+    register_property(&["border"]);
+    parse(text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn color(index: u8) -> Value {
+    Value::Color(Some(Color::Indexed(index)))
+}
+
+/// A style with only the colours set, by palette index.
+fn colors(fg: Option<u8>, bg: Option<u8>) -> Style {
+    Style {
+        fg: fg.map(Color::Indexed),
+        bg: bg.map(Color::Indexed),
+        ..DEFAULT_STYLE
+    }
+}
+
+/// A `Panel` in `tree`, with its `active` state registered.
+fn panel(tree: &mut Tree) -> (WidgetId, Reactive<bool>) {
+    let active = Reactive::new(false);
+    let id = tree.insert_with(Frame::default(), |geometry| {
+        geometry.add_state("active", active);
+        Panel
+    });
+    (id, active)
+}
+
+fn panel_under(tree: &mut Tree, parent: WidgetId) -> WidgetId {
+    let (id, _) = panel(tree);
+    tree.add(parent, id);
+    id
+}
+
+/// An empty tree resolving against `text`.
+fn tree_with(text: &str) -> Tree {
+    let tree = Tree::new();
+    tree.set_stylesheet(sheet(text));
+    tree
+}
+
+fn declarations_of(sheet: &Stylesheet, geometry: Geometry) -> Declarations {
+    sheet.declarations_for(&geometry, &PartRequest::widget())
+}
+
+// -- parsing ------------------------------------------------------------------
+
+#[test]
+fn a_rule_is_selector_and_declarations() {
+    let sheet = sheet("Panel { fg: white; bg: blue }");
+    assert_eq!(sheet.rules.len(), 1);
+    assert_eq!(
+        sheet.rules[0].declarations,
+        Declarations::from([("fg", color(15)), ("bg", color(4))])
+    );
+}
+
+#[test]
+fn every_colour_form_lands_on_the_existing_color_type() {
+    let sheet = sheet(
+        "A { fg: light_cyan } B { fg: 33 } C { fg: #0088ff } \
+         D { fg: rgb(0, 136, 255) } E { fg: default } F { bold: true }",
+    );
+    let found: Vec<Declarations> = sheet
+        .rules
+        .into_iter()
+        .map(|rule| rule.declarations)
+        .collect();
+    let rgb = Value::Color(Some(Color::Rgb(0, 136, 255)));
+    assert_eq!(
+        found,
+        [
+            Declarations::from([("fg", color(14))]),
+            Declarations::from([("fg", color(33))]),
+            Declarations::from([("fg", rgb.clone())]),
+            Declarations::from([("fg", rgb)]),
+            Declarations::from([("fg", Value::Color(None))]),
+            Declarations::from([("bold", Value::Flag(true))]),
+        ]
+    );
+}
+
+#[test]
+fn comments_do_not_disturb_line_numbers() {
+    let sheet = sheet("/* a\n   comment */\nPanel { fg: white }");
+    assert_eq!(sheet.rules[0].line, 3);
+}
+
+#[test]
+fn a_comment_may_hold_any_text() {
+    let sheet = sheet("/* ünïcödé — ✓ */ Panel { fg: white }");
+    assert_eq!(sheet.rules.len(), 1);
+}
+
+#[test]
+fn a_group_shares_its_declarations() {
+    let sheet = sheet("MenuBar, KeyBar { bg: cyan }");
+    assert_eq!(sheet.rules.len(), 2);
+    assert!(
+        sheet
+            .rules
+            .iter()
+            .all(|rule| rule.declarations == Declarations::from([("bg", color(6))]))
+    );
+}
+
+#[test]
+fn bad_input_fails_with_a_line() {
+    register_property(&["border"]);
+    let cases = [
+        ("P { bordr: red }", "unknown property"),
+        ("P { fg: mauve }", "cannot read value"),
+        ("P { fg red }", "not a declaration"),
+        ("P { fg: 300 }", "above 255"),
+        ("P { fg: $nope }", "undefined variable"),
+        (
+            "$a: $b; $b: $a; P { fg: red }",
+            "defined in terms of itself",
+        ),
+        ("P > { fg: red }", "ends with '>'"),
+        ("A::row B { fg: red }", "only appear on the last compound"),
+        ("P { fg: red } stray", "stray text"),
+        ("P { fg: rgb(0, 0, 300) }", "channel above 255"),
+        (", P { fg: red }", "empty selector in a group"),
+        ("P::a::b { fg: red }", "more than one part"),
+        ("P-x { fg: red }", "cannot read selector"),
+    ];
+    for (source, expected) in cases {
+        let error = parse_source(source, "scheme.nss", 0).expect_err(source);
+        let text = error.to_string();
+        assert!(text.contains(expected), "{source}: {text}");
+        assert!(text.starts_with("scheme.nss:"), "{source}: {text}");
+    }
+}
+
+#[test]
+fn default_is_only_meaningful_on_a_colour() {
+    // A flag turns off with `false`; allowing `default` would put nothing
+    // into a field that has to be on or off.
+    let error = parse("P { dim: default }").expect_err("refused");
+    assert!(
+        error.to_string().contains("only meaningful on fg and bg"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_value_has_to_suit_its_field() {
+    // Stricter than Python, which stored `True` as a colour or `1` as a flag
+    // and left sgr() to make what it could of them: a Style field here is
+    // typed, so a mismatch is refused with the line it is on.
+    for source in ["P { fg: true }", "P { bold: red }", "P { bold: 1 }"] {
+        let error = parse(source).expect_err(source);
+        assert!(
+            error.to_string().contains("cannot read value"),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_widget_property_takes_a_keyword_a_number_or_a_flag() {
+    let sheet = sheet("P { border: double } Q { border: 2 } R { border: false }");
+    let found: Vec<Option<Value>> = sheet
+        .rules
+        .iter()
+        .map(|rule| rule.declarations.get("border").cloned())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Some(Value::Keyword("double".to_string())),
+            Some(Value::Number(2)),
+            Some(Value::Flag(false)),
+        ]
+    );
+}
+
+// -- specificity --------------------------------------------------------------
+
+#[test]
+fn specificity_columns_do_not_add() {
+    let sheet = sheet("#a { fg: red } .b.c.d.e.f { fg: blue }");
+    let (by_name, by_classes) = (&sheet.rules[0], &sheet.rules[1]);
+    assert!(by_name.selector.specificity() > by_classes.selector.specificity());
+}
+
+#[test]
+fn a_part_counts_as_a_type() {
+    let sheet = sheet("Panel:active::row.selected { fg: red }");
+    assert_eq!(sheet.rules[0].selector.specificity(), (0, 2, 2));
+}
+
+#[test]
+fn the_cascade_is_per_property_not_per_rule() {
+    // The name rule wins overall, yet fg still comes from the state rule
+    // because the winner never mentioned fg.  A per-rule cascade would drop
+    // it.
+    let sheet = sheet("Panel { fg: cyan; bg: blue } Panel:active { fg: white } #p { bg: red }");
+    let mut tree = Tree::new();
+    let (id, active) = panel(&mut tree);
+    tree.geometry(id).name.set("p".to_string());
+    active.set(true);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::from([("fg", color(15)), ("bg", color(1))])
+    );
+}
+
+#[test]
+fn a_later_rule_wins_an_equal_specificity_tie() {
+    let sheet = sheet("Panel { fg: red } Panel { fg: blue }");
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::from([("fg", color(4))])
+    );
+}
+
+// -- selectors ----------------------------------------------------------------
+
+#[test]
+fn a_type_selector_matches_subclasses() {
+    let mut tree = Tree::new();
+    let special = tree.insert(Special, Frame::default());
+    assert_eq!(
+        declarations_of(&sheet("Panel { fg: red }"), tree.geometry(special)),
+        Declarations::from([("fg", color(1))])
+    );
+}
+
+#[test]
+fn every_widget_is_a_widget() {
+    let mut tree = Tree::new();
+    let label = tree.insert(Label, Frame::default());
+    assert_eq!(
+        declarations_of(&sheet("Widget { fg: red }"), tree.geometry(label)),
+        Declarations::from([("fg", color(1))])
+    );
+}
+
+#[test]
+fn a_child_combinator_does_not_match_a_grandchild() {
+    let sheet = sheet("Manager > Panel { fg: red }");
+    let mut tree = Tree::new();
+    let root = tree.insert(Manager, Frame::default());
+    let child = panel_under(&mut tree, root);
+    let middle = panel_under(&mut tree, root);
+    let grandchild = panel_under(&mut tree, middle);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(child)),
+        Declarations::from([("fg", color(1))])
+    );
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(grandchild)),
+        Declarations::new()
+    );
+}
+
+#[test]
+fn a_descendant_combinator_does_match_a_grandchild() {
+    let sheet = sheet("Manager Panel { fg: red }");
+    let mut tree = Tree::new();
+    let root = tree.insert(Manager, Frame::default());
+    let middle = panel_under(&mut tree, root);
+    let grandchild = panel_under(&mut tree, middle);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(grandchild)),
+        Declarations::from([("fg", color(1))])
+    );
+}
+
+#[test]
+fn a_state_matches_while_it_is_on() {
+    let sheet = sheet("Panel:active { fg: red }");
+    let mut tree = Tree::new();
+    let (id, active) = panel(&mut tree);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::new()
+    );
+    active.set(true);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::from([("fg", color(1))])
+    );
+}
+
+#[test]
+fn a_state_that_is_not_registered_never_matches() {
+    let mut tree = tree_with("Label:busy { fg: red }");
+    let label = tree.insert(Label, Frame::default());
+    assert_eq!(tree.frame(label).style.fg, None);
+}
+
+#[test]
+fn a_part_is_only_matched_when_it_is_asked_for() {
+    let sheet = sheet("Panel { fg: cyan } Panel::row { fg: white }");
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        declarations_of(&sheet, geometry),
+        Declarations::from([("fg", color(6))])
+    );
+    assert_eq!(
+        sheet.declarations_for(&geometry, &PartRequest::part("row")),
+        Declarations::from([("fg", color(15))])
+    );
+}
+
+// -- variables ----------------------------------------------------------------
+
+#[test]
+fn a_variable_is_substituted() {
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        declarations_of(&sheet("$a: cyan; P { fg: $a }"), geometry),
+        Declarations::new()
+    );
+    assert_eq!(
+        declarations_of(&sheet("$a: cyan; Panel { fg: $a }"), geometry),
+        Declarations::from([("fg", color(6))])
+    );
+}
+
+#[test]
+fn a_variable_may_name_another() {
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    let sheet = sheet("$blue: blue; $surface: $blue; Panel { bg: $surface }");
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::from([("bg", color(4))])
+    );
+}
+
+#[test]
+fn a_later_sheet_redefines_a_variable_the_first_ones_rules_use() {
+    // This is the whole theming mechanism: a theme redefines names rather
+    // than forking every rule, and load order alone decides.
+    let default = "$accent: cyan; Panel { fg: $accent }";
+    let sheet = load(&[
+        ("default.nss", default),
+        ("dark.nss", "$accent: light_cyan;"),
+    ])
+    .unwrap();
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::from([("fg", color(14))])
+    );
+}
+
+// -- resolution on a widget ---------------------------------------------------
+
+#[test]
+fn appearance_inherits_from_the_parent() {
+    let mut tree = tree_with("Manager { fg: white; bg: blue }");
+    let root = tree.insert(Manager, Frame::default());
+    let label = tree.insert_child(root, Label, Frame::default());
+    assert_eq!(tree.frame(label).style, colors(Some(15), Some(4)));
+}
+
+#[test]
+fn a_widget_property_does_not_inherit() {
+    // An inherited border would hand a frame to every child of a framed
+    // widget, which is why the split sits at the Style boundary.
+    let mut tree = tree_with("Panel { border: double }");
+    let (root, _) = panel(&mut tree);
+    let label = tree.insert_child(root, Label, Frame::default());
+    assert_eq!(
+        tree.geometry(root).style_property("border"),
+        Some(Value::Keyword("double".to_string()))
+    );
+    assert_eq!(tree.geometry(label).style_property("border"), None);
+}
+
+#[test]
+fn inline_declarations_are_partial_and_beat_every_rule() {
+    let mut tree = tree_with("Panel { fg: cyan; bg: blue }");
+    let (root, _) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    geometry
+        .inline_style
+        .set(Declarations::parse("bg: red").unwrap());
+    assert_eq!(geometry.style.get(), colors(Some(6), Some(1))); // fg survives from the rule
+}
+
+#[test]
+fn an_inline_declaration_does_not_block_inheritance() {
+    let mut tree = tree_with("Manager { fg: white; bg: blue }");
+    let root = tree.insert(Manager, Frame::default());
+    let label = tree.insert_child(root, Label, Frame::default());
+    tree.geometry(label)
+        .inline_style
+        .set(Declarations::parse("bg: red").unwrap());
+    // Only bg stops descending; a whole-Style inline would have cut the chain.
+    assert_eq!(tree.frame(label).style, colors(Some(15), Some(1)));
+}
+
+#[test]
+fn merge_style_keeps_what_was_already_authored() {
+    let geometry = Geometry::new(Frame::default());
+    geometry
+        .inline_style
+        .set(Declarations::parse("bg: blue").unwrap());
+    geometry.merge_style(&Declarations::parse("fg: white").unwrap());
+    assert_eq!(geometry.style.get(), colors(Some(15), Some(4)));
+}
+
+#[test]
+fn a_widget_outside_a_tree_still_resolves() {
+    let geometry = Geometry::new(Frame::default());
+    assert!(geometry.stylesheet.get().rules.is_empty());
+    geometry
+        .inline_style
+        .set(Declarations::parse("fg: red").unwrap());
+    assert_eq!(geometry.style.get(), colors(Some(1), None));
+}
+
+// -- parts --------------------------------------------------------------------
+
+#[test]
+fn a_part_inherits_from_its_owner() {
+    let mut tree = tree_with("Panel { fg: cyan; bg: blue } Panel::row { fg: white }");
+    let (root, _) = panel(&mut tree);
+    assert_eq!(
+        tree.geometry(root).part_style("row", &[], &[]),
+        colors(Some(15), Some(4))
+    );
+}
+
+#[test]
+fn a_part_takes_its_state_from_the_widget() {
+    let mut tree =
+        tree_with("Panel::row { fg: white } Panel::row:selected { fg: black; bg: cyan }");
+    let (root, _) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    assert_eq!(
+        geometry.part_style("row", &[], &[("selected", false)]),
+        colors(Some(15), None)
+    );
+    assert_eq!(
+        geometry.part_style("row", &[], &[("selected", true)]),
+        colors(Some(0), Some(6))
+    );
+}
+
+#[test]
+fn a_part_takes_its_classes_from_the_widget() {
+    let mut tree = tree_with("Panel::row.directory { bold: true }");
+    let (root, _) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    assert!(!geometry.part_style("row", &[], &[]).bold);
+    assert!(geometry.part_style("row", &["directory"], &[]).bold);
+}
+
+#[test]
+fn a_part_state_composes_with_the_owners_state() {
+    let mut tree = tree_with("Panel:active::row:selected { fg: red }");
+    let (root, active) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    geometry.part_style("row", &[], &[("selected", true)]);
+    active.set(true);
+    assert_eq!(
+        geometry.part_style("row", &[], &[("selected", true)]),
+        colors(Some(1), None)
+    );
+}
+
+// -- reactivity ---------------------------------------------------------------
+
+#[test]
+fn changing_a_class_restyles_the_widget() {
+    let mut tree = tree_with("Panel.wide { fg: red }");
+    let (root, _) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    assert_eq!(geometry.style.get().fg, None);
+    geometry.add_class(&["wide"]);
+    assert_eq!(geometry.style.get().fg, Some(Color::Indexed(1)));
+    geometry.remove_class(&["wide"]);
+    assert_eq!(geometry.style.get().fg, None);
+}
+
+#[test]
+fn replacing_the_sheet_restyles_the_whole_tree() {
+    let default = "$accent: cyan; Manager { fg: $accent }";
+    let mut tree = tree_with(default);
+    let root = tree.insert(Manager, Frame::default());
+    let label = tree.insert_child(root, Label, Frame::default());
+    assert_eq!(tree.frame(label).style.fg, Some(Color::Indexed(6)));
+    tree.set_stylesheet(load(&[("d.nss", default), ("t.nss", "$accent: light_cyan;")]).unwrap());
+    assert_eq!(tree.frame(label).style.fg, Some(Color::Indexed(14)));
+}
+
+#[test]
+fn a_style_read_before_the_sheet_arrives_still_picks_it_up() {
+    // The sheet is observable precisely so this recovers; held in a plain
+    // field, the widget would have memoised "no stylesheet".
+    let mut tree = Tree::new();
+    let (root, _) = panel(&mut tree);
+    assert_eq!(tree.frame(root).style.fg, None);
+    tree.set_stylesheet(sheet("Panel { fg: red }"));
+    assert_eq!(tree.frame(root).style.fg, Some(Color::Indexed(1)));
+}
+
+/// An application on a fake terminal resolving against `text`, whose root is
+/// a `RecordingWidget`.
+fn recording_application(terminal: &FakeTerminal, text: &str) -> (Application<NoHooks>, WidgetId) {
+    let mut app = Application::new(NoHooks)
+        .with_terminal(terminal.clone())
+        .with_stylesheet(sheet(text));
+    let root = app.context.tree.insert(
+        RecordingWidget {
+            fill: Some(' '),
+            ..RecordingWidget::default()
+        },
+        Frame::default(),
+    );
+    app.set_root(Some(root));
+    (app, root)
+}
+
+#[test]
+fn restyling_costs_one_frame() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = recording_application(&terminal, "Widget { fg: red } .wide { bg: blue }");
+    let geometry = app.context.tree.geometry(root);
+    run_app(
+        &mut app,
+        vec![Action::call(move |_| geometry.add_class(&["wide"]))],
+    )
+    .unwrap();
+    // The initial paint, then one more for the class change -- not one per
+    // widget and not one per reactive hop.
+    let widget = app.context.tree.get::<RecordingWidget>(root).unwrap();
+    assert_eq!(widget.renders.get(), 2);
+    assert_eq!(terminal.state().frames.len(), 2);
+}
+
+#[test]
+fn an_unchanged_resolution_paints_nothing() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = recording_application(&terminal, "Widget { fg: red }");
+    let geometry = app.context.tree.geometry(root);
+    run_app(
+        &mut app,
+        vec![Action::call(move |_| geometry.add_class(&["irrelevant"]))],
+    )
+    .unwrap();
+    // The class changed, so a frame is composed -- but the resolved style did
+    // not, so the diff has nothing to send.
+    assert_eq!(terminal.state().frames.len(), 1);
+}
+
+#[test]
+fn the_part_resolver_is_rebuilt_when_the_sheet_changes() {
+    let mut tree = tree_with("Panel::row { fg: cyan }");
+    let (root, _) = panel(&mut tree);
+    let geometry = tree.geometry(root);
+    assert_eq!(
+        geometry.part_style("row", &[], &[]).fg,
+        Some(Color::Indexed(6))
+    );
+    tree.set_stylesheet(sheet("Panel::row { fg: white }"));
+    assert_eq!(
+        geometry.part_style("row", &[], &[]).fg,
+        Some(Color::Indexed(15))
+    );
+}

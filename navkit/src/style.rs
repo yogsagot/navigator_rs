@@ -4,8 +4,7 @@
 //! It knows how to emit itself as an SGR escape sequence; nothing else in
 //! navkit writes colour codes by hand.
 //!
-//! The stylesheet library and its lookup engine will grow on top of this
-//! module; for now this is only the value type they will resolve to.
+//! [`crate::stylesheet`] resolves `.nss` rules to these values.
 
 use std::fmt::Write;
 
