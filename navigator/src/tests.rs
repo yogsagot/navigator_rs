@@ -17,7 +17,7 @@ use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
 use navkit::terminal::encode_key;
 use navkit::testing::{Action, FakeTerminal, key, run_app, settle};
-use navkit::widget::Geometry;
+use navkit::widget::{BORDER, Geometry};
 use navkit::{
     Application, Frame, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget, WidgetId,
 };
@@ -525,13 +525,13 @@ fn the_border_comes_from_the_sheet_not_from_active() {
     let (panel, geometry) = panel(&root);
     panel.active.set(true);
     assert_eq!(
-        geometry.style_property("border"),
-        Some(Value::Keyword("double".to_string()))
+        geometry.property(&BORDER),
+        Value::Keyword("double".to_string())
     );
     geometry.set_stylesheet(with_theme("Panel:active { border: single }"));
     assert_eq!(
-        geometry.style_property("border"),
-        Some(Value::Keyword("single".to_string()))
+        geometry.property(&BORDER),
+        Value::Keyword("single".to_string())
     );
     assert!(row(&painted(&panel, geometry), 0).starts_with('┌'));
 }
@@ -1025,11 +1025,31 @@ fn a_sheet_may_refuse_icons_on_a_terminal_that_could_draw_them() {
         .set_stylesheet(with_theme("Panel { icons: none }"));
     settle();
     assert_eq!(
-        panel.geometry.style_property("icons"),
-        Some(Value::Keyword("none".to_string()))
+        panel.geometry.property(&Panel::ICONS),
+        Value::Keyword("none".to_string())
     );
     assert!(!panel.show_icons());
     assert_eq!(panel.gutter(), 0);
+}
+
+/// `icons: mone` used to mean icons-on, since the read site only tested for
+/// `none`.  The declaration on `Panel` is what closes that.
+#[test]
+fn a_misspelled_icons_value_fails_at_the_sheet_and_not_silently() {
+    let bad = |text| {
+        load_scheme(
+            "default",
+            &[Source::Text {
+                name: "bad.nss",
+                text,
+            }],
+        )
+    };
+    let error = bad("Panel { icons: mone }").unwrap_err();
+    assert!(error.contains("not a valid icons"), "{error}");
+    assert!(error.contains("bad.nss:1"), "{error}");
+    // The spelling it was reaching for still loads.
+    bad("Panel { icons: none }").unwrap();
 }
 
 #[test]

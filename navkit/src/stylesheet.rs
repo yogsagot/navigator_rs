@@ -28,12 +28,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use crate::style::{Color, Style};
 
 /// Every declaration key that ends up inside a [`Style`].  Anything else a
-/// sheet declares is a widget property -- see [`register_property`].
+/// sheet declares is a widget property -- see [`StyleProperty`].
 pub const STYLE_FIELDS: [&str; 7] = ["fg", "bg", "bold", "dim", "italic", "underline", "reverse"];
 
 /// The `Style` fields that hold a colour; the rest are flags.
@@ -59,30 +59,357 @@ pub const COLOR_NAMES: [(&str, u8); 16] = [
     ("white", 15),
 ];
 
+/// The type of a widget property's value, as a sheet spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyKind {
+    /// `true` or `false`.
+    Flag,
+    /// A number.
+    Number,
+    /// A bare word.
+    Keyword,
+}
+
+impl PropertyKind {
+    fn of(value: &Value) -> Option<PropertyKind> {
+        match value {
+            Value::Flag(_) => Some(PropertyKind::Flag),
+            Value::Number(_) => Some(PropertyKind::Number),
+            Value::Keyword(_) => Some(PropertyKind::Keyword),
+            Value::Color(_) => None,
+        }
+    }
+
+    fn named(self) -> &'static str {
+        match self {
+            PropertyKind::Flag => "true or false",
+            PropertyKind::Number => "a number",
+            PropertyKind::Keyword => "a keyword",
+        }
+    }
+}
+
+/// What a sheet is allowed to *say* about one widget property.
+///
+/// Not what it means, and not what it falls back to.  A default belongs to the
+/// widget that declared it, and two widgets may sensibly disagree about one --
+/// a dialog framed `double` where a plain widget is framed `single` -- while
+/// both accept exactly the same four words from a sheet.  The registry is
+/// global, so it holds only the half every declaration of a key has to agree
+/// on.  `kind` of `None` means nothing was said about the type, which is what
+/// the bare [`register_property`] leaves behind.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PropertySpec {
+    pub kind: Option<PropertyKind>,
+    pub values: Option<BTreeSet<String>>,
+}
+
+impl fmt::Display for PropertySpec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.values, self.kind) {
+            (Some(values), _) => {
+                write!(
+                    formatter,
+                    "{}",
+                    values.iter().cloned().collect::<Vec<_>>().join(" | ")
+                )
+            }
+            (None, Some(kind)) => write!(formatter, "{}", kind.named()),
+            (None, None) => write!(formatter, "anything"),
+        }
+    }
+}
+
+/// A widget property's default, in a form a `const` can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyDefault {
+    Flag(bool),
+    Number(u64),
+    Keyword(&'static str),
+}
+
+impl PropertyDefault {
+    fn kind(self) -> PropertyKind {
+        match self {
+            PropertyDefault::Flag(_) => PropertyKind::Flag,
+            PropertyDefault::Number(_) => PropertyKind::Number,
+            PropertyDefault::Keyword(_) => PropertyKind::Keyword,
+        }
+    }
+
+    /// The default as the cascade would have answered it.
+    pub fn value(self) -> Value {
+        match self {
+            PropertyDefault::Flag(flag) => Value::Flag(flag),
+            PropertyDefault::Number(number) => Value::Number(number),
+            PropertyDefault::Keyword(word) => Value::Keyword(word.to_string()),
+        }
+    }
+}
+
+/// A declaration about a widget that [`Style`] cannot hold.
+///
+/// A border character set is the first of them: it produces no SGR sequence
+/// and is meaningless for the overwhelming majority of cells, so it is an
+/// input to a drawing operation rather than an appearance a cell can carry.
+/// It is still stylable, and this is how a widget says so, beside the widget
+/// that reads it:
+///
+/// ```
+/// use navkit::stylesheet::StyleProperty;
+///
+/// pub const ICONS: StyleProperty = StyleProperty::keyword("icons", "auto", &["auto", "none"]);
+/// ```
+///
+/// Three facts -- the name, the default, and the vocabulary -- are one line.
+/// The type is the default's own: [`StyleProperty::number`] takes a number,
+/// [`StyleProperty::flag`] a flag, [`StyleProperty::keyword`] a word, which a
+/// list of `values` narrows to a fixed vocabulary.  The parser checks both
+/// halves where the declaration is read, with its `.nss` line.
+///
+/// Python registers one when its class is defined; Rust has no such moment, so
+/// [`StyleProperty::register`] is called before a sheet that names it is
+/// parsed -- navkit's own [`crate::widget::BORDER`] is registered from the
+/// start.  [`crate::Geometry::property`] reads one: the cascade's answer, or
+/// the default.  There is no way to assign one, because a stylable property
+/// is authored in a sheet or with `merge_style` and nowhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyleProperty {
+    pub name: &'static str,
+    pub default: PropertyDefault,
+    pub values: Option<&'static [&'static str]>,
+}
+
+impl StyleProperty {
+    /// A word from `values`.  A default outside its own vocabulary panics --
+    /// at compile time when this initialises a `const`:
+    ///
+    /// ```compile_fail
+    /// use navkit::stylesheet::StyleProperty;
+    ///
+    /// const BORDER: StyleProperty = StyleProperty::keyword("border", "dotted", &["single", "double"]);
+    /// ```
+    pub const fn keyword(
+        name: &'static str,
+        default: &'static str,
+        values: &'static [&'static str],
+    ) -> StyleProperty {
+        let mut index = 0;
+        let mut found = false;
+        while index < values.len() {
+            if const_str_equal(values[index], default) {
+                found = true;
+            }
+            index += 1;
+        }
+        assert!(found, "default is not one of the values declared with it");
+        StyleProperty {
+            name,
+            default: PropertyDefault::Keyword(default),
+            values: Some(values),
+        }
+    }
+
+    /// Any word.
+    pub const fn any_keyword(name: &'static str, default: &'static str) -> StyleProperty {
+        StyleProperty {
+            name,
+            default: PropertyDefault::Keyword(default),
+            values: None,
+        }
+    }
+
+    pub const fn number(name: &'static str, default: u64) -> StyleProperty {
+        StyleProperty {
+            name,
+            default: PropertyDefault::Number(default),
+            values: None,
+        }
+    }
+
+    pub const fn flag(name: &'static str, default: bool) -> StyleProperty {
+        StyleProperty {
+            name,
+            default: PropertyDefault::Flag(default),
+            values: None,
+        }
+    }
+
+    /// The same property with another default -- what a widget wanting
+    /// another frame than the kit's declares.  The vocabulary stays, so the
+    /// two registrations agree.
+    pub const fn with_default(self, default: &'static str) -> StyleProperty {
+        match self.values {
+            Some(values) => StyleProperty::keyword(self.name, default, values),
+            None => StyleProperty::any_keyword(self.name, default),
+        }
+    }
+
+    /// What every declaration of this name has to agree on.
+    pub fn spec(&self) -> PropertySpec {
+        PropertySpec {
+            kind: Some(self.default.kind()),
+            values: self
+                .values
+                .map(|values| values.iter().map(|value| value.to_string()).collect()),
+        }
+    }
+
+    /// Let sheets name this property.  Panics on a declaration that
+    /// contradicts an earlier one; see [`StyleProperty::try_register`].
+    pub fn register(&self) {
+        if let Err(message) = self.try_register() {
+            panic!("{message}");
+        }
+    }
+
+    /// [`StyleProperty::register`], or say why the name is taken.
+    ///
+    /// Registering a name twice agreeably is a no-op, and a second
+    /// declaration may differ in its *default*, which is not part of the
+    /// spec.  A second one with a conflicting vocabulary is refused, because
+    /// the two would disagree about what a sheet may say and the loser would
+    /// be whichever registered last.
+    pub fn try_register(&self) -> Result<(), String> {
+        register_spec(self.name, self.spec())
+    }
+}
+
+const fn const_str_equal(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 /// Declaration keys that are not `Style` fields but are still legal, because
 /// some widget interprets them.  The parser checks against this so a
 /// misspelled property fails with a line number instead of being silently
-/// dropped the way a CSS typo is.
-static PROPERTIES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// dropped the way a CSS typo is, and holds a value against what the widget
+/// declared it may be.
+static PROPERTIES: LazyLock<Mutex<BTreeMap<String, PropertySpec>>> = LazyLock::new(|| {
+    let border = crate::widget::BORDER;
+    Mutex::new(BTreeMap::from([(border.name.to_string(), border.spec())]))
+});
 
-/// Declare `names` as stylable widget properties.
-///
-/// Called for a widget that reads a declaration the `Style` type has no field
-/// for -- a border character set being the first of them.  Registration is
-/// global because a stylesheet is parsed without knowing which widgets it will
-/// meet.
-pub fn register_property(names: &[&str]) {
+fn register_spec(name: &str, spec: PropertySpec) -> Result<(), String> {
     let mut properties = PROPERTIES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    properties.extend(names.iter().map(|name| name.to_string()));
+    if let Some(existing) = properties.get(name)
+        && *existing != spec
+    {
+        return Err(format!(
+            "property '{name}' is already declared as {existing}; a second declaration as {spec} would depend \
+             on import order"
+        ));
+    }
+    properties.insert(name.to_string(), spec);
+    Ok(())
 }
 
-fn is_registered_property(name: &str) -> bool {
+/// Declare `names` as stylable widget properties, saying nothing about their
+/// values -- the bare form, kept for a property nothing holds a
+/// [`StyleProperty`] for.  Panics if a name is already declared otherwise.
+pub fn register_property(names: &[&str]) {
+    for name in names {
+        if let Err(message) = register_spec(name, PropertySpec::default()) {
+            panic!("{message}");
+        }
+    }
+}
+
+/// What a sheet may say about `name`, or `None` if it may not say it.
+///
+/// The read side of the registry, for anything that has to check a
+/// declaration without parsing a sheet -- a code generator validating markup
+/// against the same set the parser uses.
+pub fn declared_property(name: &str) -> Option<PropertySpec> {
     PROPERTIES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(name)
+        .get(name)
+        .cloned()
+}
+
+/// How a value names itself in an error, as Python's `repr` does.
+fn value_repr(value: &Value) -> String {
+    match value {
+        Value::Flag(true) => "True".to_string(),
+        Value::Flag(false) => "False".to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Keyword(word) => format!("'{word}'"),
+        Value::Color(_) => format!("{value:?}"),
+    }
+}
+
+/// `a`, `a or b`, `a, b or c` -- an error message reads better than a list.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} or {last}", head.join(", ")),
+    }
+}
+
+/// Hold `value` against what the widget declaring `key` said it may be.
+///
+/// Deliberately a second pass over [`parse_value`]'s result rather than a
+/// branch inside it: that function answers `true`, `false` and a digit string
+/// before it ever reaches the widget-property branch, so a check written
+/// there would pass `icons: true` through untouched.  Checking the value it
+/// produced covers every form it can produce.
+pub fn check_value(
+    key: &str,
+    value: Value,
+    line: usize,
+    filename: &str,
+) -> Result<Value, StylesheetError> {
+    let Some(spec) = declared_property(key) else {
+        return Ok(value);
+    };
+    if let Some(kind) = spec.kind
+        && PropertyKind::of(&value) != Some(kind)
+    {
+        return Err(StylesheetError::new(
+            format!(
+                "{} is not a valid {key}; expected {}",
+                value_repr(&value),
+                kind.named()
+            ),
+            line,
+            filename,
+        ));
+    }
+    if let Some(values) = &spec.values {
+        let word = match &value {
+            Value::Keyword(word) => word.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Flag(flag) => flag.to_string(),
+            Value::Color(_) => String::new(),
+        };
+        if !values.contains(&word) {
+            let allowed: Vec<String> = values.iter().cloned().collect();
+            return Err(StylesheetError::new(
+                format!(
+                    "{} is not a valid {key}; expected {}",
+                    value_repr(&value),
+                    listed(&allowed)
+                ),
+                line,
+                filename,
+            ));
+        }
+    }
+    Ok(value)
 }
 
 fn is_style_field(key: &str) -> bool {
@@ -735,9 +1062,10 @@ pub fn parse_value(
     }
 
     if !is_style {
-        // A widget property.  Its vocabulary belongs to the widget that reads
-        // it -- `border: single` means nothing here -- so a bare keyword is
-        // handed over as-is, and only the widget can say it is wrong.
+        // A widget property.  A bare keyword is its own value here -- what
+        // `single` *means* belongs to the widget that reads it -- but whether
+        // this widget accepts that keyword at all is answered by
+        // `check_value` against what the widget declared.
         if is_keyword(text) {
             return Ok(Value::Keyword(text.to_string()));
         }
@@ -801,14 +1129,15 @@ fn parse_declarations(
             ));
         };
         let key = key.trim();
-        if !is_style_field(key) && !is_registered_property(key) {
+        if !is_style_field(key) && declared_property(key).is_none() {
             return Err(StylesheetError::new(
                 format!("unknown property '{key}'"),
                 line,
                 filename,
             ));
         }
-        declarations.insert(key, parse_value(key, value, variables, line, filename)?);
+        let value = parse_value(key, value, variables, line, filename)?;
+        declarations.insert(key, check_value(key, value, line, filename)?);
     }
     Ok(declarations)
 }

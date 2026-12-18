@@ -65,9 +65,24 @@ pub const BOX_CHARSETS: [(&str, BoxCharset); 4] = [
     ("ascii", ASCII_BOX),
 ];
 
-/// What an unrecognised `border` value means.  A stylesheet comes from a file
-/// a user edits, so a typo there degrades rather than stopping the program --
-/// the same posture `NAVKIT_COLORS` takes towards a depth it cannot read.
+/// The names of [`BOX_CHARSETS`]: the vocabulary `Widget`'s `border`
+/// declares, so `border: dubble` fails at its `.nss` line.
+pub const BOX_CHARSET_NAMES: [&str; BOX_CHARSETS.len()] = {
+    let mut names = [""; BOX_CHARSETS.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = BOX_CHARSETS[index].0;
+        index += 1;
+    }
+    names
+};
+
+/// The frame a widget draws when nothing says otherwise, and what [`charset`]
+/// falls back to for a name it does not know.  A sheet can no longer be the
+/// source of such a name -- [`crate::widget::BORDER`] declares this
+/// vocabulary, so `border: dubble` fails at its `.nss` line -- but [`charset`]
+/// is callable directly and still answers rather than panicking, the posture
+/// `NAVKIT_COLORS` takes towards a depth it cannot read.
 pub const DEFAULT_BOX: &str = "single";
 
 fn named_box(name: &str) -> Option<BoxCharset> {

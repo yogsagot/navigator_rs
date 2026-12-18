@@ -10,13 +10,15 @@
 //! value, so it is replaced by a test that an unregistered name never
 //! matches.
 
+use navkit::glyphs::BOX_CHARSET_NAMES;
 use navkit::reactive::Reactive;
 use navkit::style::{Color, DEFAULT_STYLE, Style};
 use navkit::stylesheet::{
-    Declarations, PartRequest, Source, Stylesheet, Value, load, parse, parse_source, read,
-    register_property,
+    Declarations, PartRequest, PropertySpec, Source, StyleProperty, Stylesheet, Value,
+    declared_property, load, parse, parse_source, read, register_property,
 };
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
+use navkit::widget::BORDER;
 use navkit::widget::Geometry;
 use navkit::{Application, Frame, Tree, Widget, WidgetId};
 
@@ -44,10 +46,9 @@ struct Manager;
 
 impl Widget for Manager {}
 
-/// Parse `text`, which must be valid.  Registers the one widget property
-/// these tests use first, as the Python module did on import.
+/// Parse `text`, which must be valid.  `border`, the widget property these
+/// tests use, is navkit's own and needs no registering.
 fn sheet(text: &str) -> Stylesheet {
-    register_property(&["border"]);
     parse(text).unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -154,9 +155,13 @@ fn a_group_shares_its_declarations() {
 
 #[test]
 fn bad_input_fails_with_a_line() {
-    register_property(&["border"]);
     let cases = [
         ("P { bordr: red }", "unknown property"),
+        // The value half of a declaration, checked against what the widget
+        // declaring the key said it accepts -- see `BORDER`.
+        ("P { border: dubble }", "not a valid border"),
+        ("P { border: true }", "expected a keyword"),
+        ("P { border: 2 }", "expected a keyword"),
         ("P { fg: mauve }", "cannot read value"),
         ("P { fg red }", "not a declaration"),
         ("P { fg: 300 }", "above 255"),
@@ -237,11 +242,14 @@ fn a_value_has_to_suit_its_field() {
 
 #[test]
 fn a_widget_property_takes_a_keyword_a_number_or_a_flag() {
-    let sheet = sheet("P { border: double } Q { border: 2 } R { border: false }");
+    // Registered bare, so nothing narrows what the parser produced -- the
+    // three forms a widget property's value can take.
+    register_property(&["any-form"]);
+    let sheet = sheet("P { any-form: double } Q { any-form: 2 } R { any-form: false }");
     let found: Vec<Option<Value>> = sheet
         .rules
         .iter()
-        .map(|rule| rule.declarations.get("border").cloned())
+        .map(|rule| rule.declarations.get("any-form").cloned())
         .collect();
     assert_eq!(
         found,
@@ -454,7 +462,107 @@ fn a_widget_property_does_not_inherit() {
         tree.geometry(root).style_property("border"),
         Some(Value::Keyword("double".to_string()))
     );
+    // The declaration's default, not the parent's ...
+    assert_eq!(tree.geometry(label).property(&BORDER), keyword("single"));
+    // ... because nothing cascaded onto it at all.
     assert_eq!(tree.geometry(label).style_property("border"), None);
+}
+
+fn keyword(word: &str) -> Value {
+    Value::Keyword(word.to_string())
+}
+
+#[test]
+fn a_declared_property_reads_the_cascade_through_its_declaration() {
+    let mut tree = tree_with("Panel { border: round }");
+    let (root, _) = panel(&mut tree);
+    assert_eq!(tree.geometry(root).property(&BORDER), keyword("round"));
+    // No sheet: the declaration answers.
+    let geometry = Geometry::new(Frame::default());
+    assert_eq!(geometry.property(&BORDER), keyword("single"));
+}
+
+/// Python refuses `panel.border = "double"` at run time; a Rust property has
+/// no setter at all, so what is left to pin is the route that remains.
+#[test]
+fn a_declared_property_is_authored_in_a_sheet_or_merged_style() {
+    let geometry = Geometry::new(Frame::default());
+    geometry.merge_style(&Declarations::parse("border: double").unwrap());
+    assert_eq!(geometry.property(&BORDER), keyword("double"));
+    // The same check a sheet gets.
+    let error = Declarations::parse("border: dubble")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not a valid border"), "{error}");
+}
+
+/// The default's own form is the type, which is what lets numbers and flags in.
+#[test]
+fn a_property_takes_the_type_of_its_default() {
+    const MARGIN: StyleProperty = StyleProperty::number("margin", 0);
+    const WRAP: StyleProperty = StyleProperty::flag("wrap", true);
+    MARGIN.register();
+    WRAP.register();
+
+    let mut tree = tree_with("Panel { margin: 3; wrap: false }");
+    let id = tree.insert(Panel, Frame::default());
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        (geometry.property(&MARGIN), geometry.property(&WRAP)),
+        (Value::Number(3), Value::Flag(false))
+    );
+    for source in ["Gauge { margin: wide }", "Gauge { margin: true }"] {
+        let error = parse(source).unwrap_err().to_string();
+        assert!(error.contains("expected a number"), "{source}: {error}");
+    }
+}
+
+/// A widget may want another default frame; it may not want another word.
+#[test]
+fn a_property_is_redeclared_by_default_but_not_by_vocabulary() {
+    const FRAMED: StyleProperty = BORDER.with_default("double");
+    FRAMED.register();
+    let geometry = Geometry::new(Frame::default());
+    assert_eq!(geometry.property(&FRAMED), keyword("double"));
+    assert_eq!(geometry.property(&BORDER), keyword("single"));
+
+    let odd = StyleProperty::keyword("border", "fancy", &["fancy", "plain"]);
+    let error = odd.try_register().unwrap_err();
+    assert!(error.contains("import order"), "{error}");
+    // Refused, not half-applied: the kit's vocabulary still stands.
+    assert_eq!(declared_property("border"), Some(BORDER.spec()));
+    assert_eq!(BORDER.values, Some(&BOX_CHARSET_NAMES[..]));
+}
+
+/// The route for a property no declaration is held for -- a name, checked.
+#[test]
+fn the_bare_registration_declares_a_name_and_nothing_about_its_value() {
+    register_property(&["gutter-hint"]);
+    let four = sheet("P { gutter-hint: 4 }");
+    assert_eq!(
+        four.rules[0].declarations.get("gutter-hint"),
+        Some(&Value::Number(4))
+    );
+    let wide = sheet("P { gutter-hint: wide }");
+    assert_eq!(
+        wide.rules[0].declarations.get("gutter-hint"),
+        Some(&keyword("wide"))
+    );
+    assert_eq!(
+        declared_property("gutter-hint"),
+        Some(PropertySpec::default())
+    );
+    assert_eq!(declared_property("nothing-declares-this"), None);
+}
+
+#[test]
+fn a_default_outside_its_own_vocabulary_is_refused() {
+    // In a `const` this does not compile; called at run time it panics.
+    let refused = std::panic::catch_unwind(|| {
+        StyleProperty::keyword("border", "dotted", &["single", "double"])
+    });
+    let message = *refused.unwrap_err().downcast::<&str>().unwrap();
+    assert!(message.contains("not one of the values"), "{message}");
 }
 
 #[test]

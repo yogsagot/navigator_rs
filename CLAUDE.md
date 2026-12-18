@@ -23,7 +23,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   then `inline_style`. A widget that paints parts keeps its `Geometry` for `part_style`. A non-default `Frame::style` at
   creation becomes the inline style. Type selectors match `Widget::type_names()` (default: the struct's name; `Widget`
   always matches); `:state` matches only states registered with `Geometry::add_state`. Parsed by hand, no regex.
-  Python's application subclass becomes an implementation of `navkit::Hooks`.
+  Python's application subclass becomes an implementation of `navkit::Hooks`. A declaration that is not a `Style`
+  field is a `const StyleProperty` beside the widget that reads it (`Panel::ICONS =
+  StyleProperty::keyword("icons", "auto", &["auto", "none"])`): name, default and vocabulary, the type being the
+  default's own; `Geometry::property` reads it, and the parser refuses an undeclared name or a value outside the
+  vocabulary with its `.nss` line, in Python's words. Python registers one when its class is defined; Rust has no such
+  moment, so `StyleProperty::register` runs before a sheet naming it is parsed (`load_scheme` registers
+  `Panel::ICONS`), and navkit's own `widget::BORDER` is registered from the start. `register_property` is the bare
+  form, for a key nothing declares.
 - What the terminal supports is a `TerminalInfo` (`navkit::capabilities`), fixed when the `Terminal` is made
   (`TerminalDevice::info`; detected from `TERM`, `COLORTERM`, `NO_COLOR`, `NAVKIT_COLORS`). `render_diff(previous,
   current, Some(&info))` is the only place a colour is quantised; `None` emits what the styles say. `Terminal` gates
@@ -35,7 +42,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Glyphs: `TerminalInfo::glyphs` is a tier (`navkit::glyphs::GLYPHS_ASCII` < `GLYPHS_UNICODE` < `GLYPHS_NERD`),
   detected from the locale and the few emulators that bundle a Nerd Font, `NAVKIT_GLYPHS` overriding and `--glyphs`
   outranking that. The `Tree` carries it (`Tree::set_glyphs`, set by the application from its terminal) and a widget
-  reads it with `Geometry::glyphs()`; `Geometry::box_charset` resolves the sheet's `border` against it, and
+  reads it with `Geometry::glyphs()`; `Geometry::box_charset` resolves the sheet's `border` against it (`box_charset_of` for a widget that declared
+  `BORDER.with_default(..)`), and
   `draw_box` takes the six characters. One known difference: Python's interpreter coerces a `C` locale to
   `LC_CTYPE=C.UTF-8` (PEP 538) before detection runs, so under `LANG=C` Python draws Unicode where Rust draws ASCII.
 - Ctrl+O: `navkit::console::ConsoleScreen` wraps a `vt100::Parser` (Python's pyte) and mirrors it into a
@@ -99,7 +107,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `7253dcbb2` "bind bug fix". Next: `d0f7bf863` "style_property".
+Last ported Python commit: `d0f7bf863` "style_property". Next: `67f67eba9` "Import rules".
 
 ## Commands
 

@@ -16,7 +16,7 @@ use navkit::glyphs::{GLYPHS_NERD, tier_named};
 use navkit::process::PtyProcess;
 use navkit::reactive::{Computed, Reactive, effect};
 use navkit::stylesheet::{
-    Source, Stylesheet, StylesheetError, Value, parse_value, read, register_property,
+    Source, StyleProperty, Stylesheet, StylesheetError, Value, parse_value, read,
 };
 use navkit::terminal::{Terminal, encode_key, is_a_tty};
 use navkit::widget::Geometry;
@@ -63,13 +63,12 @@ fn load_scheme(theme: &str, extra: &[Source<'_>]) -> Result<Stylesheet, String> 
             theme_names().join(", ")
         ));
     };
-    // `border` is not a field of `Style` -- a box-drawing character set is an
-    // input to a drawing operation, not an appearance a cell can carry -- and
-    // neither is `icons`, which says whether a listing shows a Nerd Font glyph
-    // beside each name: `auto`, the default, means "whenever the terminal can
-    // draw one", and `none` refuses even then, which is what a sheet aiming at
-    // strict DOS fidelity sets.
-    register_property(&["border", "icons"]);
+    // A sheet is checked against the properties widgets declare, so
+    // `navigator.nss`'s `icons: auto` cannot be read until `Panel::ICONS` is
+    // registered -- the price of catching a misspelled property at its `.nss`
+    // line.  Python pays it by defining `Panel` before parsing; `border` is
+    // navkit's and registered from the start.
+    Panel::ICONS.register();
     let theme_file = format!("themes/{theme}.nss");
     let mut sources = vec![
         Source::Text {
@@ -237,6 +236,13 @@ fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
 }
 
 impl Panel {
+    /// Whether a listing shows a Nerd Font glyph beside each name.  `auto`
+    /// means "whenever the terminal can draw one" and `none` refuses even
+    /// then, which is what a sheet aiming at strict DOS fidelity sets.  The
+    /// application's to declare rather than the kit's: navkit draws box
+    /// frames and knows nothing about icons.
+    const ICONS: StyleProperty = StyleProperty::keyword("icons", "auto", &["auto", "none"]);
+
     fn new(path: PathBuf, geometry: Geometry) -> Panel {
         let path = Reactive::new(path).named("Panel.path");
         let entries = Reactive::new(Vec::<DirEntry>::new()).named("Panel.entries");
@@ -401,7 +407,7 @@ impl Panel {
     /// caller's wish for it do: the sheet says whether icons are wanted and
     /// the terminal says whether its font could draw one.
     fn show_icons(&self) -> bool {
-        self.geometry.style_property("icons") != Some(Value::Keyword("none".to_string()))
+        self.geometry.property(&Panel::ICONS) != Value::Keyword("none".to_string())
             && self.geometry.glyphs() >= GLYPHS_NERD
     }
 
@@ -478,7 +484,7 @@ impl Widget for Panel {
             frame.width,
             frame.height,
             frame.style,
-            self.geometry.default_box_charset(),
+            self.geometry.box_charset(),
             Some(' '),
         );
         self.render_title(frame, surface);

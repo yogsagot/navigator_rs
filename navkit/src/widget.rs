@@ -37,11 +37,21 @@ use std::rc::Rc;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::events::{KeyEvent, MouseEvent};
-use crate::glyphs::{BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
+use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
 use crate::reactive::{Computed, Reactive, revision};
 use crate::screen::Surface;
 use crate::style::{DEFAULT_STYLE, Style};
-use crate::stylesheet::{Declarations, PartRequest, STYLE_FIELDS, Stylable, Stylesheet, Value};
+use crate::stylesheet::{
+    Declarations, PartRequest, STYLE_FIELDS, Stylable, StyleProperty, Stylesheet, Value,
+};
+
+/// Which box-drawing characters a widget frames itself with.  A widget
+/// property rather than a `Style` field because a character set produces no
+/// SGR sequence and is an input to a drawing operation rather than an
+/// appearance a cell can carry.  Declared by the kit rather than by the
+/// application because [`Geometry::box_charset`] reads it and
+/// [`crate::glyphs`] owns its vocabulary; it is registered from the start.
+pub const BORDER: StyleProperty = StyleProperty::keyword("border", DEFAULT_BOX, &BOX_CHARSET_NAMES);
 
 new_key_type! {
     /// A handle to a widget in a [`Tree`].
@@ -463,19 +473,30 @@ impl Geometry {
         self.tree_glyphs.get()
     }
 
-    /// The six characters this widget's `border` asks for and can have;
-    /// `default` names the set when the sheet says nothing.
-    pub fn box_charset(&self, default: &str) -> BoxCharset {
-        let name = match self.style_property("border") {
-            Some(Value::Keyword(name)) => name,
-            _ => default.to_string(),
-        };
-        charset(&name, self.glyphs())
+    /// A declared widget property: what the cascade says, or the
+    /// declaration's default when it says nothing.  Like
+    /// [`Geometry::style_property`] it does not inherit, so an unstyled child
+    /// of a framed widget answers the default rather than its parent's frame.
+    pub fn property(&self, property: &StyleProperty) -> Value {
+        self.style_property(property.name)
+            .unwrap_or_else(|| property.default.value())
     }
 
-    /// [`Geometry::box_charset`] with the kit's default set.
-    pub fn default_box_charset(&self) -> BoxCharset {
-        self.box_charset(DEFAULT_BOX)
+    /// The six characters this widget's `border` asks for and can have.
+    ///
+    /// A widget wanting a different default frame reads its own declaration
+    /// with [`Geometry::box_charset_of`] -- `BORDER.with_default("double")`;
+    /// the vocabulary a sheet may use is the same either way.
+    pub fn box_charset(&self) -> BoxCharset {
+        self.box_charset_of(&BORDER)
+    }
+
+    /// [`Geometry::box_charset`] for a widget that declared `border` again.
+    pub fn box_charset_of(&self, border: &StyleProperty) -> BoxCharset {
+        match self.property(border) {
+            Value::Keyword(name) => charset(&name, self.glyphs()),
+            _ => charset(DEFAULT_BOX, self.glyphs()),
+        }
     }
 
     /// Tag this widget, so `.name` selectors match it.
