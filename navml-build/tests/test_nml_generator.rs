@@ -13,7 +13,14 @@ use navml_build::build::compile_document;
 use navml_build::generator::MARKER;
 use navml_build::resolve::{Resolver, Root};
 
-const SHIPPED: [&str; 5] = ["static_text", "label", "button", "window", "dialog"];
+const SHIPPED: [&str; 6] = [
+    "static_text",
+    "label",
+    "button",
+    "modal",
+    "window",
+    "dialog",
+];
 
 fn navml_source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../navml/src")
@@ -97,8 +104,8 @@ fn a_bare_head_names_only_the_shared_base() {
 #[test]
 fn a_named_base_is_embedded_and_listed() {
     let source = build("dialog");
-    assert!(source.contains("pub base: Window,"));
-    assert!(source.contains("&[\"Dialog\", \"Window\", ::navml::component::TYPE_NAME]"));
+    assert!(source.contains("pub base: Modal,"));
+    assert!(source.contains("&[\"Dialog\", \"Modal\", ::navml::component::TYPE_NAME]"));
 }
 
 /// Only a component with no hand-written half gets the component itself.

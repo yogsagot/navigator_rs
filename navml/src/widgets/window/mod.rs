@@ -1,6 +1,6 @@
-//! A framed box with a title, and the thing a dialog is made of.
+//! A detached window on a desktop: dragged, resized, zoomed and raised.
 
 #[allow(clippy::module_inception)]
 pub mod window;
 
-pub use window::{ASCII_CLOSE_ICON, CLOSE_ICON, Window, WindowMarkup};
+pub use window::{Chrome, Window, WindowMarkup};

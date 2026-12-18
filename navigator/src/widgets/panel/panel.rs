@@ -141,6 +141,11 @@ pub struct Panel {
     pub path: Reactive<PathBuf>,
     /// Bumped to re-read a directory whose path has not changed.
     pub reload_token: Reactive<u64>,
+    /// Columns the title keeps clear at each end of the top edge, so that a
+    /// long path is not clipped under a window icon painted there -- the
+    /// file manager's close and zoom icons sit on its panels' frames.  Kept
+    /// at both ends because the title is centred.
+    pub title_margin: Reactive<i32>,
     /// How much of a listing line is left once the size column is taken.
     pub name_width: Computed<i32>,
     /// Set by [`Panel::enter`] for the rescan that is about to happen, so
@@ -187,6 +192,7 @@ impl Panel {
             base,
             path: Reactive::new(path).named("Panel.path"),
             reload_token: Reactive::new(0_u64).named("Panel.reload_token"),
+            title_margin: Reactive::new(0).named("Panel.title_margin"),
             name_width: Computed::new(move || (geometry.width.get() - 12).max(1))
                 .named("Panel.name_width"),
             return_to: Rc::new(RefCell::new(None)),
@@ -279,7 +285,7 @@ impl Panel {
     /// The path across the top frame, clipped to fit.
     pub fn title_text(&self) -> String {
         let mut title = self.path.with(|path| path.to_string_lossy().into_owned());
-        let room = (self.geometry.width.get() - 4).max(1);
+        let room = (self.geometry.width.get() - 4 - 2 * self.title_margin.get()).max(4);
         if char_count(&title) > room {
             let keep = (room - 3).max(0) as usize;
             let skip = title.chars().count() - keep;

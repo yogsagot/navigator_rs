@@ -28,7 +28,14 @@ use navml_build::build::compile_document;
 use navml_build::parser::{Directive, imports_of, parse, parse_file};
 use navml_build::resolve::{Resolver, Root};
 
-const SHIPPED: [&str; 5] = ["static_text", "label", "button", "window", "dialog"];
+const SHIPPED: [&str; 6] = [
+    "static_text",
+    "label",
+    "button",
+    "modal",
+    "window",
+    "dialog",
+];
 
 /// One file of a shipped component, `button.nml` being
 /// `navml/src/widgets/button/button.nml`.
@@ -87,7 +94,7 @@ fn the_root_block_declares_a_component() {
     let dialog = parse_file(&widget("dialog.nml")).unwrap();
     assert_eq!(static_text.root.base, None);
     assert_eq!(button.root.base.as_deref(), Some("Control"));
-    assert_eq!(dialog.root.base.as_deref(), Some("Window"));
+    assert_eq!(dialog.root.base.as_deref(), Some("Modal"));
 }
 
 /// The richest document, against the file hand-written from it: the agreed
@@ -97,23 +104,14 @@ fn the_root_block_declares_a_component() {
 fn the_dialog_is_read_the_way_its_generated_half_was_written() {
     let document = parse_file(&widget("dialog.nml")).unwrap();
     let names: Vec<&[String]> = document.imports.iter().map(|i| &i.names[..]).collect();
-    assert_eq!(names, [["Button"], ["StaticText"], ["Window"]]);
+    assert_eq!(names, [["Button"], ["StaticText"], ["Modal"]]);
     let declared: Vec<&str> = document
         .root
         .declarations
         .iter()
         .map(|d| d.name())
         .collect();
-    assert_eq!(
-        declared,
-        [
-            "dialog_width",
-            "dialog_height",
-            "buttons",
-            "prompt",
-            "button_row"
-        ]
-    );
+    assert_eq!(declared, ["buttons", "prompt", "button_row"]);
     let ids: Vec<&str> = document.ids().into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, ["message", "ok", "cancel", "info"]);
 
@@ -170,6 +168,7 @@ fn the_generated_half_cites_lines_the_parser_found() {
         "static_text",
         "label",
         "button",
+        "modal",
         "window",
         "dialog",
         "input_line",
@@ -222,7 +221,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
         [
             ["crate::widgets::button"],
             ["crate::widgets::static_text"],
-            ["crate::widgets::window"]
+            ["crate::widgets::modal"]
         ]
     );
     let sources: Vec<&str> = lines.iter().map(|line| line.source.as_str()).collect();
@@ -231,7 +230,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
         [
             "use crate::widgets::button::Button;",
             "use crate::widgets::static_text::StaticText;",
-            "use crate::widgets::window::Window;"
+            "use crate::widgets::modal::Modal;"
         ]
     );
 }

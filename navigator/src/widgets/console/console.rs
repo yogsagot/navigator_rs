@@ -9,12 +9,13 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use navkit::application::Waker;
 use navkit::console::{ConsoleScreen, seed_from_host};
 use navkit::process::PtyProcess;
 use navkit::reactive::{Reactive, effect};
 use navkit::terminal::encode_key;
 use navkit::widget::Geometry;
-use navkit::{AppContext, Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
+use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 
 /// The screen a program Navigator started paints on.
 ///
@@ -90,7 +91,7 @@ impl Console {
     /// Start a program on the console -- `$SHELL` unless `argv` says -- unless
     /// one is already running.  `id` is this widget's, which is how the
     /// child's output finds its way back here on the loop.
-    pub fn start(&self, id: WidgetId, context: &AppContext, argv: Option<Vec<String>>) {
+    pub fn start(&self, id: WidgetId, waker: &Waker, argv: Option<Vec<String>>) {
         if self.is_quiet.get() || self.is_running() {
             return;
         }
@@ -123,7 +124,7 @@ impl Console {
                     console.on_exit();
                 }
             });
-        if process.start(&context.waker()).is_ok() {
+        if process.start(waker).is_ok() {
             *self.process.borrow_mut() = Some(process);
         }
     }

@@ -39,7 +39,9 @@ use std::rc::Rc;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::application::Waker;
-use crate::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseClickEvent};
+use crate::events::{
+    CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseAction, MouseClickEvent,
+};
 use crate::glyphs::{
     BOX_CHARSET_NAMES, BoxCharset, BoxJoins, DEFAULT_BOX, GLYPHS_UNICODE, charset, joins,
 };
@@ -778,6 +780,14 @@ pub trait Widget: Any {
     /// `frame` gives the widget's size and style.
     fn render(&self, _frame: &Frame, _surface: &mut dyn Surface) {}
 
+    /// Paint over this widget's children, into the same surface.
+    ///
+    /// Empty by default.  For a widget whose own decoration has to sit on
+    /// top of what its children draw -- a frameless window whose icons go on
+    /// the top edge of the panels inside it.  Everything else paints in
+    /// [`Widget::render`] and never needs this.
+    fn render_after(&self, _frame: &Frame, _surface: &mut dyn Surface) {}
+
     /// Fit this widget into `width` x `height`.
     ///
     /// Called on the root widget whenever the terminal is resized.  The
@@ -823,6 +833,34 @@ pub trait Widget: Any {
     /// outward to an ancestor, as an unhandled press does, so no widget needs
     /// a stub.
     fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        handled(false)
+    }
+
+    /// Offered a press *before* its children are, in this widget's own
+    /// coordinates.  Resolve to true to keep it from them.
+    ///
+    /// Python's widget overrides `dispatch_mouse` itself, the walk, and calls
+    /// the base's when it is done; a Rust widget cannot replace the tree's
+    /// walk, so the walk asks this first.  A window needs it: its chrome is
+    /// on row 0, where a frameless window's children are too, and a press on
+    /// a background window has to bring it forward before a child sees it.
+    /// Declines by default, which is the plain walk.
+    fn intercept_mouse_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        handled(false)
+    }
+
+    /// [`Widget::intercept_mouse_click`] for a double-click.
+    fn intercept_double_click<'a>(
         &'a mut self,
         _id: WidgetId,
         _tree: &'a mut Tree,
@@ -1095,6 +1133,9 @@ pub struct Tree {
     /// Announcements that reached the root unclaimed, waiting for the
     /// application; see [`Tree::emit`].
     unclaimed: Vec<Rc<dyn CustomEvent>>,
+    /// Events to emit once the current dispatch returns; see
+    /// [`Tree::emit_soon`].
+    soon: Vec<(WidgetId, Rc<dyn CustomEvent>)>,
     /// The widget keys are sent to, or `None` while nothing holds the
     /// keyboard.  Observable, as Python's `Application.focused` is.
     focused: Reactive<Option<WidgetId>>,
@@ -1103,6 +1144,9 @@ pub struct Tree {
     modals: Vec<(WidgetId, Option<WidgetId>)>,
     /// Counts modals opened and closed; see [`Tree::modal_changes`].
     modal_changes: u64,
+    /// The widget every mouse action goes to regardless of position; see
+    /// [`Tree::capture_mouse`].
+    mouse_capture: Option<WidgetId>,
     /// Set by [`Tree::exit`], for the application to act on.
     is_exit_requested: Cell<bool>,
     /// [`Tree::focused`], read-only, for a binding that has no tree to ask;
@@ -1123,9 +1167,11 @@ impl Default for Tree {
             stylesheet: stylesheet_value(Stylesheet::default()),
             glyphs: Reactive::new(GLYPHS_UNICODE).named("Tree.glyphs"),
             unclaimed: Vec::new(),
+            soon: Vec::new(),
             focused,
             modals: Vec::new(),
             modal_changes: 0,
+            mouse_capture: None,
             is_exit_requested: Cell::new(false),
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
@@ -1267,6 +1313,94 @@ impl Tree {
         self.nodes[child].parent = None;
         self.nodes[child].geometry.parent.set(None);
         self.invalidate();
+    }
+
+    /// Move `child` to the top of `parent`'s z-order: painted last, hit
+    /// first.
+    ///
+    /// **A reorder, never a re-add.**  [`Tree::add`] would move it too, but
+    /// by detaching it first -- which unmounts the subtree, disposes its
+    /// effects, takes the focus away if the focus was inside it and pops it
+    /// off the modal stack.  Bringing a window forward must do none of that:
+    /// it is the same window, still holding the same keyboard.  The children
+    /// list is not reactive, so the repaint is asked for by hand.
+    pub fn raise_child(&mut self, parent: WidgetId, child: WidgetId) {
+        let children = &mut self.nodes[parent].children;
+        if let Some(index) = children.iter().position(|&id| id == child)
+            && index + 1 != children.len()
+        {
+            children.remove(index);
+            children.push(child);
+            self.invalidate();
+        }
+    }
+
+    /// Move `child` to the bottom of `parent`'s z-order.  See
+    /// [`Tree::raise_child`].
+    pub fn lower_child(&mut self, parent: WidgetId, child: WidgetId) {
+        let children = &mut self.nodes[parent].children;
+        if let Some(index) = children.iter().position(|&id| id == child)
+            && index != 0
+        {
+            children.remove(index);
+            children.insert(0, child);
+            self.invalidate();
+        }
+    }
+
+    // -- mouse capture ------------------------------------------------------
+
+    /// The widget holding the mouse, or None.
+    pub fn mouse_capture(&self) -> Option<WidgetId> {
+        self.mouse_capture
+    }
+
+    /// Send every mouse action to `id` until the button is released.
+    ///
+    /// What a drag needs.  Routing is by position, and a pointer dragging a
+    /// window's edge is routinely *outside* the window by the time the
+    /// terminal reports it -- a fast hand, or a resize the window refuses
+    /// past its minimum -- so without this the drag stops the moment the
+    /// pointer outruns what it is dragging.  While held, an action is
+    /// delivered straight to `id`'s handler in its own coordinates, with no
+    /// hit test ([`Tree::dispatch_captured`]); the application's own hook
+    /// still sees it first.
+    ///
+    /// Released by itself after a release is delivered, when `id` is
+    /// unmounted, and when a modal opens that does not hold it.  On the tree
+    /// rather than the application, as the focus is: a widget reaches only
+    /// the tree.
+    pub fn capture_mouse(&mut self, id: WidgetId) {
+        self.mouse_capture = Some(id);
+    }
+
+    /// Let the mouse route by position again.
+    pub fn release_mouse(&mut self) {
+        self.mouse_capture = None;
+    }
+
+    /// Deliver `event`, in screen coordinates, to the widget holding the
+    /// mouse, and answer whether one did -- in which case nothing else may
+    /// see it.  A release ends the capture once it has been delivered.
+    pub async fn dispatch_captured<P: PointerEvent>(&mut self, event: &P) -> bool {
+        let Some(capture) = self.mouse_capture else {
+            return false;
+        };
+        if !self.nodes.contains_key(capture) {
+            self.mouse_capture = None;
+            return false;
+        }
+        let (offset_x, offset_y) = self.offset(capture);
+        let geometry = self.nodes[capture].geometry;
+        let local = event.translated(
+            -offset_x - geometry.x.get_untracked(),
+            -offset_y - geometry.y.get_untracked(),
+        );
+        self.offer_mouse(capture, &local).await;
+        if event.mouse().action == MouseAction::Release && self.mouse_capture == Some(capture) {
+            self.mouse_capture = None;
+        }
+        true
     }
 
     /// Take `id` and everything under it out of the arena for good.
@@ -1509,6 +1643,17 @@ impl Tree {
         claimed
     }
 
+    /// Await `id`'s [`Widget::intercept_mouse_click`] (or its double-click
+    /// twin); false if it is busy.
+    async fn intercept_mouse<P: PointerEvent>(&mut self, id: WidgetId, event: &P) -> bool {
+        let Some(mut widget) = self.lift_widget(id) else {
+            return false;
+        };
+        let claimed = event.intercept(widget.as_mut(), id, self).await;
+        self.restore_widget(id, widget);
+        claimed
+    }
+
     /// Offer `event` to `id` alone, and answer whether it claimed it.
     ///
     /// No walk: the event is not *raised* by `id` but handed to it, the way
@@ -1576,6 +1721,9 @@ impl Tree {
         }
         for &child in &node.children {
             self.render_tree(child, &mut own);
+        }
+        if let Some(widget) = &node.behaviour {
+            widget.render_after(&frame, &mut own);
         }
     }
 
@@ -1683,6 +1831,34 @@ impl Tree {
         }
     }
 
+    /// Emit `event` from `id` once the current dispatch has returned, if an
+    /// application is running; otherwise drop it.
+    ///
+    /// Python's `self.spawn(self.emit(event))`, what a widget does when it
+    /// has something to say from a method that is not a handler -- a desktop
+    /// whose last window was closed by a plain call.  A spawned Rust task has
+    /// no tree to emit on, so the tree keeps the event and the application
+    /// emits it after the dispatch that queued it, before the next frame
+    /// ([`Tree::emit_queued`]).
+    pub fn emit_soon(&mut self, id: WidgetId, event: impl CustomEvent) {
+        if self.waker().is_some() {
+            self.soon.push((id, Rc::new(event)));
+        }
+    }
+
+    /// Emit what [`Tree::emit_soon`] queued, oldest first, skipping a widget
+    /// that has left the arena; answer whether there was anything.
+    pub async fn emit_queued(&mut self) -> bool {
+        let soon = std::mem::take(&mut self.soon);
+        let any = !soon.is_empty();
+        for (id, event) in soon {
+            if self.nodes.contains_key(id) {
+                self.emit_shared(id, event).await;
+            }
+        }
+        any
+    }
+
     /// The emitted events no widget claimed, oldest first, for the
     /// application.
     pub fn take_unclaimed(&mut self) -> Vec<Rc<dyn CustomEvent>> {
@@ -1753,6 +1929,11 @@ impl Tree {
         if self.nodes[id].geometry.modal.get_untracked() {
             let restore = self.focused.get_untracked();
             self.modal_changes += 1;
+            // Whatever held the mouse is behind the modal now, unless it is
+            // inside it.
+            if self.mouse_capture.is_some() && !self.holds(id, self.mouse_capture) {
+                self.mouse_capture = None;
+            }
             self.modals.push((id, restore));
         }
         self.with_widget(id, |widget, tree| widget.mounted(id, tree));
@@ -1776,6 +1957,9 @@ impl Tree {
         self.with_widget(id, |widget, tree| widget.unmounting(id, tree));
         self.dispose_effects(id);
         self.nodes[id].mounted = false;
+        if self.mouse_capture == Some(id) {
+            self.mouse_capture = None;
+        }
         // Last, and while the widget is still attached: releasing the input
         // is the final thing a modal does, and the focus it hands back has to
         // be reachable.
@@ -2108,6 +2292,9 @@ impl Tree {
         Box::pin(async move {
             let geometry = self.nodes[id].geometry;
             let local = event.translated(-geometry.x.get(), -geometry.y.get());
+            if self.intercept_mouse(id, &local).await {
+                return true;
+            }
             for child in self.nodes[id].children.clone().into_iter().rev() {
                 let frame = self.nodes[child].geometry.frame();
                 if frame.visible
@@ -2146,6 +2333,15 @@ pub trait PointerEvent: CustomEvent {
         id: WidgetId,
         tree: &'a mut Tree,
     ) -> Handled<'a>;
+
+    /// Hand it to the widget's handler for its kind that runs before the
+    /// children ([`Widget::intercept_mouse_click`]).
+    fn intercept<'a>(
+        &'a self,
+        widget: &'a mut dyn Widget,
+        id: WidgetId,
+        tree: &'a mut Tree,
+    ) -> Handled<'a>;
 }
 
 impl PointerEvent for MouseClickEvent {
@@ -2165,6 +2361,15 @@ impl PointerEvent for MouseClickEvent {
     ) -> Handled<'a> {
         widget.on_mouse_click(id, tree, self)
     }
+
+    fn intercept<'a>(
+        &'a self,
+        widget: &'a mut dyn Widget,
+        id: WidgetId,
+        tree: &'a mut Tree,
+    ) -> Handled<'a> {
+        widget.intercept_mouse_click(id, tree, self)
+    }
 }
 
 impl PointerEvent for DoubleClickEvent {
@@ -2183,6 +2388,15 @@ impl PointerEvent for DoubleClickEvent {
         tree: &'a mut Tree,
     ) -> Handled<'a> {
         widget.on_double_click(id, tree, self)
+    }
+
+    fn intercept<'a>(
+        &'a self,
+        widget: &'a mut dyn Widget,
+        id: WidgetId,
+        tree: &'a mut Tree,
+    ) -> Handled<'a> {
+        widget.intercept_double_click(id, tree, self)
     }
 }
 

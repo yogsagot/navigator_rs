@@ -497,6 +497,15 @@ impl<H: Hooks> Application<H> {
         self.context.waker()
     }
 
+    /// Handle `event` now, as the loop does with one it received -- the
+    /// dispatch, then whatever was emitted and left unclaimed -- without
+    /// running the loop.  Python's tests call the private `_handle` for this;
+    /// a test that wants the routing without the loop's timing awaits it.
+    #[cfg(feature = "testing")]
+    pub async fn handle_now(&mut self, event: Event) {
+        self.receive(Some(Message::Event(event))).await;
+    }
+
     // -- lifecycle ----------------------------------------------------------
 
     /// Run the application until it exits.
@@ -784,13 +793,19 @@ impl<H: Hooks> Application<H> {
         }
     }
 
-    /// Offer the application what the tree's widgets left unclaimed, in the
-    /// order it was emitted -- including whatever the hook itself emits
-    /// meanwhile.
+    /// Emit what widgets queued with `Tree::emit_soon`, then offer the
+    /// application what the tree's widgets left unclaimed, in the order it
+    /// was emitted -- including whatever the hook itself emits meanwhile.
     async fn deliver_unclaimed(&mut self) {
         loop {
+            // What a widget asked to emit once the dispatch was over
+            // (`Tree::emit_soon`) goes first: it may end unclaimed too.
+            let emitted = self.context.tree.emit_queued().await;
             let unclaimed = self.context.tree.take_unclaimed();
             if unclaimed.is_empty() {
+                if emitted {
+                    continue;
+                }
                 return;
             }
             for event in unclaimed {
@@ -813,6 +828,11 @@ impl<H: Hooks> Application<H> {
 /// wants it: it can watch [`Hooks::on_mouse_click`], which still sees every action
 /// before any of this.
 async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
+    // A drag in progress goes to whatever is dragging, wherever the pointer
+    // is: see `Tree::capture_mouse`.
+    if tree.dispatch_captured(event).await {
+        return;
+    }
     let Some(modal) = tree.modal() else {
         if let Some(root) = tree.root() {
             tree.dispatch_mouse(root, event).await;

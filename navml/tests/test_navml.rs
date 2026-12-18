@@ -13,7 +13,7 @@
 //!
 //! The components under `navml::widgets` are one per shape: `Spacer` is Rust
 //! alone, `Field` is markup alone, `Label` and `Button` are both, and
-//! `Dialog` is both *and* derived from `Window`, which is itself both.  `Dialog` is a fifth
+//! `Dialog` is both *and* derived from `Modal`, which is itself both.  `Dialog` is a fifth
 //! on a different axis too: it is the one whose *children* raise the
 //! events its hand-written half handles, and it pins the `on_<id>_<event>`
 //! convention the generator has to emit for them.
@@ -33,9 +33,10 @@ use navml::widgets::button::ClickEvent;
 use navml::widgets::dialog::{DialogEvents, DialogMarkup};
 use navml::widgets::field::FieldMarkup;
 use navml::widgets::label::LabelMarkup;
+use navml::widgets::modal::ModalMarkup;
 use navml::widgets::window::WindowMarkup;
 use navml::widgets::{
-    Button, Control, Dialog, Field, InputLine, Label, Spacer, StaticText, Window,
+    Button, Control, Dialog, Field, InputLine, Label, Modal, Spacer, StaticText, Window,
 };
 
 fn sized(width: i32, height: i32) -> Frame {
@@ -146,7 +147,7 @@ fn a_component_may_derive_from_a_component() {
     let id = Dialog::insert(&mut tree, sized(10, 4));
     assert_eq!(
         tree.geometry(id).type_names(),
-        ["Dialog", "Window", "Component"]
+        ["Dialog", "Modal", "Component"]
     );
 }
 
@@ -157,21 +158,21 @@ fn each_half_of_each_level_builds_its_tree_exactly_once() {
     let id = Dialog::insert(&mut tree, Frame::default());
     let dialog = tree.get::<Dialog>(id).unwrap();
     dialog.prompt.set("Save?".to_string());
-    dialog.dialog_width.set(40);
+    dialog.modal_width.set(40);
     assert_eq!(tree.children(id).len(), 4);
     assert_eq!(tree.children(id)[0], dialog.message); // the derived document's own
     assert_eq!(tree.children(id)[1], dialog.ok);
     assert_eq!(static_text(&tree, dialog.message).text.get(), "Save?");
-    // Window declares no children at all, so this is also the proof that a
+    // Modal declares no children at all, so this is also the proof that a
     // base with an empty tree costs the derived one nothing.
-    assert_eq!(dialog.window().title.get(), "");
+    assert_eq!(dialog.modal().title.get(), "");
 }
 
 /// A rule written for the base component still reaches the derived one.
 #[test]
 fn a_type_selector_reaches_through_the_derivation() {
     let mut tree = Tree::new();
-    tree.set_stylesheet(parse("Window { bg: blue }").unwrap());
+    tree.set_stylesheet(parse("Modal { bg: blue }").unwrap());
     let id = Dialog::insert(&mut tree, sized(20, 8));
     assert_eq!(tree.geometry(id).style.get().bg, Some(BLUE));
 }
@@ -212,11 +213,12 @@ fn the_markup_s_tree_is_what_paints() {
 
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 9] = [
+const MARKUP_HALVES: [&str; 10] = [
     "field",
     "static_text",
     "label",
     "button",
+    "modal",
     "window",
     "dialog",
     "input_line",
@@ -500,7 +502,7 @@ fn a_derived_component_keeps_the_event_its_base_emits() {
     let id = Dialog::insert(&mut tree, sized(20, 4));
     assert_eq!(
         tree.geometry(id).type_names(),
-        ["Dialog", "Window", "Component"]
+        ["Dialog", "Modal", "Component"]
     );
 }
 
@@ -670,6 +672,7 @@ fn every_generated_component_shares_the_base() {
         Label::insert(&mut tree, Frame::default()),
         Field::insert(&mut tree, Frame::default()),
         Dialog::insert(&mut tree, Frame::default()),
+        Modal::insert(&mut tree, Frame::default()),
         Window::insert(&mut tree, Frame::default()),
     ] {
         let names = tree.geometry(id).type_names();
@@ -691,6 +694,7 @@ fn the_generated_half_says_which_document_it_came_from() {
     assert_eq!(generated::<LabelMarkup>(), "label.nml");
     assert_eq!(generated::<FieldMarkup>(), "field.nml");
     assert_eq!(generated::<ButtonMarkup>(), "button.nml");
+    assert_eq!(generated::<ModalMarkup>(), "modal.nml");
     assert_eq!(generated::<WindowMarkup>(), "window.nml");
 }
 
@@ -707,8 +711,8 @@ fn a_component_is_handed_what_it_declares_before_it_joins_the_tree() {
     let id = Dialog::insert(&mut tree, Frame::default());
     let dialog = tree.get::<Dialog>(id).unwrap();
     dialog.prompt.set("Overwrite?".to_string());
-    dialog.dialog_width.set(30);
-    dialog.dialog_height.set(6);
+    dialog.modal_width.set(30);
+    dialog.modal_height.set(6);
     assert!(!tree.is_mounted(id));
     tree.add(root, id);
     let dialog = tree.get::<Dialog>(id).unwrap();
@@ -755,6 +759,7 @@ fn a_widget_markup_constructs_needs_nothing_but_the_tree_and_a_frame() {
         Field::insert(&mut tree, Frame::default()),
         Button::insert(&mut tree, Frame::default()),
         Dialog::insert(&mut tree, Frame::default()),
+        Modal::insert(&mut tree, Frame::default()),
         Window::insert(&mut tree, Frame::default()),
         StaticText::insert(&mut tree, Frame::default()),
         Spacer::insert(&mut tree, Frame::default()),

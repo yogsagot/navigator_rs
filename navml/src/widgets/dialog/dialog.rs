@@ -23,7 +23,7 @@
 //! widget is out of the tree while its own `on_key` runs, so the click would
 //! find no dialog to come back to.  The handler [`Tree::set_handler`] gives
 //! the dialog for `KeyEvent` runs with it in place -- the same reason
-//! [`Window`] gives for its shortcut walk, which this handler ends in.
+//! [`Modal`] gives for its shortcut walk, which this handler ends in.
 
 use std::any::Any;
 use std::fmt;
@@ -39,7 +39,7 @@ use tokio::sync::oneshot;
 
 use crate::component::Component;
 use crate::widgets::button::{Button, ClickEvent};
-use crate::widgets::window::Window;
+use crate::widgets::modal::Modal;
 
 mod dialog_nml {
     include!(concat!(env!("OUT_DIR"), "/widgets/dialog/dialog_nml.rs"));
@@ -156,28 +156,8 @@ impl Dialog {
     }
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Dialog {
-        let base = Window::build(tree, id, geometry);
+        let base = Modal::build(tree, id, geometry);
         let markup = DialogMarkup::build(tree, id, base);
-        // All input while it is mounted.  Read by the mount walk, which
-        // pushes the dialog onto the modal stack before `mounted` runs -- so
-        // Tab containment, the focus claim and the focus restore are all
-        // navkit's and none of them is repeated here.
-        geometry.modal.set(true);
-        // Centred in whatever it is added to: `dialog.nml`'s `x` and `y`,
-        // which a document cannot write about its own root.
-        let centred = move |parent: fn(&Geometry) -> i32, own: fn(&Geometry) -> i32| {
-            move || {
-                geometry.parent.get().map_or(0, |container| {
-                    (parent(&container) - own(&geometry)).div_euclid(2).max(0)
-                })
-            }
-        };
-        geometry
-            .x
-            .bind(centred(|g| g.width.get(), |g| g.width.get()));
-        geometry
-            .y
-            .bind(centred(|g| g.height.get(), |g| g.height.get()));
         tree.set_handler::<KeyEvent, _>(id, move |tree, event| {
             Box::pin(Dialog::dialog_key(tree, id, event))
         });
@@ -189,8 +169,8 @@ impl Dialog {
         }
     }
 
-    /// The window this dialog is built on: its title, whether it closes.
-    pub fn window(&self) -> &Window {
+    /// The modal this dialog is built on: its title, whether it closes.
+    pub fn modal(&self) -> &Modal {
         &self.markup.base
     }
 
@@ -243,7 +223,7 @@ impl Dialog {
                 let _ = pending.send(Ok((id, result)));
             }
             // Shown without `execute` -- by `overlay` directly, say.
-            None => Window::close(id, tree),
+            None => Modal::close(id, tree),
         }
     }
 
@@ -273,7 +253,7 @@ impl Dialog {
 
     /// The button Enter presses, wherever the focus is.
     pub fn default_button(tree: &Tree, id: WidgetId) -> Option<WidgetId> {
-        Window::controls(tree, id).into_iter().find(|&control| {
+        Modal::controls(tree, id).into_iter().find(|&control| {
             tree.find::<Button>(control)
                 .is_some_and(|button| button.default.get())
         })
@@ -293,7 +273,7 @@ impl Dialog {
         result
     }
 
-    /// Escape, Tab, Enter, and then whatever [`Window`] knows about.
+    /// Escape, Tab, Enter, and then whatever [`Modal`] knows about.
     pub async fn dialog_key(tree: &mut Tree, id: WidgetId, event: &KeyEvent) -> bool {
         if event.matches(&["escape"]) {
             Dialog::with(tree, id, |dialog, tree| {
@@ -323,8 +303,8 @@ impl Dialog {
             tree.restore_widget(button, taken);
             return claimed;
         }
-        // Alt+letter, and whatever else Window knows about.
-        Window::shortcut_key(tree, id, event).await
+        // Alt+letter, and whatever else Modal knows about.
+        Modal::shortcut_key(tree, id, event).await
     }
 
     // -- what the buttons mean ----------------------------------------------
@@ -422,7 +402,7 @@ impl Widget for Dialog {
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         let frame = tree.frame(id);
-        if self.window().hits_close(&frame, event) {
+        if self.modal().hits_close(&frame, event) {
             self.close(id, tree, Answer::CANCEL);
             return handled(true);
         }
@@ -430,7 +410,7 @@ impl Widget for Dialog {
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        self.window().paint(frame, surface);
+        self.modal().paint(frame, surface);
     }
 
     fn type_names(&self) -> Vec<&'static str> {

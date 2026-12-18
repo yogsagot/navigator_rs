@@ -1,22 +1,19 @@
 //! The handlers behind `manager.nml`.
 //!
-//! The desktop, and the first screen this repository converted to markup.
-//! What the document says is the tree and the geometry; what is left here is
-//! the logic -- the keys, which panel is active, and the values markup may not
-//! bind.
+//! The file manager window.  What the document says is the two panels and
+//! their geometry; what is left here is the logic -- the keys, which panel is
+//! active, and where the panels open.
 
 use std::path::PathBuf;
 
 use navkit::application::Waker;
+use navkit::events::{DoubleClickEvent, MouseClickEvent};
 use navkit::reactive::Computed;
-use navkit::stylesheet::Stylesheet;
 use navkit::widget::Geometry;
-use navkit::{AppContext, Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
-use navml::component::Component;
+use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::dialog::Dialog;
+use navml::widgets::window::Window;
 
-use crate::scheme::default_scheme;
-use crate::widgets::console::Console;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::Panel;
 use crate::widgets::panel::panel::error_text;
@@ -25,8 +22,8 @@ use crate::widgets::panel::panel::error_text;
 /// module so the document's `use` lines cannot collide with this file's.
 ///
 /// `dead_code` is allowed because the generated half declares every id for
-/// whoever reads it, and in a binary nothing outside reads the menu bar's or
-/// the key bar's -- which is no mistake in either half.
+/// whoever reads it, which in a binary may be nobody -- no mistake in either
+/// half.
 #[allow(dead_code)]
 mod manager_nml {
     include!(concat!(env!("OUT_DIR"), "/widgets/manager/manager_nml.rs"));
@@ -34,13 +31,13 @@ mod manager_nml {
 
 pub use manager_nml::ManagerMarkup;
 
-/// The desktop: the markup's tree, and what the panels need of it.
+/// The file manager: two panels, in a window on the desktop.
 pub struct Manager {
     pub markup: ManagerMarkup,
     /// Whichever panel currently has the keyboard.
     ///
     /// The right one only when it actually holds the focus, so that a
-    /// desktop with the focus somewhere else entirely -- in the console, in a
+    /// window with the focus somewhere else entirely -- in the console, in a
     /// dialog -- still answers "the left one" rather than guessing.
     pub active_panel: Computed<WidgetId>,
 }
@@ -54,36 +51,37 @@ impl std::ops::Deref for Manager {
 }
 
 impl Manager {
-    /// The desktop on `left` and `right`, styled by `scheme` (the default
-    /// theme when `None`).  The root of its tree, so it is inserted rather
-    /// than offering `insert`.
-    pub fn desktop(
-        tree: &mut Tree,
-        left: PathBuf,
-        right: PathBuf,
-        scheme: Option<Stylesheet>,
-    ) -> WidgetId {
-        let scheme = scheme.unwrap_or_else(default_scheme);
-        let id = tree.insert_building(Frame::default(), |tree, id, geometry| {
-            Manager::build(tree, id, geometry, scheme)
-        });
+    pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_building(frame, Manager::build)
+    }
+
+    /// The file manager on `left` and `right`, not yet on a desktop.
+    ///
+    /// **Where the panels open is seeded rather than bound.**  A markup
+    /// property line compiles to a binding, and [`Panel::enter`] assigns
+    /// `path` every time the user descends a directory.  So a property a
+    /// widget *navigates* can be given a starting value by its parent and
+    /// cannot be bound to one.
+    pub fn on(tree: &mut Tree, left: PathBuf, right: PathBuf) -> WidgetId {
+        let id = Manager::insert(tree, Frame::default());
         let manager = tree.get::<Manager>(id).expect("a Manager");
-        let (left_panel, right_panel, console) = (manager.left, manager.right, manager.console);
+        let (left_panel, right_panel) = (manager.left, manager.right);
         tree.get::<Panel>(left_panel)
             .expect("a Panel")
             .path
-            .set(left.clone());
+            .set(left);
         tree.get::<Panel>(right_panel)
             .expect("a Panel")
             .path
             .set(right);
-        tree.get_mut::<Console>(console).expect("a Console").cwd = left;
         id
     }
 
-    fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry, scheme: Stylesheet) -> Manager {
-        let markup = ManagerMarkup::build(tree, id, geometry);
-        geometry.set_stylesheet(scheme);
+    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Manager {
+        let mut base = Window::build(tree, id, geometry);
+        // The panels' frames are this window's frame.
+        base.framed = false;
+        let markup = ManagerMarkup::build(tree, id, base);
         let (left, right) = (markup.left, markup.right);
         let right_geometry = tree.geometry(right);
         let active_panel = Computed::new(move || {
@@ -100,31 +98,6 @@ impl Manager {
         }
     }
 
-    /// Show or hide the console, starting its shell the first time.
-    ///
-    /// The focus moves with the flag, and **in the same call rather than
-    /// from an effect**.  An effect runs at the next flush, which is after the
-    /// whole batch of events has been dispatched -- so a Ctrl+O and the
-    /// keystroke behind it, arriving together as a paste or fast typing do,
-    /// would be routed by a focus that had not moved yet and the second key
-    /// would go to the panels.
-    pub fn toggle_console(&self, context: &AppContext) {
-        let is_showing = !self.console_visible.get();
-        if is_showing && let Some(console) = context.tree.get::<Console>(self.console) {
-            console.start(self.console, context, None);
-        }
-        self.console_visible.set(is_showing);
-        if is_showing {
-            context.tree.focus(self.console);
-        } else if context.tree.focused() == Some(self.console) {
-            context.tree.set_focused(None);
-        }
-    }
-
-    pub fn console<'a>(&self, tree: &'a Tree) -> &'a Console {
-        tree.get::<Console>(self.console).expect("a Console")
-    }
-
     /// Move the keyboard to the other panel.
     pub fn switch_panel(&self, tree: &Tree) {
         let other = if self.active_panel.get() == self.left {
@@ -135,20 +108,25 @@ impl Manager {
         tree.focus(other);
     }
 
-    /// The desktop's own keys: switching panels, rescanning, F7 and Alt+X.
+    /// The file manager's own keys: switching panels, rescanning, F7 and
+    /// Alt+X.
     ///
     /// The keys that move *within* a panel are no longer here: up, down, the
     /// pages, home, end and Enter belong to the list and are `ListViewer`'s,
     /// reached along the focus path.  What is left is what genuinely needs
-    /// the desktop -- which panel, and the ways out.
+    /// the window -- which panel, and the ways out.
     ///
     /// Reached only when nothing nearer the keyboard claimed the key, which
     /// while the console is showing means never -- the console holds the
-    /// focus and swallows what it does not use.  Alt+X is here rather than
-    /// with the other two ways out because it has always been a desktop key:
-    /// with the console up it is a keystroke for the child, and the child
-    /// gets it by this method never running.
-    fn desktop_key(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
+    /// focus and the desktop this window is on is hidden, so none of this
+    /// needs to ask whether it is visible.  Alt+X is here rather than with
+    /// the other two ways out because it has always been a desktop key: with
+    /// the console up it is a keystroke for the child, and the child gets it
+    /// by this method never running.
+    ///
+    /// Window's own keys (the keyboard move mode) are not passed on, as
+    /// Python's `on_key` does not call its base's.
+    fn manager_key(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
         let panel = self.active_panel.get();
         if event.matches(&["alt+x"]) {
             tree.exit();
@@ -204,7 +182,7 @@ pub async fn make_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
             let id = Dialog::insert(tree, Frame::default());
             let dialog = tree.get::<Dialog>(id).expect("a Dialog");
             dialog
-                .window()
+                .modal()
                 .title
                 .set("Cannot make directory".to_string());
             dialog.prompt.set(prompt);
@@ -221,23 +199,60 @@ pub async fn make_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
 }
 
 impl Widget for Manager {
-    fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
-        Component::layout(&self.markup, width, height);
+    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
+        self.markup.base.layout(id, tree, width, height);
     }
 
-    /// Put the keyboard in the left panel.
-    ///
-    /// Required rather than tidy.  The panels' keys are `ListViewer`'s now
-    /// and reach it along the focus path, and `Panel:focused` is what paints
-    /// the cursor row -- so a desktop that focused nothing would come up
-    /// with two identical panels and arrow keys that did nothing.  It is
-    /// also what a closing dialog hands the keyboard back *to*.
-    fn mounted(&mut self, _id: WidgetId, tree: &mut Tree) {
-        tree.focus(self.left);
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.mounted(id, tree);
+    }
+
+    fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.unmounting(id, tree);
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
+        self.markup.base.render(frame, surface);
+    }
+
+    fn render_after(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.markup.base.render_after(frame, surface);
+    }
+
+    fn intercept_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.intercept_mouse_click(id, tree, event)
+    }
+
+    fn intercept_double_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.intercept_double_click(id, tree, event)
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_mouse_click(id, tree, event)
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_double_click(id, tree, event)
     }
 
     fn on_key<'a>(
@@ -246,7 +261,15 @@ impl Widget for Manager {
         tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
-        handled(self.desktop_key(tree, event))
+        handled(self.manager_key(tree, event))
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
     }
 
     fn type_names(&self) -> Vec<&'static str> {

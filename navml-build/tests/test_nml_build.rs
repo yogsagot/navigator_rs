@@ -239,6 +239,7 @@ fn the_shipped_components_build() {
             "widgets/input_line/input_line_nml.rs",
             "widgets/label/label_nml.rs",
             "widgets/list_viewer/list_viewer_nml.rs",
+            "widgets/modal/modal_nml.rs",
             "widgets/scroll_bar/scroll_bar_nml.rs",
             "widgets/static_text/static_text_nml.rs",
             "widgets/window/window_nml.rs",
@@ -271,6 +272,7 @@ fn the_application_s_components_build() {
         [
             "widgets/manager/manager_nml.rs",
             "widgets/mkdir_dialog/mkdir_dialog_nml.rs",
+            "widgets/shell/shell_nml.rs",
         ]
     );
 }

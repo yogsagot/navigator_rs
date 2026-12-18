@@ -182,7 +182,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `struct <Name> { markup: <Name>Markup, .. }`, `Deref`s to it, implements `Widget` (delegating `layout`, returning
   `TYPE_NAMES`), and calls `build` first, so ids are live from its next line. Markup only: the generated file also
   emits the component (`field`, an inline module in `widgets/field/mod.rs`). Rust only: a plain `Widget` (`spacer`). A
-  derived component's markup part embeds the base *component* (`DialogMarkup { base: Window, .. }`), so the
+  derived component's markup part embeds the base *component* (`DialogMarkup { base: Modal, .. }`), so the
   base's tree is built first and `TYPE_NAMES` lists both; inherited behaviour is called through `base` explicitly.
   Components are made with `Tree::insert_building` (the node exists, widget-less, while `build` runs). Every component
   offers `insert(tree, frame)`. A document opens with Rust `use` lines (`use crate::widgets::label::Label;`), copied
@@ -196,8 +196,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   component (in the root block it is refused: nothing outside the document can be read while it is built). Every
   component offers `build(tree, id, geometry)` -- a derived markup-only one calls its base's -- and `insert(tree,
   frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` and `Control` Rust only, `Field` markup only (`pub mod
-  field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Window`/`ScrollBar` both, `Dialog` both and
-  derived from `Window`, `Label`/`Button`/`InputLine`/`ListViewer` both and derived from the Rust-only `Control`
+  field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Modal`/`Window`/`ScrollBar` both, `Dialog` both and
+  derived from `Modal`, `Manager` (nav) both and derived from `Window`, `Desktop` Rust only, `Label`/`Button`/`InputLine`/`ListViewer` both and derived from the Rust-only `Control`
   (`Label(Control):`; Label's hand-written `build` calls `Control::build_accepting(.., false)`, since
   `accepts_focus` is a fact about the kind of control, and each binds `base.shortcut_text` -- Python's overridable
   `caption` property, renamed because `Button` has a child whose id is `caption`), `Cluster` Rust only and derived from
@@ -234,7 +234,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   the component in it with `navkit::widget::find_mut::<super::Dialog>` -- so a derived component embedding a `Dialog`
   (nav's `MkdirDialog`) is reached too -- and calls the trait method: the one place the generated half names the
   hand-written one. **The generator reads every `on_<a>_<b>` method of the hand-written half as such a handler** and
-  refuses one whose `<a>` is no id, so a method that is not one is named otherwise (`Window::shortcut_key`). An
+  refuses one whose `<a>` is no id, so a method that is not one is named otherwise (`Modal::shortcut_key`). An
   explicit `on_click: root.show_info(event).await` line suppresses that child's stub; `root` is the taken component
   and the generated handler returns true. The event's type is spelled as a full path beside the component that
   declares it (`crate::widgets::button::ClickEvent`), learnt by reading that component's `fn emits`. A markup-only
@@ -276,13 +276,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - nav's own layout (Python's `navigator/` package after `4f64a7867`): `main.rs` keeps the command line and the
   `Navigator` hooks; `scheme.rs` the sheet (`load_scheme`, `default_scheme` -- parsed once per thread, Python's
   `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a directory per screen (`panel`, `console`, `menubar`,
-  `keybar`) and the desktop as markup, `manager/manager.nml` + `manager/manager.rs`. nav's `build.rs` runs navml-build over `src`
+  `keybar`, `manager`) and the screen as markup, `shell/shell.nml` + `shell/shell.rs`. nav's `build.rs` runs navml-build over `src`
   (Python's `python -m navml build navml navigator`) with two roots: `crate`, and `navml` spelled `::navml`, whose
   `src` navml's build script publishes (`links = "navml"`, `cargo::metadata=src=..`, read as `DEP_NAVML_SRC`), so
-  `MkdirDialog(Dialog)` resolves navml's components from a crates.io build as from the workspace. `Manager::desktop(tree, left, right, scheme)` is its only
-  constructor (the root, so no `insert`); `Manager` is no longer `Copy`, so tests and hooks borrow it from the tree.
+  `MkdirDialog(Dialog)` resolves navml's components from a crates.io build as from the workspace. `Shell::screen(tree, left, right, scheme)` is its only
+  constructor (the root, so no `insert`); tests and hooks borrow `Shell` and `Manager` from the tree.
   **A property a widget navigates is seeded, never bound**: a markup line is a binding, and `Panel::enter` assigns
-  `path` on every descent, so `desktop` sets `left.path`, `right.path` and `console.cwd` after the build.
+  `path` on every descent, so `Manager::on` sets `left.path` and `right.path`, and `Shell::screen` `console.cwd`.
   `load_scheme` registers `Panel::ICONS` and calls `navml::widgets::register_properties()` (Python's `import_all`:
   `cluster::LOOK`, `scroll_bar::CHARS`) itself so no caller has to (tested in a fresh process, re-running the test
   binary on one ignored test, since the registry is process-wide). A `#:` doc in markup lands on the item its line
@@ -291,9 +291,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - The widget library (Python's `233dc93a9`): Turbo Vision's controls. Rust stand-ins for Python's virtual dispatch:
   **`ActivateEvent`** (navml's `control`), delivered to one widget with `Tree::deliver(id, &event)` (its instance
   handler, else `on_custom_event`), replaces the overridable `activate`/`shortcut_match`: `ActivateEvent::shortcut(c)`
-  for a window's Alt+letter walk (`Window::activate_shortcut` over `Window::controls`, stopping at the first that
+  for a modal's Alt+letter walk (`Modal::activate_shortcut` over `Modal::controls`, stopping at the first that
   `reaches` it), `ActivateEvent::new(c)` for a label's link; `was_answered`. A component lifted out of its node while its
-  own `on_key` runs cannot receive the `ClickEvent` its button raises, so `Window` and `Dialog` keys are **instance
+  own `on_key` runs cannot receive the `ClickEvent` its button raises, so `Modal` and `Dialog` keys are **instance
   `KeyEvent` handlers** set in `build` (they take the component out only to read it). `Widget::focus_order` reorders
   `Tree::focusable` of a scope (`Dialog` puts its buttons last). `ClusterKind` (mark offset, brackets, chosen/toggle
   fns) is what `CheckBoxes`/`RadioButtons` pass `Cluster`; `ListViewer`'s overridable painters are a `ListPainter`
@@ -314,6 +314,26 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   process started in a temporary directory, since Python's `chdir` would race the parallel tests. Known Python
   difference: a change of focus alone (Tab, a click on the other panel) does not repaint in Python at this commit, so
   its terminal keeps the previous frame until the next key; Rust repaints after every batch.
+- Movable windows (Python's `8e74819a7` + `a766b5a60`): the old `Window` is **`Modal`** (fixed, centred, `modal`,
+  `modal_width`/`modal_height`; x/y bound in `Modal::build`), `Dialog(Modal)`; **`Window`** is a desktop window (markup
+  properties title/closable/zoomable/resizable/min_width/min_height/zoomed, nothing about its rectangle bound:
+  `Widget::layout` is `Shape::fit`, clamp or fill when zoomed). navkit gained `Tree::raise_child`/`lower_child` (a
+  reorder, no unmount), `Widget::render_after` (after the children), mouse capture on the tree (`capture_mouse`,
+  `release_mouse`, `mouse_capture`; the application's `dispatch_mouse` calls `Tree::dispatch_captured` first, a release
+  ends it, unmounting the holder or a modal push not holding it clears it), `Widget::intercept_mouse_click`/
+  `intercept_double_click` (offered by `Tree::dispatch_mouse` before the children, after the hit test: Python's
+  `Window.dispatch_mouse` override), `Tree::emit_soon` (Python's `spawn(emit(..))`, emitted by the loop after the
+  dispatch, only while running) and, for tests, `Application::handle_now` (Python's `_handle`, behind `testing`).
+  `Desktop` (Rust only) owns `active_window` and **the saved focus per window** (Python keeps it on the window, which is
+  lifted while the press that activates it runs); `Desktop::with`/`Window::with` lift one to call it. A window's
+  `active` state is a `Reactive<bool>` bound to the desktop's `active_window` cell, which `Desktop::open` and
+  `Window::mounted` hand it (`Window::desktop`); each window re-fits itself from a mounted effect on its desktop's size
+  (Python's desktop runs one `_fit_windows`); `Desktop` keeps the default layout, so a cascade reaches `Window::layout`.
+  nav: **`Shell`** (markup, the root: menu, console always showing, desktop with `visible: !parent.console_visible`,
+  key bar; `Shell::screen(tree, left, right, scheme)`, `toggle_console(tree, id)`, the generated `on_desktop_emptied`)
+  and `Manager(Window)` (`framed = false` set in its build, opens zoomed, `Manager::on(tree, left, right)`; its `on_key`
+  does not call Window's, as Python's does not, so Ctrl+F5 on it strands the keyboard on the window in both). `Panel`
+  has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline everything while a modal is up.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -325,12 +345,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `233dc93a9` "Widget library". Next: `8e74819a7` "Movable windows".
+Last ported Python commit: `a766b5a60` "Movable windows" (ported together with `8e74819a7`, same subject, which
+imports `navml.widgets.modal` before it exists). Next: `aee6e70b5` "Pytest fix".
 
 ## Commands
 
 - `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
-- Run: `cargo run -p navigator-fm --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10, Ctrl+Q or Alt+X quits); `--theme NAME` picks a
+- Run: `cargo run -p navigator-fm --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10, Ctrl+Q or Alt+X quits; Shift+F5 zooms,
+  Ctrl+F6 cycles, Alt+F3 closes the window, the mouse drags a title or the grip); `--theme NAME` picks a
   colour scheme, `--list-themes` names them, `--palette {dos,terminal}` and `--reprogram-palette` decide what a colour name
   paints, `--glyphs {auto,ascii,unicode,nerd}` what the terminal's font is assumed to draw
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
@@ -347,7 +369,7 @@ Last ported Python commit: `233dc93a9` "Widget library". Next: `8e74819a7` "Mova
 ## Testing
 
 Python's `tests/test_X.py` is `navkit/tests/test_X.rs` (one integration test per file); `test_nav.py` is
-`navigator/src/tests.rs`. `conftest.py` is `navkit::testing`, behind the `testing` feature (navkit turns it on for its
+`navigator/src/tests.rs`; `test_windows.py` is navml's `tests/test_windows.rs`. `conftest.py` is `navkit::testing`, behind the `testing` feature (navkit turns it on for its
 own tests by depending on itself; navigator in its dev-dependencies):
 
 - `FakeTerminal` implements `TerminalDevice` and records one `frames` entry per flush; clones share the record, so a

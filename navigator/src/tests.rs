@@ -32,7 +32,8 @@ use crate::widgets::console::Console;
 use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
-use crate::widgets::{Manager, Panel};
+use crate::widgets::shell::ShellMarkup;
+use crate::widgets::{Manager, Panel, Shell};
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -346,38 +347,48 @@ fn reload_picks_up_new_files() {
     assert!(names(&panel).contains(&"gamma".to_string()));
 }
 
-/// A desktop on the current directory, laid out to `width` x `height`.
-fn laid_out_manager(width: i32, height: i32) -> (Tree, WidgetId) {
+/// The whole Navigator screen on `left` and `right`, laid out to `width` x
+/// `height` and mounted -- Python's `screen()`, as `conftest.mounted` mounts
+/// it: the panels' effects, the window's fit and the focus are made by the
+/// mount walk.
+fn screen_on(left: &Path, right: &Path, width: i32, height: i32) -> (Tree, WidgetId) {
     let mut tree = Tree::new();
-    let id = Manager::desktop(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
+    let id = Shell::screen(&mut tree, left.to_path_buf(), right.to_path_buf(), None);
     tree.layout(id, width, height);
-    // Mounted, as Python's `conftest.mounted` mounts it: the panels' effects
-    // and the desktop's focus are made by the mount walk.
     tree.set_root(Some(id));
     settle();
     (tree, id)
 }
 
-fn desktop_of(tree: &Tree, id: WidgetId) -> &Manager {
-    tree.get::<Manager>(id).unwrap()
+/// [`screen_on`] the current directory.
+fn screen(width: i32, height: i32) -> (Tree, WidgetId) {
+    screen_on(Path::new("."), Path::new("."), width, height)
+}
+
+fn shell_of(tree: &Tree, id: WidgetId) -> &Shell {
+    tree.get::<Shell>(id).unwrap()
+}
+
+fn manager_of(tree: &Tree, id: WidgetId) -> &Manager {
+    tree.get::<Manager>(shell_of(tree, id).manager).unwrap()
 }
 
 #[test]
 fn manager_layout_splits_the_screen() {
-    let (tree, id) = laid_out_manager(80, 24);
-    let manager = desktop_of(&tree, id);
+    let (tree, id) = screen(80, 24);
+    let (shell, manager) = (shell_of(&tree, id), manager_of(&tree, id));
     let (left, right) = (tree.frame(manager.left), tree.frame(manager.right));
     assert_eq!((left.x, left.width), (0, 40));
     assert_eq!((right.x, right.width), (40, 40));
-    assert_eq!(tree.frame(manager.menu).y, 0);
-    assert_eq!(tree.frame(manager.keybar).y, 23);
+    assert_eq!(tree.frame(shell.menu).y, 0);
+    assert_eq!(tree.frame(shell.keybar).y, 23);
     assert_eq!((left.height, right.height), (22, 22));
 }
 
 #[test]
 fn manager_layout_survives_an_odd_width() {
-    let (tree, id) = laid_out_manager(81, 24);
-    let manager = desktop_of(&tree, id);
+    let (tree, id) = screen(81, 24);
+    let manager = manager_of(&tree, id);
     assert_eq!(
         tree.frame(manager.left).width + tree.frame(manager.right).width,
         81
@@ -386,38 +397,62 @@ fn manager_layout_survives_an_odd_width() {
 
 #[test]
 fn the_panels_follow_the_desktop_without_a_layout_method() {
-    // Manager's markup declares its children's geometry once, and its layout
-    // sizes only itself; only the root's size is imperative, and everything
-    // else derives.
-    let (mut tree, id) = laid_out_manager(80, 24);
+    // The screen declares its children's geometry once; only the root's size
+    // is imperative, and everything else derives -- the zoomed file manager
+    // included, which re-fits itself when its desktop's size moves.
+    let (mut tree, id) = screen(80, 24);
     tree.layout(id, 120, 40);
-    let manager = desktop_of(&tree, id);
+    settle();
+    let (shell, manager) = (shell_of(&tree, id), manager_of(&tree, id));
     assert_eq!(
         (tree.frame(manager.left).width, tree.frame(manager.right).x),
         (60, 60)
     );
-    assert_eq!(tree.frame(manager.keybar).y, 39);
+    assert_eq!(tree.frame(manager.left).height, 38);
+    assert_eq!(tree.frame(shell.keybar).y, 39);
 }
 
-// -- the desktop is markup ---------------------------------------------------
+// -- the screen is markup ----------------------------------------------------
 
-/// `Manager` is the first screen converted, and says so.
+/// `Manager` and `Shell` are both markup, and say so.
 #[test]
 fn the_desktop_is_built_from_its_document() {
     use navml::component::{Component, TYPE_NAME};
     assert_eq!(<ManagerMarkup as Component>::SOURCE, "manager.nml");
-    assert_eq!(ManagerMarkup::TYPE_NAMES, ["Manager", TYPE_NAME]);
+    assert_eq!(<ShellMarkup as Component>::SOURCE, "shell.nml");
+    assert_eq!(ManagerMarkup::TYPE_NAMES, ["Manager", "Window", TYPE_NAME]);
+    assert_eq!(ShellMarkup::TYPE_NAMES, ["Shell", TYPE_NAME]);
 }
 
-/// Every line of the old `place()` is now a line of `manager.nml`.
 #[test]
 fn the_geometry_in_the_document_is_what_places_the_children() {
-    let (tree, id) = laid_out_manager(100, 30);
-    let manager = desktop_of(&tree, id);
-    let (left, console) = (tree.geometry(manager.left), tree.geometry(manager.console));
+    let (tree, id) = screen(100, 30);
+    let shell = shell_of(&tree, id);
+    let manager = shell.manager;
+    let left = tree.geometry(manager_of(&tree, id).left);
     assert!(left.width.is_bound());
-    assert!(console.visible.is_bound());
+    assert!(tree.geometry(shell.desktop).visible.is_bound());
+    assert!(!tree.geometry(manager).width.is_bound());
+    let console = tree.geometry(shell.console);
     assert_eq!((left.width.get(), console.height.get()), (50, 28));
+}
+
+#[test]
+fn the_file_manager_opens_zoomed_on_the_desktop() {
+    use navml::widgets::desktop::Desktop;
+    use navml::widgets::window::Window;
+    let (tree, id) = screen(80, 24);
+    let shell = shell_of(&tree, id);
+    let manager = shell.manager;
+    assert_eq!(tree.parent(manager), Some(shell.desktop));
+    let desktop = tree.get::<Desktop>(shell.desktop).unwrap();
+    assert_eq!(desktop.active_window.get(), Some(manager));
+    assert!(tree.find::<Window>(manager).unwrap().zoomed.get());
+    let frame = tree.frame(manager);
+    assert_eq!(
+        (frame.x, frame.y, frame.width, frame.height),
+        (0, 0, 80, 22)
+    );
 }
 
 /// The one rule converting this screen turned up.
@@ -430,16 +465,14 @@ fn the_geometry_in_the_document_is_what_places_the_children() {
 #[test]
 fn a_panel_s_path_is_seeded_rather_than_bound() {
     let (_directory, root) = fixture();
-    let mut tree = Tree::new();
-    let id = Manager::desktop(&mut tree, root.clone(), root.clone(), None);
-    tree.layout(id, 80, 24);
-    tree.set_root(Some(id)); // mounted, so the panels list
-    let manager = desktop_of(&tree, id);
+    let (tree, id) = screen_on(&root, &root, 80, 24);
+    let manager = manager_of(&tree, id);
     let left = tree.get::<Panel>(manager.left).unwrap();
     assert!(!left.path.is_bound());
     settle();
     assert_eq!(left.path.get(), root);
-    assert_eq!(tree.get::<Console>(manager.console).unwrap().cwd, root);
+    let console = shell_of(&tree, id).console;
+    assert_eq!(tree.get::<Console>(console).unwrap().cwd, root);
     let alpha = names(left).iter().position(|name| name == "alpha").unwrap();
     left.cursor.set(alpha as i32);
     left.enter();
@@ -484,14 +517,15 @@ fn a_scheme_parses_in_a_fresh_process() {
 #[test]
 fn every_part_the_sheet_names_is_one_a_widget_paints() {
     let mut tree = Tree::new();
-    let id = Manager::desktop(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
-    let manager = desktop_of(&tree, id);
+    let id = Shell::screen(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
+    let (shell, manager) = (shell_of(&tree, id), manager_of(&tree, id));
     let painted: Vec<(Vec<&str>, Vec<&str>)> = [
         id,
-        manager.menu,
+        shell.menu,
+        shell.manager,
         manager.left,
-        manager.console,
-        manager.keybar,
+        shell.console,
+        shell.keybar,
     ]
     .into_iter()
     .map(|widget| {
@@ -538,12 +572,12 @@ fn the_panel_title_and_footer_follow_the_width() {
 
 #[test]
 fn the_left_panel_starts_active() {
-    let (tree, id) = laid_out_manager(80, 24);
+    let (tree, id) = screen(80, 24);
     // And "active" is now "holds the keyboard", not a flag of its own.
-    // `Manager::mounted` is what puts it there, and it has to: the panel keys
-    // reach a panel along the focus path, and `Panel:focused` is what paints
-    // the cursor row.
-    let manager = desktop_of(&tree, id);
+    // Opening the window on the desktop is what puts it there, and it has to:
+    // the panel keys reach a panel along the focus path, and `Panel:focused`
+    // is what paints the cursor row.
+    let manager = manager_of(&tree, id);
     assert_eq!(tree.focused(), Some(manager.left));
     assert_eq!(manager.active_panel.get(), manager.left);
     manager.switch_panel(&tree);
@@ -848,13 +882,16 @@ fn the_border_comes_from_the_sheet_not_from_focus() {
 /// A desktop on `path` in `theme`, laid out at 80x24 and painted.
 fn themed_desktop(path: &Path, theme: &str) -> (Tree, WidgetId) {
     let mut tree = Tree::new();
-    let id = Manager::desktop(
+    let id = Shell::screen(
         &mut tree,
         path.to_path_buf(),
         path.to_path_buf(),
         Some(load_scheme(theme, &[]).unwrap_or_else(|error| panic!("{theme}: {error}"))),
     );
     tree.layout(id, 80, 24);
+    // Not mounted, so the window has not fitted itself to the desktop.
+    let manager = shell_of(&tree, id).manager;
+    tree.layout(manager, 80, 22);
     let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
     tree.render_tree(id, &mut buffer);
     (tree, id)
@@ -867,7 +904,7 @@ fn every_theme_completes_the_scheme() {
     assert!(theme_names().contains(&"default"));
     for theme in theme_names() {
         let (tree, id) = themed_desktop(&root, theme);
-        let style = tree.frame(desktop_of(&tree, id).left).style;
+        let style = tree.frame(manager_of(&tree, id).left).style;
         assert!(style.fg.is_some() && style.bg.is_some(), "{theme}");
     }
 }
@@ -954,7 +991,7 @@ fn directories_are_bold_by_the_sheet_alone() {
     // The one property navigator.nss sets that no palette could.
     let (_directory, root) = fixture();
     let (tree, id) = themed_desktop(&root, "default");
-    let panel = tree.geometry(desktop_of(&tree, id).left);
+    let panel = tree.geometry(manager_of(&tree, id).left);
     assert!(panel.part_style("row", &["directory"], &[]).bold);
     assert!(!panel.part_style("row", &[], &[]).bold);
 }
@@ -1032,11 +1069,12 @@ fn ctrl(name: &str) -> KeyEvent {
     }
 }
 
+fn shell(app: &Application<Navigator>) -> &Shell {
+    app.hooks.shell(&app.context.tree)
+}
+
 fn console(app: &Application<Navigator>) -> &Console {
-    app.context
-        .tree
-        .get::<Console>(manager(app).console)
-        .unwrap()
+    app.context.tree.get::<Console>(shell(app).console).unwrap()
 }
 
 /// The application on `path`, its console kept from forking a shell.
@@ -1054,15 +1092,15 @@ fn quiet_navigator(path: &Path) -> Application<Navigator> {
 fn on_console(call: impl FnOnce(&Console) + Send + 'static) -> Action {
     Action::call(move |context| {
         let root = context.tree.root().unwrap();
-        let id = context.tree.get::<Manager>(root).unwrap().console;
+        let id = context.tree.get::<Shell>(root).unwrap().console;
         call(context.tree.get::<Console>(id).unwrap());
     })
 }
 
-/// Paint the whole desktop and hand back the buffer.
+/// Paint the whole screen and hand back the buffer.
 fn desktop(app: &mut Application<Navigator>) -> ScreenBuffer {
     let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
-    let root = app.hooks.manager;
+    let root = app.hooks.shell;
     app.context.tree.layout(root, 80, 24);
     settle();
     app.context.tree.render_tree(root, &mut buffer);
@@ -1093,13 +1131,14 @@ fn ctrl_o_shows_the_console_in_place_of_the_panels() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     run_app(&mut app, vec![ctrl("o").into()]).unwrap();
-    let manager = manager(&app);
-    assert!(manager.console_visible.get());
-    // One flag, three widgets: nothing was made visible by hand.
+    let shell = shell(&app);
+    assert!(shell.console_visible.get());
+    // One flag, one widget: the desktop goes, and every window with it.  The
+    // console was showing all along, behind the windows.
     let tree = &app.context.tree;
-    assert!(tree.geometry(manager.console).visible.get());
-    assert!(!tree.geometry(manager.left).visible.get());
-    assert!(!tree.geometry(manager.right).visible.get());
+    assert!(tree.geometry(shell.console).visible.get());
+    assert!(!tree.geometry(shell.desktop).visible.get());
+    assert_eq!(tree.focused(), Some(shell.console));
 }
 
 #[test]
@@ -1107,8 +1146,8 @@ fn ctrl_o_toggles_back() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     run_app(&mut app, vec![ctrl("o").into(), ctrl("o").into()]).unwrap();
-    assert!(!manager(&app).console_visible.get());
-    assert!(app.context.tree.geometry(manager(&app).left).visible.get());
+    assert!(!shell(&app).console_visible.get());
+    assert!(app.context.tree.geometry(shell(&app).desktop).visible.get());
 }
 
 #[test]
@@ -1137,7 +1176,7 @@ fn the_console_is_the_size_of_the_band_the_panels_shared() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     run_app(&mut app, vec![ctrl("o").into()]).unwrap();
-    let frame = app.context.tree.frame(manager(&app).console);
+    let frame = app.context.tree.frame(shell(&app).console);
     assert_eq!((frame.width, frame.height), (80, 22));
     // And the screen behind it was resized to match, without a layout pass.
     let screen = console(&app).screen.borrow();
@@ -1225,15 +1264,14 @@ fn the_console_runs_a_real_child() {
     let mut app = navigator(&root);
     let start_child = Action::call(|context| {
         let root = context.tree.root().unwrap();
-        let manager = context.tree.get::<Manager>(root).unwrap();
+        let shell = context.tree.get::<Shell>(root).unwrap();
         // Started before the toggle, so `toggle_console' finds a child
         // already running and does not lay a shell over it.
         let argv = ["/bin/sh", "-c", "printf 'captured\\r\\n'; sleep 5"];
         let argv = argv.map(String::from).to_vec();
-        manager
-            .console(&context.tree)
-            .start(manager.console, context, Some(argv));
-        manager.console_visible.set(true);
+        let console = context.tree.get::<Console>(shell.console).unwrap();
+        console.start(shell.console, &context.waker(), Some(argv));
+        shell.console_visible.set(true);
     });
     // Generous: the child's output reaches the loop from a reader thread.
     let wait = || Action::now(|| std::thread::sleep(std::time::Duration::from_millis(150)));
@@ -1478,9 +1516,9 @@ fn quiet_navigator_on(path: &Path, terminal: &FakeTerminal) -> Application<Navig
 fn show_console_with(output: &'static [u8]) -> Action {
     Action::call(move |context| {
         let root = context.tree.root().unwrap();
-        let manager = context.tree.get::<Manager>(root).unwrap();
-        manager.toggle_console(context);
-        let console = context.tree.get::<Console>(manager.console).unwrap();
+        Shell::toggle_console(&mut context.tree, root);
+        let console = context.tree.get::<Shell>(root).unwrap().console;
+        let console = context.tree.get::<Console>(console).unwrap();
         console.on_output(output);
     })
 }
@@ -1490,19 +1528,31 @@ fn the_console_takes_the_keyboard_while_it_is_showing() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     run_app(&mut app, vec![ctrl("o").into(), Action::call(|_| {})]).unwrap();
-    assert_eq!(app.context.tree.focused(), Some(manager(&app).console));
+    assert_eq!(app.context.tree.focused(), Some(shell(&app).console));
 }
 
+/// To exactly the widget that had it -- activating a window restores it.
 #[test]
 fn hiding_the_console_gives_the_keyboard_back() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
+    let focus_right = Action::call(|context| {
+        let root = context.tree.root().unwrap();
+        let manager = context.tree.get::<Shell>(root).unwrap().manager;
+        let right = context.tree.get::<Manager>(manager).unwrap().right;
+        context.tree.focus(right);
+    });
     run_app(
         &mut app,
-        vec![ctrl("o").into(), ctrl("o").into(), Action::call(|_| {})],
+        vec![
+            focus_right,
+            ctrl("o").into(),
+            ctrl("o").into(),
+            Action::call(|_| {}),
+        ],
     )
     .unwrap();
-    assert_eq!(app.context.tree.focused(), None);
+    assert_eq!(app.context.tree.focused(), Some(manager(&app).right));
 }
 
 #[test]
@@ -1801,6 +1851,11 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// A process has one working directory and tests run in parallel, so the
 /// desktop is painted by the ignored test below in a process of its own,
 /// started there -- where Python's test monkeypatches `chdir`.
+///
+/// It has changed once, deliberately: when the file manager became a window
+/// on a desktop, the fixture gained exactly its two icons -- `[■]` on the
+/// left panel's top edge and `[↕]` on the right's -- and not one other cell,
+/// which is what the conversion was checked against.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -1940,4 +1995,129 @@ fn escaping_f7_makes_nothing() {
     run_app(&mut app, actions).unwrap();
     assert_eq!(app.context.tree.modal(), None);
     assert!(!root.join("nope").exists());
+}
+
+// -- the file manager is a window --------------------------------------------
+
+/// An application hook runs before the modal routing, so it has to ask.
+#[test]
+fn ctrl_o_and_f10_wait_while_a_dialog_is_open() {
+    let directory = TempDir::new().unwrap();
+    let mut app = quiet_navigator(directory.path());
+    let seen = Arc::new(Mutex::new(None));
+    let into = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            ctrl("o").into(),
+            key("f10").into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let is_mkdir = tree
+                    .modal()
+                    .is_some_and(|modal| tree.get::<MkdirDialog>(modal).is_some());
+                let root = tree.root().unwrap();
+                let console_visible = tree.get::<Shell>(root).unwrap().console_visible.get();
+                *into.lock().unwrap() = Some((is_mkdir, context.is_running(), console_visible));
+            }),
+        ],
+    )
+    .unwrap();
+    let (is_mkdir, running, console_visible) = seen.lock().unwrap().unwrap();
+    assert!(is_mkdir);
+    assert!(running && !console_visible);
+}
+
+#[test]
+fn closing_the_file_manager_leaves_the_console() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let alt_f3 = KeyEvent {
+        alt: true,
+        ..key("f3")
+    };
+    run_app(
+        &mut app,
+        vec![alt_f3.into(), Action::call(|_| {}), Action::call(|_| {})],
+    )
+    .unwrap();
+    let shell_id = app.hooks.shell;
+    let tree = &mut app.context.tree;
+    let shell = tree.get::<Shell>(shell_id).unwrap();
+    let (manager, console, console_visible) = (shell.manager, shell.console, shell.console_visible);
+    assert_eq!(tree.parent(manager), None);
+    assert!(console_visible.get());
+    assert_eq!(tree.focused(), Some(console));
+    // And Ctrl+O has no windows to bring back.
+    Shell::toggle_console(tree, shell_id);
+    assert!(console_visible.get());
+}
+
+#[test]
+fn dragging_the_restored_file_manager_moves_both_panels() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let zoom = press(80 - 5, 1, MouseButton::Left);
+    let start = Arc::new(Mutex::new((0, 0)));
+    let into = start.clone();
+    let drag = Action::call(move |context| {
+        // Restored now: take hold of the left panel's title and pull.
+        let root = context.tree.root().unwrap();
+        let manager = context.tree.get::<Shell>(root).unwrap().manager;
+        let frame = context.tree.frame(manager);
+        let (x, y) = (frame.x, frame.y);
+        *into.lock().unwrap() = (x, y);
+        let grab = press(x + 10, 1 + y, MouseButton::Left);
+        let pulled = MouseClickEvent {
+            x: x + 13,
+            y: 1 + y + 2,
+            action: MouseAction::Move,
+            ..grab
+        };
+        let released = MouseClickEvent {
+            action: MouseAction::Release,
+            ..pulled
+        };
+        for event in [grab, pulled, released] {
+            context.waker().post(Event::MouseClick(event));
+        }
+    });
+    let released = MouseClickEvent {
+        action: MouseAction::Release,
+        ..zoom
+    };
+    run_app(
+        &mut app,
+        vec![
+            zoom.into(),
+            released.into(),
+            Action::call(|_| {}),
+            drag,
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let (x, y) = *start.lock().unwrap();
+    let manager = shell(&app).manager;
+    let tree = &app.context.tree;
+    assert!(
+        !tree
+            .find::<navml::widgets::window::Window>(manager)
+            .unwrap()
+            .zoomed
+            .get()
+    );
+    let frame = tree.frame(manager);
+    assert_eq!((frame.x, frame.y), (x + 3, y + 2));
+    assert_eq!(
+        tree.frame(manager_of(tree, app.hooks.shell).right).x,
+        frame.width / 2
+    );
+    let buffer = desktop(&mut app);
+    // The console shows around the window now, and the panels moved with it.
+    let row: Vec<char> = row_of(&buffer, 1 + y + 2).chars().collect();
+    assert!("╔┌".contains(row[(x + 3) as usize]), "{row:?}");
 }

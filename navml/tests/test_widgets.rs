@@ -25,23 +25,26 @@ use navml::widgets::control::parse_shortcut;
 use navml::widgets::dialog::Answer;
 use navml::widgets::static_text::wrapped;
 use navml::widgets::{
-    Button, CheckBoxes, Cluster, Control, Dialog, Field, InputLine, Label, ListViewer,
+    Button, CheckBoxes, Cluster, Control, Dialog, Field, InputLine, Label, ListViewer, Modal,
     RadioButtons, ScrollBar, Spacer, StaticText, Window,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has.
-const WIDGETS: [(&str, Insert); 14] = [
+const WIDGETS: [(&str, Insert); 16] = [
     ("button", Button::insert),
     ("check_boxes", CheckBoxes::insert),
     ("cluster", Cluster::insert),
     ("control", Control::insert),
+    // Named in full: this file's own test root is a `Desktop` too.
+    ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog", Dialog::insert),
     ("field", Field::insert),
     ("input_line", InputLine::insert),
     ("label", Label::insert),
     ("list_viewer", ListViewer::insert),
+    ("modal", Modal::insert),
     ("radio_buttons", RadioButtons::insert),
     ("scroll_bar", ScrollBar::insert),
     ("spacer", Spacer::insert),
@@ -384,7 +387,7 @@ fn accepted(answer: &Answer) -> bool {
 #[test]
 fn a_dialog_is_painted_before_it_is_answered() {
     let (_, frame) = shown(&[key("escape")], |dialog| {
-        dialog.window().title.set("Confirm".to_string());
+        dialog.modal().title.set("Confirm".to_string());
         dialog.prompt.set("Really?".to_string());
     });
     assert!(frame.contains("Confirm"), "{frame:?}");
@@ -422,8 +425,8 @@ fn a_dialog_binds_its_geometry_so_that_overlay_cannot_resize_it() {
     let mut tree = Tree::new();
     let id = Dialog::insert(&mut tree, Frame::default());
     let dialog = tree.get::<Dialog>(id).unwrap();
-    dialog.dialog_width.set(34);
-    dialog.dialog_height.set(9);
+    dialog.modal_width.set(34);
+    dialog.modal_height.set(9);
     tree.layout(id, 200, 60);
     let geometry = tree.geometry(id);
     assert_eq!((geometry.width.get(), geometry.height.get()), (34, 9));
@@ -504,5 +507,5 @@ fn a_hidden_button_is_out_of_the_tab_order_and_the_shortcut_walk() {
     dialog.buttons.set("ok".to_string());
     let cancel = dialog.cancel;
     assert!(!tree.focusable(id).contains(&cancel));
-    assert!(!Window::controls(&tree, id).contains(&cancel));
+    assert!(!Modal::controls(&tree, id).contains(&cancel));
 }

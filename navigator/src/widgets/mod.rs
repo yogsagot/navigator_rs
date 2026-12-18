@@ -5,7 +5,7 @@
 //! directory here as in navml (see `navml::widgets`), and `panel/` re-exports
 //! `DirEntry` beside `Panel`.  Python's reason is that a widget a
 //! document names has to be importable by its own name, and `__main__` is
-//! not; Rust's is the same in its own terms -- a `use` line in `manager.nml`
+//! not; Rust's is the same in its own terms -- a `use` line in `shell.nml`
 //! names a module path, which a build script can follow to the source.
 //!
 //! Python's lazy re-exports have no counterpart: a `pub use` costs nothing at
@@ -17,10 +17,13 @@ pub mod manager;
 pub mod menubar;
 pub mod mkdir_dialog;
 pub mod panel;
+pub mod shell;
 
 pub use manager::Manager;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use panel::Panel;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use shell::Shell;
 
 /// The number of characters in `text`: the panels lay out by character, not
 /// by cell width, as the original did.

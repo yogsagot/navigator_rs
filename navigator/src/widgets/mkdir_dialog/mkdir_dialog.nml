@@ -11,8 +11,8 @@ use navml::widgets::field::Field;
 #: assigning `width` -- the base's `build` has bound `width` before this
 #: document's own lines run, and a literal would replace the binding.
 MkdirDialog(Dialog):
-    dialog_width: 48
-    dialog_height: 8
+    modal_width: 48
+    modal_height: 8
     title: "Make directory"
 
     Field:
