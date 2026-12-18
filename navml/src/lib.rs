@@ -6,11 +6,16 @@
 //! hand-written class onto the generated one; Rust joins them at compile
 //! time, by composition:
 //!
-//! | shape       | files                                   | the component                                    |
-//! |-------------|-----------------------------------------|--------------------------------------------------|
-//! | Rust only   | `spacer.rs`                             | an ordinary [`navkit::Widget`]                   |
-//! | markup only | `label.nml`, `label_nml.rs`             | generated whole: `LabelMarkup` and `Label`       |
-//! | both        | `button.nml`, `button_nml.rs`, `button.rs` | `button.rs`'s `Button`, embedding `ButtonMarkup` |
+//! | shape       | files                      | the component                                    |
+//! |-------------|----------------------------|--------------------------------------------------|
+//! | Rust only   | `spacer.rs`                | an ordinary [`navkit::Widget`]                   |
+//! | markup only | `field.nml`                | generated whole: `FieldMarkup` and `Field`       |
+//! | both        | `button.nml`, `button.rs`  | `button.rs`'s `Button`, embedding `ButtonMarkup` |
+//!
+//! The build script runs [`navml_build`] over every `.nml` under `src`, and
+//! writes `<stem>_nml.rs` into `OUT_DIR`, where the module beside the
+//! document `include!`s it: generated code is never checked in, so it cannot
+//! drift from its markup.
 //!
 //! A document says where its types come from with `use` lines above its root
 //! block, copied into the generated half verbatim, and writes a bare
@@ -44,10 +49,6 @@
 //! registration.  What is given up is that a component cannot gain or lose its
 //! markup half without its hand-written half changing.
 //!
-//! Until the parser and the code generator exist, each `*_nml.rs` is written by
-//! hand as a stand-in for what `build.rs` will emit into `OUT_DIR`.  Its
-//! *shape* is the contract.
-//!
 //! Nothing here depends on the file manager, and nothing in navkit depends on
 //! this.
 
@@ -57,11 +58,12 @@
 extern crate self as navml;
 
 pub mod component;
-pub mod errors;
-pub mod parser;
 pub mod widgets;
 
-pub use errors::MarkupError;
+pub use navml_build::MarkupError;
+/// The `.nml` parser, which lives in `navml-build` so a build script can run
+/// it; re-exported so `navml::parser` stays where a reader looks for it.
+pub use navml_build::parser;
 
 pub use navkit::reactive::{Computed, Reactive, computed, effect, reactive};
 pub use navkit::{Frame, Tree, Widget, WidgetId};

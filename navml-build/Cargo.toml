@@ -1,0 +1,17 @@
+[package]
+name = "navml-build"
+description = "The Navigator markup language's parser and code generator, run from a build script."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["tui", "markup", "codegen", "build-script", "declarative"]
+categories = ["command-line-interface", "development-tools::build-utils"]
+
+[dependencies]
+navkit.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

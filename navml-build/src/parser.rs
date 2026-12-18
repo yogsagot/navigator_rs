@@ -63,7 +63,7 @@ pub const DIRECTIVES: [&str; 3] = ["property", "style_property", "alias"];
 pub const STYLE: &str = "style";
 
 /// Rust's strict and reserved keywords, and `_`: none can be a field name.
-const KEYWORDS: [&str; 54] = [
+pub(crate) const KEYWORDS: [&str; 54] = [
     "_", "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
     "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
     "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
@@ -88,6 +88,11 @@ pub struct Import {
     pub module: String,
     pub names: Vec<String>,
     pub modules: Vec<String>,
+    /// Each name the line binds, with the full path it is taken from:
+    /// `use crate::widgets::label::Label as Caption;` binds `Caption` to
+    /// `crate::widgets::label::Label`.  What the generator follows to the
+    /// component's own files.
+    pub paths: Vec<(String, String)>,
 }
 
 /// An ordinary `name: expression` line.  The expression is source text.
@@ -292,7 +297,7 @@ struct Line {
     doc: Vec<String>,
 }
 
-fn is_ident_char(char: char) -> bool {
+pub(crate) fn is_ident_char(char: char) -> bool {
     char.is_alphanumeric() || char == '_'
 }
 
@@ -301,7 +306,7 @@ fn is_ident_char(char: char) -> bool {
 ///
 /// `"..."` with escapes, `r"..."` and `r#"..."#` raw strings, and a byte
 /// string's `b` prefix (which is an identifier character until its quote).
-fn string_end(chars: &[char], index: usize) -> Option<usize> {
+pub(crate) fn string_end(chars: &[char], index: usize) -> Option<usize> {
     let mut at = index;
     let mut hashes = None;
     if chars[at] == 'b' {
@@ -337,7 +342,7 @@ fn string_end(chars: &[char], index: usize) -> Option<usize> {
 
 /// Does a string literal open at `index`: a quote, or one of the prefixes
 /// `b"`, `r"`, `r#"`, `br"` standing at the start of a token?
-fn opens_string(chars: &[char], index: usize) -> bool {
+pub(crate) fn opens_string(chars: &[char], index: usize) -> bool {
     if chars[index] == '"' {
         return true;
     }
@@ -363,7 +368,7 @@ fn opens_string(chars: &[char], index: usize) -> bool {
 
 /// Where a character literal opening at `index` ends, or `None` if the quote
 /// is a lifetime's or a label's, which has no closing one.
-fn char_end(chars: &[char], index: usize) -> Option<usize> {
+pub(crate) fn char_end(chars: &[char], index: usize) -> Option<usize> {
     if chars.get(index + 1) == Some(&'\\') {
         let mut at = index + 2;
         while at < chars.len() {
@@ -513,7 +518,7 @@ enum Token {
 }
 
 /// Punctuation, longest first so `<<=` is one token rather than three.
-const PUNCTUATION: [&str; 48] = [
+pub(crate) const PUNCTUATION: [&str; 48] = [
     "<<=", ">>=", "...", "..=", "::", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=",
     "*=", "/=", "%=", "^=", "&=", "|=", "<<", ">>", "..", "+", "-", "*", "/", "%", "^", "!", "&",
     "|", "=", "<", ">", "@", ".", ",", ";", ":", "#", "$", "?", "~", "'", "\\", "`",
@@ -689,7 +694,7 @@ fn check(source: &str, is_statement: bool) -> Result<(), String> {
 
 // -- reading the document -----------------------------------------------------
 
-fn is_identifier(name: &str) -> bool {
+pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -849,7 +854,7 @@ fn is_segment(segment: &str) -> bool {
 fn use_tree(
     tree: &str,
     prefix: &[String],
-    names: &mut Vec<String>,
+    paths: &mut Vec<(String, String)>,
     modules: &mut Vec<String>,
 ) -> Result<(), String> {
     if let Some(open) = tree.find('{') {
@@ -865,7 +870,7 @@ fn use_tree(
             segments.push(segment.to_string());
         }
         for item in top_level_items(inner) {
-            use_tree(item, &segments, names, modules)?;
+            use_tree(item, &segments, paths, modules)?;
         }
         return Ok(());
     }
@@ -898,13 +903,25 @@ fn use_tree(
     if !modules.contains(&module) {
         modules.push(module);
     }
+    let full = segments.join("::");
     match alias {
         Some("_") => {}
-        Some(alias) if is_identifier(alias) => names.push(alias.to_string()),
+        Some(alias) if is_identifier(alias) => paths.push((alias.to_string(), full)),
         Some(alias) => return Err(format!("'{alias}' cannot be a name")),
-        None => names.push(last),
+        None => paths.push((last, full)),
     }
     Ok(())
+}
+
+/// What the body of one `use` item binds -- `crate::a::{B, c::D as E}` --
+/// as `(name, full path)` pairs, in the order written.  The reader a
+/// document's import block goes through, offered to the reader of a
+/// hand-written `.rs`, which has `use` items of its own to follow.
+pub fn use_paths(body: &str) -> Result<Vec<(String, String)>, String> {
+    let mut paths = Vec::new();
+    let mut modules = Vec::new();
+    use_tree(body, &[], &mut paths, &mut modules)?;
+    Ok(paths)
 }
 
 /// One `use` line, read with Rust's own grammar for it.
@@ -922,9 +939,9 @@ fn import(line: &Line, filename: &str) -> Result<Import, MarkupError> {
         .and_then(|rest| rest.strip_suffix(';'))
         .ok_or_else(|| unreadable("it ends with ';'"))?
         .trim();
-    let mut names = Vec::new();
+    let mut paths = Vec::new();
     let mut modules = Vec::new();
-    if let Err(reason) = use_tree(body, &[], &mut names, &mut modules) {
+    if let Err(reason) = use_tree(body, &[], &mut paths, &mut modules) {
         if reason == "*" {
             return Err(MarkupError::new(
                 "a glob import is refused: it makes the names this document binds unknowable, so \
@@ -944,6 +961,7 @@ fn import(line: &Line, filename: &str) -> Result<Import, MarkupError> {
                 .unwrap_or_default()
         }
     };
+    let names: Vec<String> = paths.iter().map(|(name, _)| name.clone()).collect();
     for name in &names {
         if RESERVED.contains(&name.as_str()) {
             return Err(MarkupError::new(
@@ -962,6 +980,7 @@ fn import(line: &Line, filename: &str) -> Result<Import, MarkupError> {
         module,
         names,
         modules,
+        paths,
     })
 }
 

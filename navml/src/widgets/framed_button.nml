@@ -1,6 +1,10 @@
 use crate::widgets::button::Button;
 use crate::widgets::label::Label;
 
+#: A [`Button`] that also shows a key hint.
+#:
+#: Its base is itself a component with two halves, so the deref chain runs
+#: four deep: `FramedButton`, `FramedButtonMarkup`, `Button`, `ButtonMarkup`.
 FramedButton(Button):
     property hint_text: "[enter]"
 

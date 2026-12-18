@@ -56,7 +56,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `navkit::events::emitted(&dyn Widget)`, which unions down `Widget::base()` -- the embedded base component, Rust's
   stand-in for the MRO (`FramedButton` returns its `Button`). navkit declares only the events it raises; navml's
   `Button` declares `ClickEvent` beside it and emits it from one `press(id, tree)` that Enter, Space and a left press
-  share, unless `enabled` is false.
+  share, unless `enabled` is false. The input events (`KeyEvent`, `MouseClickEvent`, `DoubleClickEvent`) are
+  `CustomEvent`s too, so `set_handler::<KeyEvent, _>` gives one widget its own `on_key` (Python's assigned
+  `widget.on_key`, what a markup `on_key:` line compiles to); `offer_key`/`offer_mouse` try it before the method.
 - Focus, mounting and modals live on the `Tree`, where Python keeps them on the `Application`: a widget reaches only the
   tree. `Tree::focused`/`set_focused` (unpoliced), `focus` (checked: `Geometry::can_focus`, visible, under the root,
   inside the modal), `focusable`, `focus_next`, `focus_path`; `Geometry::is_focused` backs a built-in `:focused` state
@@ -109,10 +111,33 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Computed` has no `bind`/`set`, so a binding to a computed target already fails at `cargo build`. Likewise Python's
   run-time check of a write against the declaration's annotation (`ReactiveTypeError`, `runtime_type`, `UNKNOWN`) is
   not ported: `Reactive<T>::set` takes a `T`, so the compiler refuses what Python refuses at run time (a
-  `compile_fail` doc test on `Reactive` shows it). The consequence for navml: a typeless `property name: value` cannot
-  stay typeless in Rust, since the generated field needs a `Reactive<T>` -- the generator must infer `T` from the
-  literal or the language must spell it; undecided until navml's generator is ported. Add a per-widget
-  field table only if errors must point at the `.nml` line rather than the generated file.
+  `compile_fail` doc test on `Reactive` shows it). So a markup `property` needs a type: a literal implies one (`""` a
+  `String`, `12` an `i32` or its suffix's type, `1.5` an `f64`, `true` a `bool`, `'x'` a `char`), `Type = value`
+  spells it (`property entries: Vec<String> = Vec::new()`), and a value that reads one attribute and nothing else
+  takes that attribute's type; anything else is refused at its line.
+- The toolchain is the crate **`navml-build`** (Python's `python -m navml build`), which navml's `build.rs` runs and
+  navml re-exports (`navml::parser`, `navml::MarkupError`): `parser` -> `resolve` -> `checks` -> `generator`, joined
+  by `build::generate_directory(source, out, roots)` (every `.nml` under `source`, ordered by its imports -- a cycle is
+  refused -- into `out` at the same relative path as `<stem>_nml.rs`, replaced by a rename and only when it changed).
+  Python imports what a document names and asks the classes; a build script cannot, so `resolve` **reads**: a `Root`
+  says which first segments (`crate`, `navml`) mean which `src` directory and how generated code spells that crate
+  (`crate`, or `::navml` from navml's test fixtures); a `use` path is followed to the module's `.nml` (what markup
+  declares) and its `.rs`, read by `source` with a hand-written tokenizer (`lexer`) -- struct fields (`Reactive<T>`,
+  `Computed<T>` or plain), methods (async or not, and which trait), `fn emits`' `EventType::of::<X>()`, `fn insert`'s
+  parameters, `const X: StyleProperty` -- following a `pub use` re-export. Every widget has
+  `navkit::widget::GEOMETRY_FIELDS` (the `Geometry` cells with their types, held to the struct by a test) and navkit's
+  `border`/`caret`. A path into any other crate is an unknown widget, left to rustc. Every import is read up front, as
+  Python's import block runs, so every event it declares is live for a handler line. `expression` rewrites free names
+  (`self`/`root`/`parent`/an id/an own attribute) through a callback, keeping closure, `let`, `for` and match-arm
+  bindings. Generated code: every child is inserted first, then the `Copy` handles every `move ||` binding captures
+  (`_<id>_geometry`, `_<id>_<attribute>`), then each widget's lines -- a literal `.set(..)`, a read `.bind(move ||
+  ..)`, a plain field assigned through `tree.get_mut`; an alias is the target's own cell handle (Python's `_alias`
+  descriptor is not ported: there is one cell); a `style_property` a `StyleProperty` const registered by `build`; an
+  `event` a unit struct beside the component, with `<Name>Markup::emits()`; a `style:` block one `inline_style`; a
+  handler line a `set_handler` closure returning true, taking the component out of the tree when it calls or writes
+  `root`'s. The event type of a handler line is the child's emitted one by handler name, else the one live event
+  answering it (navkit's input events, and every component read); two are refused. Not ported: Python's `.pyi`
+  stubs, the command, `--check` and the refusal to overwrite a foreign file (nothing generated is checked in).
 - The `.nml` parser is `navml::parser` (`parse(text, filename)`, `parse_file`, `imports_of`), its one error
   `navml::MarkupError` (`file:line: message`; line 0 only when the file cannot be read). It resolves nothing a
   document names -- every check a document can fail on its own is the parser's, every check needing what an imported
@@ -150,8 +175,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   and loader have no counterpart -- each failure is a compile error --
   and a component cannot change shape without its hand-written half changing. Generated code spells paths in full so
   it cannot collide with the including module's `use`s; `parent` in a child block resolves statically to the
-  component. The `*_nml.rs` are hand-written stand-ins until the generator exists; a test checks each ships beside its
-  `.nml`, which the crate package carries.
+  component (in the root block it is refused: nothing outside the document can be read while it is built). Every
+  component offers `build(tree, id, geometry)` -- a derived markup-only one calls its base's -- and `insert(tree,
+  frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` Rust only, `Field` markup only (`pub mod
+  field { include!(..) }` in `widgets/mod.rs`), `Label`/`Button`/`Dialog` both, `FramedButton` both and derived. A
+  markup-only component derived from another delegates every `Widget` method and `base()` to it. A test checks every
+  `.nml` under `src/widgets` is generated into `OUT_DIR` and nothing generated is checked in; the crate package carries
+  the `.nml` files, which its build script reads.
 - A child's event reaches the hand-written half as `on_<id>_<event>` (navml's `Dialog`, the fifth component). Python's
   generated base declares a declining stub per (id'd child, emitted event) that the hand-written class overrides;
   Rust's is a generated trait with default methods (`DialogEvents`, `async fn on_ok_click(&mut self, id, tree,
@@ -160,12 +190,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `restore_widget`) and calls the trait method -- the one place the generated half names the hand-written one. An
   explicit `on_click: root.show_info(event).await` line suppresses that child's stub; `root` is the taken component
   and the generated handler returns true. The event's type is spelled as a full path beside the component that
-  declares it (`crate::widgets::button::ClickEvent`); how the generator learns at build time what an imported
-  component emits is open, like the typeless property.
+  declares it (`crate::widgets::button::ClickEvent`), learnt by reading that component's `fn emits`. A markup-only
+  component's stubs are implemented by the generated `impl <Name>Events for <Name> {}`.
 - Packaging (Python's PyPI step, here crates.io): the `nav` package is **`navigator-fm`** -- plain `navigator` is taken
   on crates.io as it was on PyPI -- while its directory stays `navigator/` and its binary `nav`. `navkit` and `navml` are
-  publishable too (each workspace dependency carries a version beside its path; the release publishes navkit, navml,
-  navigator-fm in that order); `palconv` is `publish = false`. Versions are 0.0.x
+  publishable too, and so is `navml-build` (each workspace dependency carries a version beside its path; the release
+  publishes navkit, navml-build, navml, navigator-fm in that order); `palconv` is `publish = false`. Versions are 0.0.x
   placeholders until the first real release keeps 0.1.0. Python's `navfm` alias has no counterpart: a crate cannot
   make `cargo install navfm` install another crate's binary. Verify with `cargo publish --workspace --dry-run` and by
   `cargo install --path navigator --root <tmp>` then `nav --list-themes` from outside the checkout. The version is
@@ -207,7 +237,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `17e30a1f7` "Parser specs and parser". Next: `9166797d9` "parser builder".
+Last ported Python commit: `9166797d9` "parser builder". Next: `4f64a7867` "Navigator widgets".
 
 ## Commands
 
@@ -218,7 +248,12 @@ Last ported Python commit: `17e30a1f7` "Parser specs and parser". Next: `9166797
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
   navigator/styles/themes`; `--dump ONE.PAL` prints one palette's decoded slots instead; `--names path/to/DN.DNR` re-derives the entry table
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;
-  navigator's: `cargo test -p navigator-fm`; navml's (Python's `test_navml.py`, `test_nml_parser.py`): `cargo test -p navml`
+  navigator's: `cargo test -p navigator-fm`; navml's (Python's `test_navml.py`, and the generated fixtures under
+  `navml/tests/markup` in `test_nml_generated.rs`, which also holds `test_nml_alias.py`): `cargo test -p navml`; the
+  toolchain's (`test_nml_parser/expression/checks/generator/build.py`, `test_nml_sibling.py` as `test_nml_source.rs`):
+  `cargo test -p navml-build`
+- The generated halves live in `OUT_DIR` (`target/debug/build/navml-*/out/widgets/*_nml.rs`, under whatever
+  `cargo metadata` names as the target directory); read them there
 
 ## Testing
 

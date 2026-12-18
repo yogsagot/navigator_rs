@@ -543,6 +543,50 @@ fn a_handler_may_be_assigned_onto_one_widget() {
     assert_eq!(heard(&seen), ["ok"]);
 }
 
+/// An input event's instance handler is found before the widget's method, as
+/// Python's assigned `widget.on_key` is found before the class's: what a
+/// markup `on_key:` line on a child compiles to.
+#[test]
+fn an_assigned_key_handler_replaces_the_widget_s_own() {
+    let mut tree = Tree::new();
+    let id = tree.insert(RecordingWidget::new('#'), Frame::default());
+    let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = seen.clone();
+    tree.set_handler::<KeyEvent, _>(id, move |_tree, event| {
+        record.borrow_mut().push(event.key.clone());
+        handled(true)
+    });
+    assert!(awaited(tree.dispatch_key(id, &KeyEvent::new("a"))));
+    assert_eq!(*seen.borrow(), ["a"]);
+    assert!(recording(&tree, id).keys.is_empty());
+}
+
+/// The same for a mouse press, which arrives by position.
+#[test]
+fn an_assigned_mouse_handler_replaces_the_widget_s_own() {
+    let mut tree = Tree::new();
+    let id = tree.insert(RecordingWidget::new('#'), frame(0, 0, 4, 2));
+    let seen = Rc::new(RefCell::new(Vec::<(i32, i32)>::new()));
+    let record = seen.clone();
+    tree.set_handler::<MouseClickEvent, _>(id, move |_tree, event| {
+        record.borrow_mut().push((event.x, event.y));
+        handled(true)
+    });
+    let press = click(2, 1);
+    assert!(awaited(tree.dispatch_mouse(id, &press)));
+    assert_eq!(*seen.borrow(), [(2, 1)]);
+    assert!(recording(&tree, id).mice.is_empty());
+}
+
+/// The input events name the handlers they always had.
+#[test]
+fn the_input_events_derive_the_handlers_they_already_had() {
+    let press = click(0, 0);
+    assert_eq!(KeyEvent::new("a").handler(), "on_key");
+    assert_eq!(press.handler(), "on_mouse_click");
+    assert_eq!(DoubleClickEvent(press).handler(), "on_double_click");
+}
+
 /// A new event type needs no stub on `Widget`, or anywhere else.
 #[test]
 fn a_widget_declaring_no_handler_is_skipped() {

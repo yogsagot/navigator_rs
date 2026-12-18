@@ -1,0 +1,30 @@
+use navml::widgets::label::Label;
+
+#: Every kind of declaration a root block can make, generated and run.
+Panel:
+    #: Whether the console is up.
+    property shown: false
+    property entries: Vec<String> = Vec::new()
+    property half: i32 = self.width / 2
+    property presses: 0
+    style_property density: compact | roomy
+    alias title: cap.text
+    event Accepted
+
+    style:
+        bg: red
+        fg: white
+
+    Label:
+        id: cap
+        x: 0
+        y: 0
+        width: parent.half
+        height: 1
+        on_key: self.text = event.key.clone()
+
+    Label:
+        width: 4
+        height: 1
+        text: "anon"
+        on_mouse_click: root.presses += 1

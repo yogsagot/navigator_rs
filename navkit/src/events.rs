@@ -85,6 +85,15 @@ pub trait CustomEvent: Any + fmt::Debug {
     }
 }
 
+/// The input events are custom events too, so a single widget can be given
+/// its own handler for one with [`crate::Tree::set_handler`] -- what Python
+/// does by assigning `widget.on_key`, and what a markup `on_key:` line on a
+/// child compiles to.  The names their types derive are the handlers they
+/// already had.  Nothing emits them: they arrive from the terminal.
+impl CustomEvent for KeyEvent {}
+impl CustomEvent for MouseClickEvent {}
+impl CustomEvent for DoubleClickEvent {}
+
 impl dyn CustomEvent {
     /// This event as a `T`, if it is one.
     pub fn downcast_ref<T: CustomEvent>(&self) -> Option<&T> {

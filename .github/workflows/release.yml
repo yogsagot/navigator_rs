@@ -56,15 +56,17 @@ jobs:
     permissions:
       # Trusted publishing: crates.io trusts this workflow by name and hands
       # out a short-lived token, so there is no API token stored anywhere.
-      # Configure it for navkit and navigator-fm on each crate's settings page
-      # at crates.io once both exist (the very first publish needs a token).
+      # Configure it for navkit, navml-build, navml and navigator-fm on each
+      # crate's settings page at crates.io once they exist (the very first
+      # publish needs a token).
       id-token: write
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
-      # navkit first, then navml and navigator-fm against it.
+      # navkit first, then navml-build (navml's build script runs it), then
+      # navml and navigator-fm against them.
       #
       # crates.io never allows a version to be re-uploaded, so without the skip
       # a release that fails *after* this job -- in packaging, or in the
@@ -79,7 +81,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -eu
-          for crate in navkit navml navigator-fm; do
+          for crate in navkit navml-build navml navigator-fm; do
             # The sparse index's path: two letters, two letters, the name.
             index="https://index.crates.io/$(echo "$crate" | cut -c1-2)/$(echo "$crate" | cut -c3-4)/$crate"
             if curl -fsSL "$index" 2>/dev/null | grep -q "\"vers\":\"$VERSION\""; then

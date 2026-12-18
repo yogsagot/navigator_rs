@@ -621,6 +621,73 @@ impl Geometry {
     }
 }
 
+/// One reactive field of [`Geometry`], as a code generator needs to know it.
+///
+/// What Python's `navkit.reactive.declarations(Widget)` answers: navml's
+/// generator, which runs in a `build.rs` and can look nothing up in a live
+/// type, reads this table to tell `width` (a field of the geometry every
+/// widget has) from `text` (a field of the widget's own), and a computed
+/// field, which can never be assigned, from a writable one.  It is kept
+/// beside the struct it describes, and a test holds the two together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeometryField {
+    pub name: &'static str,
+    /// The value's type, spelled in full so generated code can name it
+    /// whatever its own `use` lines say.
+    pub type_name: &'static str,
+    /// A [`Computed`], read but never written.
+    pub is_computed: bool,
+}
+
+impl GeometryField {
+    const fn reactive(name: &'static str, type_name: &'static str) -> GeometryField {
+        GeometryField {
+            name,
+            type_name,
+            is_computed: false,
+        }
+    }
+
+    const fn computed(name: &'static str, type_name: &'static str) -> GeometryField {
+        GeometryField {
+            name,
+            type_name,
+            is_computed: true,
+        }
+    }
+}
+
+/// Every reactive field of [`Geometry`], in declaration order.
+pub const GEOMETRY_FIELDS: &[GeometryField] = &[
+    GeometryField::reactive("x", "i32"),
+    GeometryField::reactive("y", "i32"),
+    GeometryField::reactive("width", "i32"),
+    GeometryField::reactive("height", "i32"),
+    GeometryField::reactive("visible", "bool"),
+    GeometryField::reactive("can_focus", "bool"),
+    GeometryField::reactive("modal", "bool"),
+    GeometryField::reactive(
+        "parent",
+        "::std::option::Option<::navkit::widget::Geometry>",
+    ),
+    GeometryField::reactive("name", "::std::string::String"),
+    GeometryField::reactive(
+        "classes",
+        "::std::collections::BTreeSet<::std::string::String>",
+    ),
+    GeometryField::reactive("inline_style", "::navkit::stylesheet::Declarations"),
+    GeometryField::reactive(
+        "stylesheet",
+        "::std::option::Option<::std::rc::Rc<::navkit::stylesheet::Stylesheet>>",
+    ),
+    GeometryField::computed(
+        "effective_stylesheet",
+        "::std::rc::Rc<::navkit::stylesheet::Stylesheet>",
+    ),
+    GeometryField::computed("style_declarations", "::navkit::stylesheet::Declarations"),
+    GeometryField::computed("style", "::navkit::style::Style"),
+];
+
 /// A stylesheet as a reactive value.  Compared by identity: replacing the
 /// sheet restyles even when the new one happens to say the same.
 fn stylesheet_value(sheet: Stylesheet) -> Reactive<Rc<Stylesheet>> {
@@ -1238,8 +1305,20 @@ impl Tree {
         }
     }
 
+    /// The handler [`Tree::set_handler`] gave `id` for events of type `kind`.
+    fn instance_handler(&self, id: WidgetId, kind: TypeId) -> Option<Handler> {
+        self.nodes[id].handlers.get(&kind).cloned()
+    }
+
     /// Await `id`'s [`Widget::on_key`]; false if it is busy.
+    ///
+    /// A handler [`Tree::set_handler`] gave this one widget for `KeyEvent`
+    /// is asked instead: Python's instance attribute `on_key` is found before
+    /// the class's method, and a markup `on_key:` line is one.
     async fn offer_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+        if let Some(handler) = self.instance_handler(id, TypeId::of::<KeyEvent>()) {
+            return handler(self, event).await;
+        }
         let Some(mut widget) = self.lift_widget(id) else {
             return false;
         };
@@ -1249,7 +1328,11 @@ impl Tree {
     }
 
     /// Await `id`'s [`Widget::on_mouse_click`]; false if it is busy.
+    /// An instance handler for `P` is asked instead, as for a key.
     async fn offer_mouse<P: PointerEvent>(&mut self, id: WidgetId, event: &P) -> bool {
+        if let Some(handler) = self.instance_handler(id, TypeId::of::<P>()) {
+            return handler(self, event).await;
+        }
         let Some(mut widget) = self.lift_widget(id) else {
             return false;
         };
@@ -1819,7 +1902,7 @@ impl Tree {
 /// Rust walk cannot look a method up by name, so the event says which handler
 /// it is offered to.  Everything else -- the inward shift, the hit test, the
 /// modal reroute -- is one walk for both.
-pub trait PointerEvent: 'static {
+pub trait PointerEvent: CustomEvent {
     /// The press this is, or completes.
     fn mouse(&self) -> &MouseClickEvent;
 
@@ -1872,5 +1955,97 @@ impl PointerEvent for DoubleClickEvent {
         tree: &'a mut Tree,
     ) -> Handled<'a> {
         widget.on_double_click(id, tree, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GEOMETRY_FIELDS, Geometry};
+
+    /// A type as its last path segments: `core::option::Option<x::Geometry>`
+    /// and `::std::option::Option<::navkit::widget::Geometry>` both become
+    /// `Option<Geometry>`.
+    fn short(type_name: &str) -> String {
+        let mut short = String::new();
+        let mut word = String::new();
+        for char in type_name.chars() {
+            if matches!(char, '<' | '>' | ',' | ' ') {
+                short.push_str(word.rsplit("::").next().unwrap_or(""));
+                short.push(char);
+                word.clear();
+            } else {
+                word.push(char);
+            }
+        }
+        short.push_str(word.rsplit("::").next().unwrap_or(""));
+        short
+    }
+
+    /// The field table and the struct must not drift apart: destructuring
+    /// every field, private ones included, means a new field does not compile
+    /// here until it is placed, and each public reactive one is held to its
+    /// row by name, kind and type.
+    #[test]
+    fn the_field_table_describes_the_struct() {
+        let Geometry {
+            x,
+            y,
+            width,
+            height,
+            visible,
+            can_focus,
+            modal,
+            focused: _,
+            parent,
+            name,
+            classes,
+            inline_style,
+            stylesheet,
+            effective_stylesheet,
+            tree_stylesheet: _,
+            tree_glyphs: _,
+            style_declarations,
+            style,
+            type_names: _,
+            states: _,
+            part_styles: _,
+        } = Geometry::new(Default::default());
+        let actual = [
+            ("x", std::any::type_name_of_val(&x)),
+            ("y", std::any::type_name_of_val(&y)),
+            ("width", std::any::type_name_of_val(&width)),
+            ("height", std::any::type_name_of_val(&height)),
+            ("visible", std::any::type_name_of_val(&visible)),
+            ("can_focus", std::any::type_name_of_val(&can_focus)),
+            ("modal", std::any::type_name_of_val(&modal)),
+            ("parent", std::any::type_name_of_val(&parent)),
+            ("name", std::any::type_name_of_val(&name)),
+            ("classes", std::any::type_name_of_val(&classes)),
+            ("inline_style", std::any::type_name_of_val(&inline_style)),
+            ("stylesheet", std::any::type_name_of_val(&stylesheet)),
+            (
+                "effective_stylesheet",
+                std::any::type_name_of_val(&effective_stylesheet),
+            ),
+            (
+                "style_declarations",
+                std::any::type_name_of_val(&style_declarations),
+            ),
+            ("style", std::any::type_name_of_val(&style)),
+        ];
+        assert_eq!(actual.len(), GEOMETRY_FIELDS.len());
+        for (field, (name, type_name)) in GEOMETRY_FIELDS.iter().zip(actual) {
+            assert_eq!(field.name, name);
+            let wrapper = if field.is_computed {
+                "Computed"
+            } else {
+                "Reactive"
+            };
+            assert_eq!(
+                short(type_name),
+                format!("{wrapper}<{}>", short(field.type_name)),
+                "{name}"
+            );
+        }
     }
 }

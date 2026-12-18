@@ -226,6 +226,15 @@ name = "navml"
 version = "0.0.4"
 dependencies = [
  "navkit",
+ "navml-build",
+]
+
+[[package]]
+name = "navml-build"
+version = "0.0.4"
+dependencies = [
+ "navkit",
+ "tempfile",
 ]
 
 [[package]]

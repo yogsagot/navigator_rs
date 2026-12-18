@@ -12,8 +12,8 @@
 //! code that uses it.
 //!
 //! The components under `navml::widgets` are one per shape: `Spacer` is Rust
-//! alone, `Label` is markup alone, `Button` is both, and `FramedButton` is
-//! both *and* derived from a component that is itself both.  `Dialog` is a
+//! alone, `Field` is markup alone, `Label` and `Button` are both, and
+//! `FramedButton` is both *and* derived from a component that is itself both.  `Dialog` is a
 //! fifth, on a different axis: it is the one whose *children* raise the
 //! events its hand-written half handles, and it pins the `on_<id>_<event>`
 //! convention the generator has to emit for them.
@@ -31,9 +31,10 @@ use navml::parser::imports_of;
 use navml::widgets::button::ButtonMarkup;
 use navml::widgets::button::ClickEvent;
 use navml::widgets::dialog::{DialogEvents, DialogMarkup};
+use navml::widgets::field::FieldMarkup;
 use navml::widgets::framed_button::FramedButtonMarkup;
 use navml::widgets::label::LabelMarkup;
-use navml::widgets::{Button, Dialog, FramedButton, Label, Spacer};
+use navml::widgets::{Button, Dialog, Field, FramedButton, Label, Spacer};
 
 fn sized(width: i32, height: i32) -> Frame {
     Frame {
@@ -53,9 +54,10 @@ fn label(tree: &Tree, id: WidgetId) -> &Label {
 #[test]
 fn every_shape_is_built_the_same_way() {
     type Insert = fn(&mut Tree, Frame) -> WidgetId;
-    let shapes: [(&str, Insert); 4] = [
+    let shapes: [(&str, Insert); 5] = [
         ("Spacer", Spacer::insert), // Rust alone
-        ("Label", Label::insert),   // markup alone
+        ("Field", Field::insert),   // markup alone
+        ("Label", Label::insert),   // both
         ("Button", Button::insert), // both
         ("FramedButton", FramedButton::insert),
     ];
@@ -202,12 +204,17 @@ fn a_framed_button_paints_its_frame_under_both_levels_children() {
 
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 4] = ["label", "button", "framed_button", "dialog"];
+const MARKUP_HALVES: [&str; 5] = ["field", "label", "button", "framed_button", "dialog"];
 
+/// A file of `src/widgets`, or -- for a `*_nml.rs` -- what the build script
+/// generated from one into `OUT_DIR`.
 fn widget_file(name: &str) -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/widgets")
-        .join(name);
+    let directory = if name.ends_with("_nml.rs") {
+        std::path::Path::new(env!("OUT_DIR")).join("widgets")
+    } else {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets")
+    };
+    let path = directory.join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
@@ -237,8 +244,7 @@ fn imports_of_generated(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The two halves must not drift while the generator is a stand-in: a
-/// document's `use` lines are copied into the generated half verbatim, and
+/// A document's `use` lines are copied into the generated half verbatim, and
 /// those are all the generated half has.
 #[test]
 fn the_markup_imports_what_its_generated_half_imports() {
@@ -292,27 +298,61 @@ fn every_markup_line_reference_points_at_a_real_line() {
     }
 }
 
-// -- shipping ---------------------------------------------------------------
+// -- building ---------------------------------------------------------------
 
-/// Every generated half ships beside the markup it was generated from.
-///
-/// Python's `build.sh` checks the staged tree for this.  Here the crate is
-/// what ships, and a `.nml` nothing reads at run time is the one file a
-/// mistake could drop unnoticed: losing it costs a reader the source of the
-/// generated half rather than costing anyone a build.
+/// Every document is generated, and nothing else is: the build script turns
+/// each `.nml` under `src` into a `*_nml.rs` in `OUT_DIR`, so the generated
+/// half cannot drift from its markup and nothing generated is checked in.
 #[test]
-fn every_generated_half_has_its_markup_beside_it() {
+fn every_document_is_generated_at_build_time() {
     let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets");
-    let mut generated = 0;
-    for entry in std::fs::read_dir(&widgets).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        if let Some(component) = name.strip_suffix("_nml.rs") {
-            generated += 1;
-            let markup = widgets.join(format!("{component}.nml"));
-            assert!(markup.is_file(), "{component} has no {}", markup.display());
-        }
+    let out = std::path::Path::new(env!("OUT_DIR")).join("widgets");
+    let stems = |directory: &std::path::Path, suffix: &str| {
+        let mut found: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter_map(|name| name.strip_suffix(suffix).map(str::to_string))
+            .collect();
+        found.sort();
+        found
+    };
+    let mut expected: Vec<String> = MARKUP_HALVES.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    assert_eq!(stems(&widgets, ".nml"), expected);
+    assert_eq!(stems(&out, "_nml.rs"), expected);
+    assert!(
+        stems(&widgets, "_nml.rs").is_empty(),
+        "a generated half is checked in"
+    );
+    for component in MARKUP_HALVES {
+        let generated = widget_file(&format!("{component}_nml.rs"));
+        assert!(
+            generated.starts_with("// navml: generated\n"),
+            "{component}"
+        );
     }
-    assert_eq!(generated, MARKUP_HALVES.len());
+}
+
+/// A markup-only component's module is its generated half: there is nothing
+/// else to put in it.
+#[test]
+fn a_markup_only_component_is_its_generated_half() {
+    let generated = widget_file("field_nml.rs");
+    assert!(generated.contains("pub struct Field {"));
+    assert!(generated.contains("impl ::navkit::Widget for Field {"));
+    let mut tree = Tree::new();
+    let id = Field::insert(&mut tree, sized(30, 1));
+    let field = tree.get::<Field>(id).unwrap();
+    field.label_text.set("Name".to_string());
+    field.value_text.set("navigator".to_string());
+    let (caption, value) = (field.caption, field.value);
+    assert_eq!(label(&tree, caption).text.get(), "Name");
+    assert_eq!(label(&tree, value).text.get(), "navigator");
+    assert_eq!(tree.geometry(value).x.get(), 12);
+    assert_eq!(tree.geometry(value).width.get(), 18);
+    tree.get::<Field>(id).unwrap().label_width.set(8);
+    assert_eq!(tree.geometry(caption).width.get(), 8);
+    assert_eq!(tree.geometry(value).width.get(), 22);
 }
 
 // -- a component with an event of its own ----------------------------------
@@ -584,6 +624,7 @@ fn every_generated_component_shares_the_base() {
     let mut tree = Tree::new();
     for id in [
         Label::insert(&mut tree, Frame::default()),
+        Field::insert(&mut tree, Frame::default()),
         Dialog::insert(&mut tree, Frame::default()),
         FramedButton::insert(&mut tree, Frame::default()),
     ] {
@@ -604,6 +645,7 @@ fn every_generated_component_shares_the_base() {
 fn the_generated_half_says_which_document_it_came_from() {
     assert_eq!(generated::<DialogMarkup>(), "dialog.nml");
     assert_eq!(generated::<LabelMarkup>(), "label.nml");
+    assert_eq!(generated::<FieldMarkup>(), "field.nml");
     assert_eq!(generated::<ButtonMarkup>(), "button.nml");
     assert_eq!(generated::<FramedButtonMarkup>(), "framed_button.nml");
 }
@@ -655,6 +697,7 @@ fn a_widget_markup_constructs_needs_nothing_but_the_tree_and_a_frame() {
     let mut tree = Tree::new();
     let ids = [
         Label::insert(&mut tree, Frame::default()),
+        Field::insert(&mut tree, Frame::default()),
         Button::insert(&mut tree, Frame::default()),
         Dialog::insert(&mut tree, Frame::default()),
         FramedButton::insert(&mut tree, Frame::default()),

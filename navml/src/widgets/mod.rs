@@ -8,15 +8,17 @@
 pub mod button;
 pub mod dialog;
 pub mod framed_button;
+pub mod label;
 pub mod spacer;
 
 /// Markup alone: the generated half is the whole module.
-pub mod label {
-    include!("label_nml.rs");
+pub mod field {
+    include!(concat!(env!("OUT_DIR"), "/widgets/field_nml.rs"));
 }
 
 pub use button::Button;
 pub use dialog::Dialog;
+pub use field::Field;
 pub use framed_button::FramedButton;
 pub use label::Label;
 pub use spacer::Spacer;

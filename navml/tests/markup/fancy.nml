@@ -1,0 +1,6 @@
+use navml::widgets::button::Button;
+
+#: Markup alone, derived from a component with two halves: everything it does
+#: not say is its base's.
+Fancy(Button):
+    property mark: "*"

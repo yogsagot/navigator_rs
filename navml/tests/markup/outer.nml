@@ -1,0 +1,8 @@
+use crate::panel::Panel;
+
+#: An alias onto a component that itself aliases: one hop further.
+Outer:
+    alias heading: inner.title
+
+    Panel:
+        id: inner

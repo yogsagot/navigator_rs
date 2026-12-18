@@ -7,11 +7,10 @@
 //! components -- a string in, a node graph or a `MarkupError` out.
 //!
 //! Two things are pinned harder than the rest, because they are the ones a
-//! later change could break silently.  The four shipped documents under
-//! `navml/src/widgets` must parse into exactly the structure their
-//! hand-written `*_nml.rs` halves were written from, and **every
-//! `// button.nml:12` comment in those files must name a line the parser
-//! actually found a node at**.  The refusals each assert a line number as
+//! later change could break silently.  The shipped documents under
+//! `navml/src/widgets` must parse into exactly the structure the generator
+//! is handed, and **every `// button.nml:12` comment it writes must name a
+//! line the parser actually found a node at**.  The refusals each assert a line number as
 //! well as a message, because a message with the wrong line sends its reader
 //! to the wrong place.
 //!
@@ -24,14 +23,18 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use navkit::stylesheet::Value;
-use navml::MarkupError;
-use navml::parser::{Directive, imports_of, parse, parse_file};
+use navml_build::MarkupError;
+use navml_build::build::compile_document;
+use navml_build::parser::{Directive, imports_of, parse, parse_file};
+use navml_build::resolve::{Resolver, Root};
 
 const SHIPPED: [&str; 4] = ["label", "button", "framed_button", "dialog"];
 
 fn widget(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("src/widgets")
+        .join("../navml/src/widgets")
+        .canonicalize()
+        .unwrap()
         .join(name)
 }
 
@@ -53,7 +56,7 @@ fn refused(text: &str, line: usize, says: &str) {
     assert_eq!(error.line, line, "{error}");
 }
 
-fn read(text: &str) -> navml::parser::Document {
+fn read(text: &str) -> navml_build::parser::Document {
     parse(text, "t.nml").unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -103,7 +106,7 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
         .map(|child| child.type_name.as_str())
         .collect();
     assert_eq!(types, ["Label", "Button", "Button", "Button"]);
-    let blocks: BTreeMap<&str, &navml::parser::Block> = document.ids().into_iter().collect();
+    let blocks: BTreeMap<&str, &navml_build::parser::Block> = document.ids().into_iter().collect();
     let message: Vec<(&str, &str)> = blocks["message"]
         .properties
         .iter()
@@ -139,7 +142,9 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
 /// handler is named after, which is why the block carries its own.
 #[test]
 fn the_generated_half_cites_lines_the_parser_found() {
-    for component in SHIPPED {
+    let source = widget("..").canonicalize().unwrap();
+    let resolver = Resolver::new(vec![Root::new(&["crate", "navml"], &source, "crate")]);
+    for component in ["field", "label", "button", "framed_button", "dialog"] {
         let document = parse_file(&widget(&format!("{component}.nml"))).unwrap();
         let mut found: Vec<usize> = document.imports.iter().map(|i| i.line).collect();
         for block in document.root.walk() {
@@ -153,7 +158,8 @@ fn the_generated_half_cites_lines_the_parser_found() {
             }
         }
 
-        let generated = std::fs::read_to_string(widget(&format!("{component}_nml.rs"))).unwrap();
+        let generated = compile_document(&widget(&format!("{component}.nml")), &resolver)
+            .unwrap_or_else(|error| panic!("{error}"));
         let marker = format!("// {component}.nml:");
         let cited: Vec<usize> = generated
             .split(&marker)

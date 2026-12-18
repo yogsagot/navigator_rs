@@ -17,7 +17,7 @@ use crate::component::Component;
 /// `button_nml.py` is, so the document's `use` lines -- copied into it verbatim
 /// -- cannot collide with this file's.
 mod button_nml {
-    include!("button_nml.rs");
+    include!(concat!(env!("OUT_DIR"), "/widgets/button_nml.rs"));
 }
 
 pub use button_nml::ButtonMarkup;
@@ -65,22 +65,26 @@ impl std::ops::Deref for Button {
 
 impl Button {
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
-        Button::with_text(tree, "", frame)
+        tree.insert_building(frame, Button::build)
     }
 
+    /// A button with its caption already set.
     pub fn with_text(tree: &mut Tree, text: &str, frame: Frame) -> WidgetId {
-        tree.insert_building(frame, |tree, id, geometry| {
-            Button::build(tree, id, geometry, text)
-        })
+        let id = Button::insert(tree, frame);
+        if let Some(button) = tree.get::<Button>(id) {
+            button.text.set(text.to_string());
+        }
+        id
     }
 
     /// The component, its tree built under `id` but not yet inserted -- what
-    /// a component derived from this one starts from.
-    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry, text: &str) -> Button {
+    /// a component derived from this one starts from.  Every component
+    /// offers this shape, which is what a markup-only one derived from it
+    /// calls.
+    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Button {
         // The markup half's tree is built by this call, so every id is live
         // from the next line on.
         let markup = ButtonMarkup::build(tree, id, geometry);
-        markup.text.set(text.to_string());
         Button {
             markup,
             enabled: Reactive::new(true).named("Button.enabled"),

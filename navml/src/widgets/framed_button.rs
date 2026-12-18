@@ -15,7 +15,7 @@ use crate::widgets::Button;
 /// The markup half, generated from `framed_button.nml`, in its own module;
 /// see `button.rs`.
 mod framed_button_nml {
-    include!("framed_button_nml.rs");
+    include!(concat!(env!("OUT_DIR"), "/widgets/framed_button_nml.rs"));
 }
 
 pub use framed_button_nml::FramedButtonMarkup;
@@ -35,17 +35,20 @@ impl std::ops::Deref for FramedButton {
 
 impl FramedButton {
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
-        FramedButton::with_text(tree, "", frame)
+        tree.insert_building(frame, FramedButton::build)
     }
 
+    /// A framed button with its caption already set.
     pub fn with_text(tree: &mut Tree, text: &str, frame: Frame) -> WidgetId {
-        tree.insert_building(frame, |tree, id, geometry| {
-            FramedButton::build(tree, id, geometry, text)
-        })
+        let id = FramedButton::insert(tree, frame);
+        if let Some(button) = tree.get::<FramedButton>(id) {
+            button.text.set(text.to_string());
+        }
+        id
     }
 
-    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry, text: &str) -> FramedButton {
-        let base = Button::build(tree, id, geometry, text);
+    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> FramedButton {
+        let base = Button::build(tree, id, geometry);
         FramedButton {
             markup: FramedButtonMarkup::build(tree, id, base),
         }

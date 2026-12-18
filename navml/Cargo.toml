@@ -12,6 +12,13 @@ categories = ["command-line-interface", "gui"]
 
 [dependencies]
 navkit.workspace = true
+# The parser and `MarkupError`, re-exported as `navml::parser` and
+# `navml::MarkupError`: the toolchain is one crate, used at build time and,
+# for a program that wants to read a document, at run time.
+navml-build.workspace = true
+
+[build-dependencies]
+navml-build.workspace = true
 
 [dev-dependencies]
 navkit = { workspace = true, features = ["testing"] }
