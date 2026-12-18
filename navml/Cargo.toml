@@ -1,0 +1,17 @@
+[package]
+name = "navml"
+description = "The Navigator markup language and the widget library built on navkit."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["tui", "terminal", "widgets", "markup", "declarative"]
+categories = ["command-line-interface", "gui"]
+
+[dependencies]
+navkit.workspace = true
+
+[dev-dependencies]
+navkit = { workspace = true, features = ["testing"] }

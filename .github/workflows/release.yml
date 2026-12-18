@@ -64,7 +64,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
-      # navkit first, then navigator-fm against it.
+      # navkit first, then navml and navigator-fm against it.
       #
       # crates.io never allows a version to be re-uploaded, so without the skip
       # a release that fails *after* this job -- in packaging, or in the
@@ -79,7 +79,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -eu
-          for crate in navkit navigator-fm; do
+          for crate in navkit navml navigator-fm; do
             # The sparse index's path: two letters, two letters, the name.
             index="https://index.crates.io/$(echo "$crate" | cut -c1-2)/$(echo "$crate" | cut -c3-4)/$crate"
             if curl -fsSL "$index" 2>/dev/null | grep -q "\"vers\":\"$VERSION\""; then

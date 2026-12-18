@@ -51,7 +51,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   its index, as pyte's hex lookup did. `navkit::process::PtyProcess` runs a child on a pty (libc `openpty`, `setsid` +
   `TIOCSCTTY` in `pre_exec`) and reads it on a thread that hands output and exit to the loop through `Waker::call`, so
   its handlers get `&mut AppContext`. `encode_key` turns a `KeyEvent` back into bytes.
-- navml (decided before its code exists): `.nml` compiles at build time, as the themes do -- a `build.rs` turns each
+- navml: `.nml` compiles at build time, as the themes do -- a `build.rs` turns each
   file into Rust source in `OUT_DIR` that is `include!`d beside its hand-written handlers. Property expressions in a
   Rust `.nml` are written in **Rust syntax**, not Python's; the generator only tokenises them and rewrites free names
   (an id to its `WidgetId` field, a reactive read to `.get()`), so Rust `.nml` files are not shared with Python.
@@ -63,9 +63,25 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   stay typeless in Rust, since the generated field needs a `Reactive<T>` -- the generator must infer `T` from the
   literal or the language must spell it; undecided until navml's generator is ported. Add a per-widget
   field table only if errors must point at the `.nml` line rather than the generated file.
+- navml's two halves (Python's import hook, `navml/_merge.py`, rebases the hand-written class onto the generated
+  one) are joined by **composition**: the generated `<name>_nml.rs`, `include!`d into the component's module, declares
+  `<Name>Markup` -- the declared properties, child ids, the component's `Geometry`, `TYPE_NAMES`, a `build(tree, id,
+  geometry)` that makes and binds the children under `id`, and a size-only `layout`; the hand-written `<name>.rs` owns
+  `struct <Name> { markup: <Name>Markup, .. }`, `Deref`s to it, implements `Widget` (delegating `layout`, returning
+  `TYPE_NAMES`), and calls `build` first, so ids are live from its next line. Markup only: the generated file also
+  emits the component (`label`, an inline module in `widgets/mod.rs`). Rust only: a plain `Widget` (`spacer`). A
+  derived component's markup part embeds the base *component* (`FramedButtonMarkup { base: Button, .. }`), so the
+  base's tree is built first and `TYPE_NAMES` lists both; inherited behaviour is called through `base` explicitly.
+  Components are made with `Tree::insert_building` (the node exists, widget-less, while `build` runs). Every component
+  offers `insert(tree, frame)`. Python's guards and loader have no counterpart -- each failure is a compile error --
+  and a component cannot change shape without its hand-written half changing. Generated code spells paths in full so
+  it cannot collide with the including module's `use`s; `parent` in a child block resolves statically to the
+  component. The `*_nml.rs` are hand-written stand-ins until the generator exists; a test checks each ships beside its
+  `.nml`, which the crate package carries.
 - Packaging (Python's PyPI step, here crates.io): the `nav` package is **`navigator-fm`** -- plain `navigator` is taken
-  on crates.io as it was on PyPI -- while its directory stays `navigator/` and its binary `nav`. `navkit` is publishable
-  too (the workspace dependency carries a version beside its path); `palconv` is `publish = false`. Versions are 0.0.x
+  on crates.io as it was on PyPI -- while its directory stays `navigator/` and its binary `nav`. `navkit` and `navml` are
+  publishable too (each workspace dependency carries a version beside its path; the release publishes navkit, navml,
+  navigator-fm in that order); `palconv` is `publish = false`. Versions are 0.0.x
   placeholders until the first real release keeps 0.1.0. Python's `navfm` alias has no counterpart: a crate cannot
   make `cargo install navfm` install another crate's binary. Verify with `cargo publish --workspace --dry-run` and by
   `cargo install --path navigator --root <tmp>` then `nav --list-themes` from outside the checkout. The version is
@@ -107,7 +123,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d0f7bf863` "style_property". Next: `67f67eba9` "Import rules".
+Last ported Python commit: `67f67eba9` "Import rules". Next: `040273091` "Import rules".
 
 ## Commands
 
@@ -118,7 +134,7 @@ Last ported Python commit: `d0f7bf863` "style_property". Next: `67f67eba9` "Impo
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
   navigator/styles/themes`; `--dump ONE.PAL` prints one palette's decoded slots instead; `--names path/to/DN.DNR` re-derives the entry table
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;
-  navigator's: `cargo test -p navigator-fm`
+  navigator's: `cargo test -p navigator-fm`; navml's (Python's `test_navml.py`): `cargo test -p navml`
 
 ## Testing
 

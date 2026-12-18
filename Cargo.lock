@@ -222,6 +222,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "navml"
+version = "0.0.4"
+dependencies = [
+ "navkit",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

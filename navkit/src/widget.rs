@@ -388,6 +388,12 @@ impl Geometry {
         self.type_names.set(names);
     }
 
+    /// The names a type selector matches this widget by, most specific first
+    /// -- what its [`Widget::type_names`] said when it was inserted.
+    pub fn type_names(&self) -> Vec<&'static str> {
+        self.type_names.get()
+    }
+
     /// Let `:name` match while `on` is true.
     ///
     /// Python matched any attribute by name; a Rust widget says which of its
@@ -702,6 +708,34 @@ impl Tree {
             geometry,
             behaviour: Some(Box::new(widget)),
         })
+    }
+
+    /// Put a widget into the arena that builds children of its own.
+    ///
+    /// `build` runs with the node already in place -- its id, its geometry,
+    /// and the tree to make children in -- but before the widget exists, so
+    /// it can make each child under `id` and bind it there, then return the
+    /// widget holding their ids.  This is how a navml component is
+    /// constructed: Python's generated `__init__` makes `Label(parent=self)`
+    /// with `self` already alive, and this is the same moment.  The node has
+    /// no widget while `build` runs, as during any of its own methods, so
+    /// nothing may dispatch to it until `build` returns.
+    pub fn insert_building<W: Widget>(
+        &mut self,
+        frame: Frame,
+        build: impl FnOnce(&mut Tree, WidgetId, Geometry) -> W,
+    ) -> WidgetId {
+        let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
+        let id = self.nodes.insert(Node {
+            parent: None,
+            children: Vec::new(),
+            geometry,
+            behaviour: None,
+        });
+        let widget = build(self, id, geometry);
+        geometry.set_type_names(widget.type_names());
+        self.nodes[id].behaviour = Some(Box::new(widget));
+        id
     }
 
     /// Insert `widget` as the last child of `parent` and return its id.
