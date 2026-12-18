@@ -62,7 +62,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   stages it under `build/` (gitignored), asserts it lists all eleven themes and links only what `nfpm.yaml` declares
   (glibc, libgcc_s), then packages both formats from the one `nfpm.yaml`. A native binary, so per architecture
   (`NAV_ARCH`, Go's names) where Python's is `noarch`; no launcher script, no install scripts, nothing vendored.
-  `tools/native-version` (std only, the port of `native_version.py`) maps the Cargo version: SemVer's `-` becomes `~`,
+  `build.sh` names a missing `cargo` or `nfpm` before building anything. Python's release also had to `pip install
+  packaging` for its version mapping; `tools/native-version` (std only, the port of `native_version.py`, built by
+  cargo) needs nothing on a bare runner, and maps the Cargo version: SemVer's `-` becomes `~`,
   and one tilde is enough -- SemVer already orders `dev` after `beta` as dpkg does, where PEP 440's `.devN` needed
   two. Its tests check the order with `dpkg --compare-versions`, not against a table.
 - Release (`.github/workflows/release.yml`, from a `v*` tag): tests and the tag/`Cargo.toml` version check, then
@@ -92,8 +94,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `33115bd3a` "release: say what the signing material actually is". Next:
-`c9d1f43f3` "release: the packages job needs the packaging distribution".
+Last ported Python commit: `c9d1f43f3` "release: the packages job needs the packaging distribution". Next:
+`a1f4ef949` "release: the packages job needs contents: write".
 
 ## Commands
 

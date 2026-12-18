@@ -20,6 +20,21 @@ OUT=${1:-build/pkg}
 NFPM=${NFPM:-nfpm}
 CARGO=${CARGO:-cargo}
 
+# Named up front, the way the other failures below are named: a bare runner
+# has no reason to carry either, and nfpm in particular is first needed after
+# the whole release build, where a shell's `not found' lands a long way from
+# the cause.  (Python's build also needed the `packaging' distribution for its
+# version mapping; tools/native-version is std-only and built here by cargo.)
+for tool in "$CARGO" "$NFPM"; do
+    command -v "$tool" > /dev/null || {
+        echo "build.sh: $tool is not installed (or not on PATH)." >&2
+        case $tool in
+            "$NFPM") echo "          Set NFPM=/path/to/nfpm, or put nfpm on PATH." >&2 ;;
+        esac
+        exit 1
+    }
+done
+
 # The version Cargo actually builds, not one typed here twice.
 SEMVER=$("$CARGO" pkgid -p navigator-fm | sed 's/.*[@#]//')
 NAV_VERSION=$("$CARGO" run --quiet --locked -p native-version -- "$SEMVER")
