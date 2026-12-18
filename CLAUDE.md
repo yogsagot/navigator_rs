@@ -92,7 +92,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4ee5a51bc` "release: CI's signing subkey carries no passphrase". Next: `33115bd3a` "release: say what the signing material actually is".
+Last ported Python commit: `33115bd3a` "release: say what the signing material actually is". Next:
+`c9d1f43f3` "release: the packages job needs the packaging distribution".
 
 ## Commands
 
