@@ -1021,8 +1021,9 @@ fn resolve(argument: &str) -> PathBuf {
 }
 
 const USAGE: &str = "\
-usage: nav [-h] [--theme NAME] [--list-themes] [--palette {dos,terminal}]
-           [--glyphs {auto,ascii,unicode,nerd}] [--reprogram-palette]
+usage: nav [-h] [--version] [--theme NAME] [--list-themes]
+           [--palette {dos,terminal}] [--glyphs {auto,ascii,unicode,nerd}]
+           [--reprogram-palette]
            [left] [right]";
 
 const HELP: &str = "\
@@ -1034,6 +1035,7 @@ positional arguments:
 
 options:
   -h, --help     show this help message and exit
+  --version      print the version, and which copy of Navigator is running
   --theme NAME   a colour scheme from navigator/styles/themes (default: default)
   --list-themes  print the theme names and exit
   --palette {dos,terminal}
@@ -1062,6 +1064,7 @@ struct Arguments {
     glyphs: Option<u8>,
     reprogram_palette: bool,
     help: bool,
+    version: bool,
 }
 
 /// Read the command line, as Python's argparse did: options may come before,
@@ -1073,6 +1076,12 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "-h" | "--help" => parsed.help = true,
+            // Acted on where it stands, as argparse's version action is: what
+            // follows it is never read, so it cannot fail the command.
+            "--version" => {
+                parsed.version = true;
+                return Ok(parsed);
+            }
             "--list-themes" => parsed.list_themes = true,
             "--reprogram-palette" => parsed.reprogram_palette = true,
             "--palette" => match rest.next() {
@@ -1143,12 +1152,40 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// What `--version` prints: the version, and *which copy* is running.
+///
+/// The second half is the useful half.  Navigator can be installed several
+/// ways at once -- a system package in `/usr/bin`, a `cargo install` copy in
+/// `~/.cargo/bin`, a checkout's `target/` -- and a user's own directories come
+/// before `/usr/bin` on nearly every PATH, so the one that runs is often not
+/// the one that was just installed.  Printing the path turns that from a
+/// mystery into a glance, which is why `pip --version` does it and why
+/// Python's banner follows it.
+///
+/// The version is Cargo's, fixed when the binary was compiled, so unlike
+/// Python's there is no installed metadata that could disagree with the
+/// source.  The path is the executable itself, where Python names the package
+/// directory and its interpreter: a native binary has no interpreter to name.
+fn version_banner() -> String {
+    let here = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_or_else(
+            |_| "an unknown path".to_string(),
+            |path| path.display().to_string(),
+        );
+    format!("nav {} from {here}", env!("CARGO_PKG_VERSION"))
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments = match parse_arguments(&arguments) {
         Ok(arguments) => arguments,
         Err(message) => return usage_error(&message),
     };
+    if arguments.version {
+        println!("{}", version_banner());
+        return ExitCode::SUCCESS;
+    }
     if arguments.help {
         println!("{USAGE}\n\n{HELP}");
         return ExitCode::SUCCESS;

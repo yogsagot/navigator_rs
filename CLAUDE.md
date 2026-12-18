@@ -55,7 +55,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   too (the workspace dependency carries a version beside its path); `palconv` is `publish = false`. Versions are 0.0.x
   placeholders until the first real release keeps 0.1.0. Python's `navfm` alias has no counterpart: a crate cannot
   make `cargo install navfm` install another crate's binary. Verify with `cargo publish --workspace --dry-run` and by
-  `cargo install --path navigator --root <tmp>` then `nav --list-themes` from outside the checkout.
+  `cargo install --path navigator --root <tmp>` then `nav --list-themes` from outside the checkout. The version is
+  written once, in the workspace `Cargo.toml`; `nav --version` prints it (`CARGO_PKG_VERSION`) and the running
+  executable's path, since several copies may be installed and PATH picks one.
 - `.deb`/`.rpm` (`packaging/linux/`): `NFPM=/path/to/nfpm packaging/linux/build.sh` builds `nav` in release mode,
   stages it under `build/` (gitignored), asserts it lists all eleven themes and links only what `nfpm.yaml` declares
   (glibc, libgcc_s), then packages both formats from the one `nfpm.yaml`. A native binary, so per architecture
@@ -74,8 +76,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `430a39291` "deb/rpm". Next: `ca3d9344a` "deb/rpm" (`nav --version`, whose tests
-`430a39291` already added -- they are ported with it).
+Last ported Python commit: `ca3d9344a` "deb/rpm". Next: `8d9dd5ba7` "deb/rpm".
 
 ## Commands
 

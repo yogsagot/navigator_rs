@@ -24,8 +24,8 @@ use navkit::{
 use tempfile::TempDir;
 
 use super::{
-    Console, DirEntry, Manager, Navigator, Panel, THEMES, desktop_style, icons, load_scheme,
-    parse_arguments, scheme, theme_names,
+    Console, DirEntry, Manager, Navigator, Panel, THEMES, USAGE, desktop_style, icons, load_scheme,
+    parse_arguments, scheme, theme_names, version_banner,
 };
 
 /// A small directory tree to list, and its resolved path.
@@ -1107,4 +1107,37 @@ fn the_command_line_names_a_glyph_tier() {
         arguments(&["--glyphs", "bad"]).unwrap_err(),
         "argument --glyphs: invalid choice: 'bad' (choose from 'auto', 'ascii', 'unicode', 'nerd')"
     );
+}
+
+/// Not the version alone: *which* copy printed it.
+///
+/// Navigator can be installed as a system package, a `cargo install` copy and
+/// a checkout at the same time, and PATH decides which one runs -- so the path
+/// is the half of this that answers a bug report.
+#[test]
+fn the_version_banner_names_the_command_and_the_running_copy() {
+    let banner = version_banner();
+    assert!(banner.starts_with(&format!("nav {} from ", env!("CARGO_PKG_VERSION"))));
+    // The executable running this, whichever copy that is.
+    let here = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert!(banner.ends_with(&here.display().to_string()), "{banner}");
+}
+
+/// As argparse's version action does, `--version` acts where it stands: what
+/// follows it is never read, so not even a bad argument stops it.
+#[test]
+fn version_is_answered_before_anything_after_it_is_read() {
+    let arguments = |line: &[&str]| {
+        parse_arguments(&line.iter().map(|word| word.to_string()).collect::<Vec<_>>())
+    };
+    assert!(arguments(&["--version"]).unwrap().version);
+    assert!(arguments(&["--version", "--colour"]).unwrap().version);
+    assert!(!arguments(&[]).unwrap().version);
+}
+
+/// The installed command is `nav`, and the usage says so.
+#[test]
+fn usage_names_the_installed_command() {
+    assert!(USAGE.starts_with("usage: nav "));
+    assert!(USAGE.contains("[--version]"));
 }
