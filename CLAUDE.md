@@ -61,7 +61,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `7d5756125` "Nerd font glyphs". Next: `7c4b47ad9` "design.md".
+Last ported Python commit: `7c4b47ad9` "design.md". Next: `a42c1e346` "pypi installation".
 
 ## Commands
 
