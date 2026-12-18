@@ -1,0 +1,267 @@
+# Cut a release: crates.io, then the .deb and .rpm, then the repository.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# The tag is the trigger and the version is *not* taken from it -- it is taken
+# from the workspace Cargo.toml, and the first job refuses to go on if the two
+# disagree.  That way the tag cannot quietly ship a different version than the
+# source says, and the source stays the single place a version is written.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Two releases must never regenerate the repository at the same time: each
+# rewrites the whole index from the pool it checked out, so the slower one
+# would publish an index that has forgotten the faster one's package.
+concurrency:
+  group: publish-repository
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NFPM_VERSION: "2.49.2"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      - name: The tag and the source agree
+        id: version
+        run: |
+          set -eu
+          source_version=$(cargo pkgid -p navigator-fm | sed 's/.*[@#]//')
+          if [ "v$source_version" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match" \
+                 "the workspace Cargo.toml (${source_version})"
+            exit 1
+          fi
+          echo "version=$source_version" >> "$GITHUB_OUTPUT"
+
+  crates:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      # Trusted publishing: crates.io trusts this workflow by name and hands
+      # out a short-lived token, so there is no API token stored anywhere.
+      # Configure it for navkit and navigator-fm on each crate's settings page
+      # at crates.io once both exist (the very first publish needs a token).
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # navkit first, then navigator-fm against it; cargo orders the two.
+      - run: cargo publish --workspace --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crates
+          path: target/package/*.crate
+
+  packages:
+    needs: [verify, crates]
+    # `nav' is a native binary and build.sh packages it for the machine it
+    # runs on, so each architecture is built on its own runner -- where
+    # Python's one `all' package served every machine.  24.04 pins the glibc
+    # the binary needs (2.39); the landing page states the floor that follows.
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            nfpm: Linux_x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            nfpm: Linux_arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+
+      - name: Install nfpm
+        run: |
+          set -eu
+          base="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}"
+          archive="nfpm_${NFPM_VERSION}_${{ matrix.nfpm }}.tar.gz"
+          curl -fsSL -o nfpm.tar.gz "${base}/${archive}"
+          curl -fsSL -o checksums.txt "${base}/checksums.txt"
+          grep " ${archive}\$" checksums.txt \
+            | sed "s|${archive}|nfpm.tar.gz|" \
+            | sha256sum -c -
+          tar xzf nfpm.tar.gz nfpm
+          sudo install -m 0755 nfpm /usr/local/bin/nfpm
+
+      # Signs the .rpm itself.  apt ignores per-package signatures -- it
+      # verifies the index instead -- but dnf's gpgcheck=1 checks exactly
+      # this, and it cannot be added after the fact by the repo job.
+      - uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      # nfpm signs from a key *file*, not from the agent, so the secret is
+      # written out for the length of this step.  The runner is torn down
+      # afterwards, but the file is removed anyway rather than relying on it.
+      - name: Build the .deb and the .rpm
+        env:
+          NFPM_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ vars.GPG_KEY_ID }}
+          # Through the environment, never interpolated into the script body:
+          # `${{ }}` is substituted as *text* before the shell sees it, so a
+          # secret containing a quote or a backtick would break the script or
+          # run as part of it.
+          SIGNING_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.key"
+          trap 'rm -f "$RUNNER_TEMP/signing.key"' EXIT
+          NFPM_SIGNING_KEY_FILE="$RUNNER_TEMP/signing.key" ./packaging/linux/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.arch }}
+          path: build/pkg/
+
+  release:
+    needs: packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{packages-*,crates}"
+          path: dist/
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.crate
+
+  publish-repo:
+    needs: packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: build/pkg/
+          merge-multiple: true
+
+      # The published site is the durable store: regenerating either index
+      # requires every previously released file to be on disk, so the branch
+      # is checked out and added to rather than rebuilt.  On the very first
+      # release the branch does not exist yet, which is not an error.
+      - name: Fetch the published site
+        run: |
+          set -eu
+          mkdir -p site
+          if git ls-remote --exit-code --heads origin gh-pages > /dev/null 2>&1; then
+            git fetch origin gh-pages --depth 1
+            git --work-tree=site checkout FETCH_HEAD -- . || true
+            echo "site restored from gh-pages"
+          else
+            echo "gh-pages does not exist yet -- first publish"
+          fi
+
+      # What is live right now, read from the site itself.  Passed to the repo
+      # scripts so they refuse to publish an index smaller than reality --
+      # a guard that cannot work from the checked-out directory alone, since
+      # a failed checkout leaves nothing to compare against.  One index per
+      # architecture, so the count is their sum.
+      - name: Count what is already published
+        id: live
+        run: |
+          set -eu
+          debs=0
+          for index in site/deb/dists/stable/main/binary-*/Packages; do
+            [ -f "$index" ] && debs=$((debs + $(grep -c '^Package:' "$index" || echo 0)))
+          done
+          rpms=$(ls site/rpm/*.rpm 2>/dev/null | wc -l)
+          echo "debs=$debs" >> "$GITHUB_OUTPUT"
+          echo "rpms=$rpms" >> "$GITHUB_OUTPUT"
+          echo "live: $debs deb(s), $rpms rpm(s)"
+
+      - run: sudo apt-get update && sudo apt-get install -y apt-utils createrepo-c
+
+      - uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      - name: Regenerate and sign the repositories
+        env:
+          GPG_KEY_ID: ${{ vars.GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          LIVE_DEBS: ${{ steps.live.outputs.debs }}
+          LIVE_RPMS: ${{ steps.live.outputs.rpms }}
+        run: |
+          set -eu
+          EXPECT_AT_LEAST="$LIVE_DEBS" ./packaging/linux/repo/build-apt-repo.sh site build/pkg/*.deb
+          EXPECT_AT_LEAST="$LIVE_RPMS" ./packaging/linux/repo/build-rpm-repo.sh site build/pkg/*.rpm
+
+      - name: Landing page and keys
+        run: |
+          set -eu
+          for key in navigator-fm-archive-keyring.asc navigator-fm-archive-keyring.gpg; do
+            if [ ! -f "packaging/linux/repo/$key" ]; then
+              echo "::error::packaging/linux/repo/$key is missing."
+              echo "::error::Run packaging/linux/make-signing-key.sh and commit"
+              echo "::error::the two public keyring files it writes."
+              exit 1
+            fi
+            cp "packaging/linux/repo/$key" "site/$key"
+          done
+          cp packaging/linux/repo/index.html site/index.html
+          # Pages would otherwise run Jekyll over the tree and drop the
+          # directories whose names begin with an underscore, among others.
+          touch site/.nojekyll
+
+      # The published key must be the one that just signed everything.  If
+      # they ever diverge, every client rejects the repository at once, and
+      # the error they see says nothing about why.
+      - name: The published key is the signing key
+        env:
+          GPG_KEY_ID: ${{ vars.GPG_KEY_ID }}
+        run: |
+          set -eu
+          published=$(gpg --show-keys --with-colons site/navigator-fm-archive-keyring.asc \
+                        | awk -F: '/^pub:/ { print $5; exit }')
+          if [ "$published" != "$GPG_KEY_ID" ]; then
+            echo "::error::the committed keyring is key $published but CI signs" \
+                 "with $GPG_KEY_ID -- clients would reject everything"
+            exit 1
+          fi
+          echo "published key $published matches the signing key"
+
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./site
+          publish_branch: gh-pages
+          # One commit per publish.  The tree still carries every past
+          # release -- it was assembled that way -- but the git history does
+          # not accumulate every binary forever.  The GitHub Release holds
+          # the same files, which is what makes discarding history safe.
+          force_orphan: true

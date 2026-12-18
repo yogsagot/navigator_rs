@@ -10,8 +10,8 @@ version = "0.0.1"
 edition = "2024"
 license = "MIT"
 authors = ["Juris Krumgolds <juris@wivvies.com>"]
-homepage = "https://github.com/yogsagot/navigator"
-repository = "https://github.com/yogsagot/navigator"
+homepage = "https://github.com/yogsagot/navigator_rs"
+repository = "https://github.com/yogsagot/navigator_rs"
 
 [workspace.dependencies]
 # A version beside the path, which is what lets `nav` be published: crates.io

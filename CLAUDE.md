@@ -65,6 +65,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `tools/native-version` (std only, the port of `native_version.py`) maps the Cargo version: SemVer's `-` becomes `~`,
   and one tilde is enough -- SemVer already orders `dev` after `beta` as dpkg does, where PEP 440's `.devN` needed
   two. Its tests check the order with `dpkg --compare-versions`, not against a table.
+- Release (`.github/workflows/release.yml`, from a `v*` tag): tests and the tag/`Cargo.toml` version check, then
+  crates.io by trusted publishing, then the packages -- one runner per architecture (`ubuntu-24.04`,
+  `ubuntu-24.04-arm`), since `build.sh` packages the machine it runs on -- then the GitHub Release and the signed apt
+  and dnf repositories on this repository's `gh-pages` (`yogsagot.github.io/navigator_rs`). The repository scripts
+  (`packaging/linux/repo/`) add to the checked-out site and refuse to publish fewer packages than `EXPECT_AT_LEAST`;
+  the apt index is per architecture (`binary-amd64`, `binary-arm64`), not Python's `binary-all`. Secrets and variables
+  as Python's: `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID` (the 16-hex-digit long id, which nfpm needs);
+  `make-signing-key.sh` makes them. The apt half is verified locally like Python's -- real `apt-get` with private
+  `Dir::State`/`Dir::Cache` and a `file://` source, using a throwaway `GNUPGHOME` -- and the rpm half only in CI.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -76,7 +85,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `ca3d9344a` "deb/rpm". Next: `8d9dd5ba7` "deb/rpm".
+Last ported Python commit: `8d9dd5ba7` "deb/rpm". Next: `933342e72` "email address".
 
 ## Commands
 

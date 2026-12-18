@@ -1,0 +1,24 @@
+# The test suite, on every push and pull request.
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Stable, as the workspace's edition 2024 needs nothing newer; the
+      # runner image carries rustup.
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # dpkg is on the runner, so the native-version ordering tests really
+      # compare rather than skip; the process tests need a pty, which it has.
+      - run: cargo test --workspace --locked
