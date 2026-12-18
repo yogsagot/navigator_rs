@@ -198,6 +198,13 @@ jobs:
     needs: packages
     runs-on: ubuntu-latest
     permissions:
+      # The top of this file grants `contents: read', which is the right
+      # default and wrong for exactly this job: it creates the GitHub Release
+      # that carries the .deb, the .rpm and the crates.  Without the override
+      # the release API answers "Resource not accessible by integration" --
+      # after the packages have been built and signed, so everything expensive
+      # has already happened.  Python learnt it there; here the release is its
+      # own job, so the build runners keep the read-only default.
       contents: write
     steps:
       - uses: actions/download-artifact@v8

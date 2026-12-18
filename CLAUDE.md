@@ -94,8 +94,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `c9d1f43f3` "release: the packages job needs the packaging distribution". Next:
-`a1f4ef949` "release: the packages job needs contents: write".
+Last ported Python commit: `a1f4ef949` "release: the packages job needs contents: write". Next: `5bc2b140a`
+"property design".
 
 ## Commands
 
