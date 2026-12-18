@@ -1,0 +1,305 @@
+//! What the terminal on the other end can actually do.
+//!
+//! [`TerminalInfo`] is a set of flags and the decisions that follow from
+//! them.  It exists so that those decisions are made **once, at the edge**,
+//! rather than being spread through the code that draws: a widget asks for
+//! the colour it wants, a stylesheet records the colour the original asked
+//! for, and only the last step before bytes reach the tty asks whether this
+//! terminal can express it.
+//!
+//! That order matters for the themes in particular.  Eight of DOS Navigator's
+//! eleven palettes reprogram the sixteen VGA colour registers, so the only
+//! honest transcription of one is the exact `#rrggbb` it asked for --
+//! `BW.PAL` is a greyscale ramp whose *blue* register holds a grey, and
+//! writing `blue` in the sheet would come back a real blue on any terminal.
+//! Baking a sixteen-colour approximation into the `.nss` at generation time
+//! would throw the original away for good, and on a terminal that can show
+//! it, for nothing.  Keeping the palette exact and quantising here gives the
+//! same result on a sixteen-colour terminal and the right one everywhere else.
+//!
+//! Detection is deliberately conservative.  A terminal that does not say it
+//! supports more is assumed to do sixteen colours, because being downgraded
+//! on a capable terminal is a disappointment and being upgraded on an
+//! incapable one is a screenful of unreadable escape sequences.
+//! `NAVKIT_COLORS` overrides the guess when the guess is wrong.
+
+use crate::style::{Color, Style};
+
+/// Colour depths, as the number of distinct colours the terminal can name.
+/// Compared with `>=` throughout, so the exact values only have to be ordered.
+pub const MONOCHROME: u32 = 2;
+pub const ANSI: u32 = 8;
+pub const ANSI_BRIGHT: u32 = 16;
+pub const EXTENDED: u32 = 256;
+pub const TRUECOLOR: u32 = 1 << 24;
+
+/// What `NAVKIT_COLORS` accepts, beyond a plain number.
+const DEPTH_NAMES: [(&str, u32); 10] = [
+    ("mono", MONOCHROME),
+    ("monochrome", MONOCHROME),
+    ("none", MONOCHROME),
+    ("8", ANSI),
+    ("ansi", ANSI),
+    ("16", ANSI_BRIGHT),
+    ("256", EXTENDED),
+    ("truecolor", TRUECOLOR),
+    ("24bit", TRUECOLOR),
+    ("full", TRUECOLOR),
+];
+
+type Rgb = (u8, u8, u8);
+
+/// The sixteen ANSI colours as most terminals render them, in **navkit's**
+/// index order -- which is ANSI's, where 1 is red and 4 is blue, and not the
+/// DOS order the palettes are written in.  Only a reference for quantising: a
+/// terminal's own theme decides what it really paints, which is exactly why
+/// an index is left alone whenever the terminal can name it.
+const ANSI_RGB: [Rgb; 16] = [
+    (0, 0, 0),
+    (170, 0, 0),
+    (0, 170, 0),
+    (170, 85, 0),
+    (0, 0, 170),
+    (170, 0, 170),
+    (0, 170, 170),
+    (170, 170, 170),
+    (85, 85, 85),
+    (255, 85, 85),
+    (85, 255, 85),
+    (255, 255, 85),
+    (85, 85, 255),
+    (255, 85, 255),
+    (85, 255, 255),
+    (255, 255, 255),
+];
+
+/// The 6x6x6 colour cube's per-channel levels.
+const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+/// Entry `index` of the 256-colour palette: 16 system colours, a 6x6x6 cube,
+/// then 24 greys.
+fn xterm_256(index: u8) -> Rgb {
+    match index {
+        0..=15 => ANSI_RGB[usize::from(index)],
+        16..=231 => {
+            let cube = index - 16;
+            (
+                CUBE_LEVELS[usize::from(cube / 36)],
+                CUBE_LEVELS[usize::from(cube / 6 % 6)],
+                CUBE_LEVELS[usize::from(cube % 6)],
+            )
+        }
+        _ => {
+            let level = 8 + (index - 232) * 10;
+            (level, level, level)
+        }
+    }
+}
+
+/// Squared "redmean" distance -- cheap, and much closer to the eye than RGB.
+///
+/// Plain Euclidean distance in RGB puts a saturated blue and a mid grey
+/// nearer each other than either is to what they look like, which shows up as
+/// the wrong sixteen-colour approximation for exactly the dark blues these
+/// palettes are full of.
+fn distance(a: Rgb, b: Rgb) -> i64 {
+    let (ar, ag, ab) = (i64::from(a.0), i64::from(a.1), i64::from(a.2));
+    let (br, bg, bb) = (i64::from(b.0), i64::from(b.1), i64::from(b.2));
+    let mean = (ar + br) / 2;
+    let (dr, dg, db) = (ar - br, ag - bg, ab - bb);
+    (((512 + mean) * dr * dr) >> 8) + 4 * dg * dg + (((767 - mean) * db * db) >> 8)
+}
+
+/// The index of the closest of the first `count` palette entries to `rgb`;
+/// the lowest index wins a tie.
+///
+/// Indices 0-15 are skipped when quantising into the 256-colour palette: what
+/// a terminal paints for those is its own theme's business, so picking one
+/// would make the result depend on something we cannot see.  The cube and
+/// the grey ramp are fixed, and are what the extended palette is for.
+fn nearest(rgb: Rgb, count: u32) -> u8 {
+    let start = if count > ANSI_BRIGHT { 16 } else { 0 };
+    let last = u8::try_from(count - 1).unwrap_or(u8::MAX);
+    let mut best = (start, distance(rgb, xterm_256(start)));
+    for index in start + 1..=last {
+        let candidate = distance(rgb, xterm_256(index));
+        if candidate < best.1 {
+            best = (index, candidate);
+        }
+    }
+    best.0
+}
+
+/// `color` as an `(r, g, b)` triple, resolving a palette index.
+pub fn rgb_of(color: Color) -> Rgb {
+    match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Indexed(index) => xterm_256(index),
+    }
+}
+
+/// What this terminal supports, and what to do about it.
+///
+/// Every field is a plain flag so that a caller may state one outright rather
+/// than discovering it -- `TerminalInfo { colors: ANSI_BRIGHT, ..default }`
+/// in a test, or [`TerminalInfo::detect`] in an application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TerminalInfo {
+    /// How many distinct colours the terminal can name.  One of the constants
+    /// above; compared with `>=`, never for equality.
+    pub colors: u32,
+    /// Whether `\x1b[?1049h` will be honoured.  False leaves the scrollback
+    /// alone, which is what a pipe or a `dumb` terminal wants.
+    pub alt_screen: bool,
+    /// Whether to ask for mouse reports at all.
+    pub mouse: bool,
+    /// Whether to ask for bracketed paste, so a paste arrives as one event.
+    pub bracketed_paste: bool,
+    /// Whether `OSC 0` sets something a user can see.
+    pub title: bool,
+}
+
+impl Default for TerminalInfo {
+    fn default() -> TerminalInfo {
+        TerminalInfo {
+            colors: ANSI_BRIGHT,
+            alt_screen: true,
+            mouse: true,
+            bracketed_paste: true,
+            title: true,
+        }
+    }
+}
+
+/// Everything on, for a caller that has no terminal to ask -- rendering to a
+/// string, a test, a buffer someone else will decide what to do with.
+pub const FULL: TerminalInfo = TerminalInfo {
+    colors: TRUECOLOR,
+    alt_screen: true,
+    mouse: true,
+    bracketed_paste: true,
+    title: true,
+};
+
+impl TerminalInfo {
+    /// Only `TerminalInfo` at depth `colors`, everything else as the default.
+    pub fn with_colors(colors: u32) -> TerminalInfo {
+        TerminalInfo {
+            colors,
+            ..TerminalInfo::default()
+        }
+    }
+
+    pub fn is_truecolor(&self) -> bool {
+        self.colors >= TRUECOLOR
+    }
+
+    pub fn is_monochrome(&self) -> bool {
+        self.colors < ANSI
+    }
+
+    /// Read the process environment for what this terminal admits to.
+    pub fn detect(is_tty: bool) -> TerminalInfo {
+        TerminalInfo::detect_from(|name| std::env::var(name).ok(), is_tty)
+    }
+
+    /// Read `environment` for what this terminal admits to.
+    ///
+    /// The rules, most specific first:
+    ///
+    /// - `NAVKIT_COLORS` wins outright, being the escape hatch for when the
+    ///   rest of this guesses wrong.  It takes a depth name or a number.
+    /// - `NO_COLOR` set to anything means no colour, per no-color.org.
+    /// - `COLORTERM` is the only reliable statement of truecolor support.
+    /// - `TERM` carrying `256color` means the extended palette; `dumb` or
+    ///   nothing at all means a terminal that cannot be assumed to do
+    ///   anything, and the interactive features are switched off with it.
+    /// - Anything else gets sixteen colours, which has been safe since about
+    ///   1990 and is the conservative half of a guess that has to be made.
+    pub fn detect_from(environment: impl Fn(&str) -> Option<String>, is_tty: bool) -> TerminalInfo {
+        let get = |name: &str| environment(name).unwrap_or_default();
+        let term = get("TERM");
+        let is_plain = !is_tty || term.is_empty() || term == "dumb";
+
+        let mut colors = if is_plain {
+            MONOCHROME
+        } else if matches!(
+            get("COLORTERM").to_lowercase().as_str(),
+            "truecolor" | "24bit"
+        ) {
+            TRUECOLOR
+        } else if term.contains("256color") {
+            EXTENDED
+        } else {
+            ANSI_BRIGHT
+        };
+
+        if !get("NO_COLOR").is_empty() {
+            colors = MONOCHROME;
+        }
+        let requested = get("NAVKIT_COLORS").trim().to_lowercase();
+        if let Some((_, depth)) = DEPTH_NAMES.iter().find(|(name, _)| *name == requested) {
+            colors = *depth;
+        } else if !requested.is_empty() && requested.chars().all(|char| char.is_ascii_digit()) {
+            // A number past any depth is as good as truecolor.
+            colors = requested.parse().unwrap_or(u32::MAX);
+        }
+
+        TerminalInfo {
+            colors,
+            alt_screen: !is_plain,
+            mouse: !is_plain,
+            bracketed_paste: !is_plain,
+            title: !is_plain,
+        }
+    }
+
+    /// `color` as the nearest thing this terminal can actually name.
+    ///
+    /// An index the terminal can name is returned untouched, so a sheet that
+    /// says `blue` keeps whatever blue the user's own theme paints.  Only a
+    /// colour it cannot name -- a truecolor triple on a sixteen-colour tty, a
+    /// 256-palette index on an eight-colour one -- is quantised, and then
+    /// against a fixed reference.
+    pub fn adapt(&self, color: Option<Color>) -> Option<Color> {
+        let color = color?;
+        if self.colors >= TRUECOLOR {
+            return Some(color);
+        }
+        if self.is_monochrome() {
+            return None;
+        }
+        if let Color::Indexed(index) = color
+            && u32::from(index) < self.colors.min(ANSI_BRIGHT)
+        {
+            return Some(color);
+        }
+        let rgb = rgb_of(color);
+        if self.colors >= EXTENDED {
+            return Some(Color::Indexed(nearest(rgb, EXTENDED)));
+        }
+        let nearest = nearest(rgb, ANSI_BRIGHT);
+        // An eight-colour terminal has no bright half; fold onto the base hue
+        // rather than dropping to the nearest of eight, which would send a
+        // bright yellow to brown by way of a much longer detour.
+        Some(Color::Indexed(if self.colors >= ANSI_BRIGHT {
+            nearest
+        } else {
+            nearest % 8
+        }))
+    }
+
+    /// `style` with both its colours put through [`TerminalInfo::adapt`].
+    pub fn adapt_style(&self, style: Style) -> Style {
+        Style {
+            fg: self.adapt(style.fg),
+            bg: self.adapt(style.bg),
+            ..style
+        }
+    }
+
+    /// The escape sequence selecting `style` on this terminal.
+    pub fn sgr(&self, style: &Style) -> String {
+        self.adapt_style(*style).sgr()
+    }
+}

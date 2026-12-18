@@ -17,6 +17,7 @@ use std::fmt::Write;
 use compact_str::CompactString;
 use unicode_width::UnicodeWidthChar;
 
+use crate::capabilities::TerminalInfo;
 use crate::style::{DEFAULT_STYLE, RESET_SGR, Style};
 
 /// A painted cell: the text it shows and the style it shows it in.  The text
@@ -384,10 +385,20 @@ impl Surface for ScreenBuffer {
 /// Passing `None` -- or a buffer of a different size, as happens right after
 /// a resize -- forces a full repaint.
 ///
+/// `info` is where a colour the terminal cannot name is quantised to one it
+/// can: this is the last place a [`Style`] exists before it becomes bytes, so
+/// it is the only place that decision belongs.  `None` means emit what the
+/// styles say, which is what a caller rendering to a string rather than to a
+/// tty wants.
+///
 /// Most frames change a handful of rows, so each row is first compared whole:
 /// one slice comparison rules out a row that nobody touched, and only the
 /// survivors are walked cell by cell.
-pub fn render_diff(previous: Option<&ScreenBuffer>, current: &ScreenBuffer) -> String {
+pub fn render_diff(
+    previous: Option<&ScreenBuffer>,
+    current: &ScreenBuffer,
+    info: Option<&TerminalInfo>,
+) -> String {
     let previous = previous
         .filter(|previous| previous.width == current.width && previous.height == current.height);
     let full = previous.is_none();
@@ -428,7 +439,10 @@ pub fn render_diff(previous: Option<&ScreenBuffer>, current: &ScreenBuffer) -> S
                 let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
             }
             if style != Some(cell.style) {
-                out.push_str(&cell.style.sgr());
+                match info {
+                    Some(info) => out.push_str(&info.sgr(&cell.style)),
+                    None => out.push_str(&cell.style.sgr()),
+                }
                 style = Some(cell.style);
             }
             out.push_str(&cell.text);

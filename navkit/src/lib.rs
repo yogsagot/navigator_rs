@@ -5,6 +5,7 @@
 //! markup language in navml or about the file manager built on top of both.
 
 pub mod application;
+pub mod capabilities;
 pub mod events;
 pub mod reactive;
 pub mod screen;
@@ -16,6 +17,7 @@ pub mod testing;
 pub mod widget;
 
 pub use application::{AppContext, Application, Hooks, Waker};
+pub use capabilities::TerminalInfo;
 pub use events::{Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent};
 pub use screen::{ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};

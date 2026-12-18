@@ -162,7 +162,7 @@ fn copy_from_is_independent() {
 fn first_frame_is_a_full_repaint() {
     let mut buffer = buffer(4, 1);
     buffer.draw_text(0, 0, "hi", DEFAULT_STYLE, None);
-    let output = render_diff(None, &buffer);
+    let output = render_diff(None, &buffer, None);
     assert!(output.starts_with(&format!("{RESET_SGR}\x1b[H\x1b[2J")));
     assert!(output.contains('h') && output.contains('i'));
 }
@@ -173,7 +173,7 @@ fn identical_frames_produce_no_output() {
     current.draw_text(0, 0, "hi", DEFAULT_STYLE, None);
     let mut previous = buffer(1, 1);
     previous.copy_from(&current);
-    assert_eq!(render_diff(Some(&previous), &current), "");
+    assert_eq!(render_diff(Some(&previous), &current, None), "");
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn only_changed_cells_are_emitted() {
     current.copy_from(&previous);
     current.set_cell(3, 1, 'x', GREEN);
     assert_eq!(
-        render_diff(Some(&previous), &current),
+        render_diff(Some(&previous), &current, None),
         format!("\x1b[2;4H{}x{RESET_SGR}", GREEN.sgr())
     );
 }
@@ -194,7 +194,7 @@ fn adjacent_changes_do_not_repeat_the_cursor_move() {
     let mut current = buffer(6, 1);
     current.copy_from(&previous);
     current.draw_text(1, 0, "ab", RED, None);
-    let output = render_diff(Some(&previous), &current);
+    let output = render_diff(Some(&previous), &current, None);
     assert_eq!(output.matches('H').count(), 1); // one cursor move for both cells
     assert_eq!(output.matches(&RED.sgr()).count(), 1); // style selected once
 }
@@ -204,7 +204,8 @@ fn a_size_change_forces_a_full_repaint() {
     let previous = buffer(4, 1);
     let current = buffer(8, 1);
     assert!(
-        render_diff(Some(&previous), &current).starts_with(&format!("{RESET_SGR}\x1b[H\x1b[2J"))
+        render_diff(Some(&previous), &current, None)
+            .starts_with(&format!("{RESET_SGR}\x1b[H\x1b[2J"))
     );
 }
 
@@ -215,14 +216,14 @@ fn style_change_alone_is_repainted() {
     let mut current = buffer(3, 1);
     current.copy_from(&previous);
     current.draw_text(0, 0, "a", GREEN, None);
-    assert!(render_diff(Some(&previous), &current).contains(&GREEN.sgr()));
+    assert!(render_diff(Some(&previous), &current, None).contains(&GREEN.sgr()));
 }
 
 #[test]
 fn wide_characters_are_emitted_once() {
     let mut buffer = buffer(4, 1);
     buffer.draw_text(0, 0, "日本", DEFAULT_STYLE, None);
-    let output = render_diff(None, &buffer);
+    let output = render_diff(None, &buffer, None);
     assert_eq!(output.matches('日').count(), 1);
     // The cursor already sits after the wide character: no move between.
     assert!(output.contains("日本"));
@@ -340,7 +341,7 @@ fn an_untouched_row_is_not_re_emitted() {
     let previous = buffer(6, 3);
     let mut current = buffer(6, 3);
     current.draw_text(0, 1, "x", DEFAULT_STYLE, None);
-    let output = render_diff(Some(&previous), &current);
+    let output = render_diff(Some(&previous), &current, None);
     // Only row 2 is addressed, and only its one changed cell is sent.
     assert_eq!(output.matches("\x1b[").count(), 3); // position, style, final reset
     assert!(output.contains("\x1b[2;1H"));

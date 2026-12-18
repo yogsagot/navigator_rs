@@ -23,6 +23,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   creation becomes the inline style. Type selectors match `Widget::type_names()` (default: the struct's name; `Widget`
   always matches); `:state` matches only states registered with `Geometry::add_state`. Parsed by hand, no regex.
   Python's application subclass becomes an implementation of `navkit::Hooks`.
+- What the terminal supports is a `TerminalInfo` (`navkit::capabilities`), fixed when the `Terminal` is made
+  (`TerminalDevice::info`; detected from `TERM`, `COLORTERM`, `NO_COLOR`, `NAVKIT_COLORS`). `render_diff(previous,
+  current, Some(&info))` is the only place a colour is quantised; `None` emits what the styles say. `Terminal` gates
+  the alternate screen, mouse, bracketed paste and title on it, and so does the panic hook. `Terminal::with_output`
+  writes into any `Write` (never a tty), which is how its escapes are tested; `FakeTerminal` claims `FULL`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -34,7 +39,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `67c30ba4c` "nss themes variables for all 144 entries DOS Navigator's Colors dialog". Next: `7e3f2da62` "TerminalInfo: decide colour depth and features at the edge".
+Last ported Python commit: `7e3f2da62` "TerminalInfo: decide colour depth and features at the edge". Next: `8a1e1d99b` "Reprogram palette so app looks the same on all terminals".
 
 ## Commands
 

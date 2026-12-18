@@ -6,10 +6,11 @@
 //! with navkit's own key names.
 
 use std::io::{self, IsTerminal, Write};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 
 use crossterm::event as ct;
 
+use crate::capabilities::TerminalInfo;
 use crate::events::{
     Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent,
 };
@@ -28,10 +29,10 @@ pub const PASTE_ON: &str = "\x1b[?2004h";
 pub const PASTE_OFF: &str = "\x1b[?2004l";
 pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 
-/// Everything [`Terminal::stop`] writes, for the panic hook, which cannot
-/// reach the terminal object.
-const RESTORE_ALL: &str =
-    "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[0m\x1b[?1049l";
+/// What [`Terminal::stop`] would write for the terminal started last, for
+/// the panic hook, which cannot reach the terminal object.  Set by `start`,
+/// so a panic undoes exactly what was asked for and nothing else.
+static RESTORE: Mutex<String> = Mutex::new(String::new());
 
 /// What the application draws on and reads its size from.
 ///
@@ -42,6 +43,10 @@ pub trait TerminalDevice {
 
     /// Current `(columns, lines)`.
     fn size(&self) -> (i32, i32);
+
+    /// What this terminal supports: one fixed answer for its whole life, so
+    /// that every frame quantises colours the same way.
+    fn info(&self) -> TerminalInfo;
 
     fn start(&mut self);
 
@@ -62,26 +67,77 @@ pub trait TerminalDevice {
 /// calls `stop`, so an application that dies mid-frame still leaves a usable
 /// terminal behind.
 pub struct Terminal {
+    /// What this terminal supports.  Detected from the environment unless
+    /// stated outright, and detected at construction rather than on first
+    /// use so that it is one fixed answer for the life of the terminal -- a
+    /// frame that quantised colours differently from the one before it would
+    /// show up as the diff repainting cells nothing had changed.
+    pub info: TerminalInfo,
+    /// Asked for only if wanted *and* supported: a caller says whether it
+    /// wants mouse input at all, `info` says whether asking is any use.
     pub mouse: bool,
+    /// Where output goes instead of stdout; such a terminal is never a tty.
+    output: Option<Box<dyn Write>>,
     started: bool,
     raw: bool,
     pending: String,
 }
 
 impl Terminal {
+    /// The process's own tty, its capabilities read from the environment.
     pub fn new(mouse: bool) -> Terminal {
+        let info = TerminalInfo::detect(stdio_is_tty());
+        Terminal::with_info(mouse, info)
+    }
+
+    /// The process's own tty, with `info` stated rather than detected.
+    pub fn with_info(mouse: bool, info: TerminalInfo) -> Terminal {
         Terminal {
-            mouse,
+            info,
+            mouse: mouse && info.mouse,
+            output: None,
             started: false,
             raw: false,
             pending: String::new(),
         }
     }
+
+    /// A terminal writing into `output` -- a file, a pipe or a test's buffer
+    /// -- with `info` stated.  Not a tty, so it never touches raw mode.
+    pub fn with_output(output: impl Write + 'static, mouse: bool, info: TerminalInfo) -> Terminal {
+        let mut terminal = Terminal::with_info(mouse, info);
+        terminal.output = Some(Box::new(output));
+        terminal
+    }
+
+    /// Everything [`Terminal::start`] turned on, turned off in the reverse
+    /// order.  Each is guarded by the same flag, so a feature that was never
+    /// asked for is never cancelled either -- sending the reset regardless
+    /// would be harmless on a real terminal and noise in a pipe.
+    fn restore_sequence(&self) -> String {
+        let mut out = String::new();
+        if self.info.bracketed_paste {
+            out.push_str(PASTE_OFF);
+        }
+        if self.mouse {
+            out.push_str(MOUSE_OFF);
+        }
+        out.push_str(&[AUTOWRAP_ON, SHOW_CURSOR, "\x1b[0m"].concat());
+        if self.info.alt_screen {
+            out.push_str(ALT_SCREEN_OFF);
+        }
+        out
+    }
+}
+
+/// True if both standard input and output are a terminal.
+fn stdio_is_tty() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
 impl TerminalDevice for Terminal {
     fn is_tty(&self) -> bool {
-        io::stdin().is_terminal() && io::stdout().is_terminal()
+        self.output.is_none() && stdio_is_tty()
     }
 
     /// Current `(columns, lines)`, falling back to 80x24.
@@ -92,20 +148,34 @@ impl TerminalDevice for Terminal {
         }
     }
 
+    fn info(&self) -> TerminalInfo {
+        self.info
+    }
+
     fn start(&mut self) {
         if self.started {
             return;
         }
         self.started = true;
-        install_panic_hook();
+        if self.output.is_none() {
+            *RESTORE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.restore_sequence();
+            install_panic_hook();
+        }
         if self.is_tty() {
             self.raw = crossterm::terminal::enable_raw_mode().is_ok();
         }
-        self.write(&[ALT_SCREEN_ON, AUTOWRAP_OFF, HIDE_CURSOR, CLEAR_SCREEN].concat());
+        if self.info.alt_screen {
+            self.write(ALT_SCREEN_ON);
+        }
+        self.write(&[AUTOWRAP_OFF, HIDE_CURSOR, CLEAR_SCREEN].concat());
         if self.mouse {
             self.write(MOUSE_ON);
         }
-        self.write(PASTE_ON);
+        if self.info.bracketed_paste {
+            self.write(PASTE_ON);
+        }
         self.flush();
     }
 
@@ -114,11 +184,8 @@ impl TerminalDevice for Terminal {
             return;
         }
         self.started = false;
-        self.write(PASTE_OFF);
-        if self.mouse {
-            self.write(MOUSE_OFF);
-        }
-        self.write(&[AUTOWRAP_ON, SHOW_CURSOR, "\x1b[0m", ALT_SCREEN_OFF].concat());
+        let restore = self.restore_sequence();
+        self.write(&restore);
         self.flush();
         if self.raw {
             let _ = crossterm::terminal::disable_raw_mode();
@@ -127,7 +194,9 @@ impl TerminalDevice for Terminal {
     }
 
     fn set_title(&mut self, title: &str) {
-        self.write(&format!("\x1b]0;{title}\x07"));
+        if self.info.title {
+            self.write(&format!("\x1b]0;{title}\x07"));
+        }
     }
 
     /// Queue `text` for output; nothing reaches the tty until [`Terminal::flush`].
@@ -140,9 +209,16 @@ impl TerminalDevice for Terminal {
             return;
         }
         let data = std::mem::take(&mut self.pending);
-        let mut out = io::stdout().lock();
         // A closed tty is not worth crashing over.
-        let _ = out.write_all(data.as_bytes()).and_then(|()| out.flush());
+        let _ = match &mut self.output {
+            Some(output) => output
+                .write_all(data.as_bytes())
+                .and_then(|()| output.flush()),
+            None => {
+                let mut out = io::stdout().lock();
+                out.write_all(data.as_bytes()).and_then(|()| out.flush())
+            }
+        };
     }
 }
 
@@ -166,10 +242,12 @@ fn install_panic_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let _ = crossterm::terminal::disable_raw_mode();
+            let restore = RESTORE.lock().map_or_else(
+                |poisoned| poisoned.into_inner().clone(),
+                |held| held.clone(),
+            );
             let mut out = io::stdout().lock();
-            let _ = out
-                .write_all(RESTORE_ALL.as_bytes())
-                .and_then(|()| out.flush());
+            let _ = out.write_all(restore.as_bytes()).and_then(|()| out.flush());
             drop(out);
             previous(info);
         }));

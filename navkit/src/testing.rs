@@ -9,15 +9,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::application::{AppContext, Application, Hooks};
+use crate::capabilities::{FULL, TerminalInfo};
 use crate::events::{Event, KeyEvent, MouseEvent};
 use crate::screen::Surface;
 use crate::terminal::TerminalDevice;
 use crate::widget::{Frame, Tree, Widget, WidgetId};
 
 /// What a [`FakeTerminal`] recorded.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakeState {
     pub size: (i32, i32),
+    /// What the fake claims to support.  Full capability by default, so a
+    /// test asserting on painted escapes sees what the styles say and not
+    /// what the environment running the suite allows; set a smaller one to
+    /// assert on the downgrade.
+    pub info: TerminalInfo,
     /// One entry per flush, so its length is the number of repaints that
     /// produced output.
     pub frames: Vec<String>,
@@ -25,6 +31,20 @@ pub struct FakeState {
     pub stopped: bool,
     pub title: Option<String>,
     pending: String,
+}
+
+impl Default for FakeState {
+    fn default() -> FakeState {
+        FakeState {
+            size: (40, 10),
+            info: FULL,
+            frames: Vec::new(),
+            started: false,
+            stopped: false,
+            title: None,
+            pending: String::new(),
+        }
+    }
 }
 
 impl FakeState {
@@ -45,6 +65,13 @@ impl FakeTerminal {
             size: (width, height),
             ..FakeState::default()
         })))
+    }
+
+    /// A fake claiming to support only what `info` says.
+    pub fn with_info(width: i32, height: i32, info: TerminalInfo) -> FakeTerminal {
+        let terminal = FakeTerminal::new(width, height);
+        terminal.state().info = info;
+        terminal
     }
 
     /// The record, for reading or changing (such as the size).
@@ -68,6 +95,10 @@ impl TerminalDevice for FakeTerminal {
 
     fn size(&self) -> (i32, i32) {
         self.state().size
+    }
+
+    fn info(&self) -> TerminalInfo {
+        self.state().info
     }
 
     fn start(&mut self) {

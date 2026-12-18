@@ -340,7 +340,8 @@ impl<H: Hooks> Application<H> {
             self.context.tree.render_tree(root, &mut self.back);
         }
 
-        let output = render_diff(self.front.as_ref(), &self.back);
+        let info = self.terminal.info();
+        let output = render_diff(self.front.as_ref(), &self.back, Some(&info));
         if !output.is_empty() {
             self.terminal.write(&output);
             self.terminal.flush();
