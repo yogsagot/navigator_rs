@@ -177,7 +177,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `61da95d81` "Nested component event handlers". Next: `471756e97` "Nested component event handlers".
+Last ported Python commit: `471756e97` "Nested component event handlers". Next: `3e4cc517d` "double click event".
 
 ## Commands
 
