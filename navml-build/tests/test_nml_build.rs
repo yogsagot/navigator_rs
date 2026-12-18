@@ -8,11 +8,17 @@
 
 use std::path::{Path, PathBuf};
 
-use navml_build::build::{discover, generate_directory, order};
+use navml_build::build::{compile_document, discover, generate_directory, order};
 use navml_build::generator::MARKER;
 use navml_build::resolve::{Resolver, Root};
 
 /// A throwaway crate's `src` and an `OUT_DIR` beside it.
+///
+/// Its documents sit **flat** unless a test says otherwise.  The repository
+/// puts each component in a directory of its own, but the flat shape -- a
+/// component's files straight in its parent module -- is still legal, and
+/// the tests written on this fixture are what keep exercising it; the nested
+/// shape has a section of its own below.
 struct Crate {
     directory: tempfile::TempDir,
 }
@@ -227,11 +233,11 @@ fn the_shipped_components_build() {
     assert_eq!(
         written,
         [
-            "widgets/button_nml.rs",
-            "widgets/dialog_nml.rs",
-            "widgets/field_nml.rs",
-            "widgets/framed_button_nml.rs",
-            "widgets/label_nml.rs",
+            "widgets/button/button_nml.rs",
+            "widgets/dialog/dialog_nml.rs",
+            "widgets/field/field_nml.rs",
+            "widgets/framed_button/framed_button_nml.rs",
+            "widgets/label/label_nml.rs",
         ]
     );
 }
@@ -248,5 +254,160 @@ fn the_application_s_components_build() {
         vec![Root::new(&["crate"], &source, "crate")],
     )
     .unwrap();
-    assert_eq!(names(&written, out.path()), ["widgets/manager_nml.rs"]);
+    assert_eq!(
+        names(&written, out.path()),
+        ["widgets/manager/manager_nml.rs"]
+    );
+}
+
+// -- a component is a directory ----------------------------------------------
+
+impl Crate {
+    /// One component in a directory of its own, `widgets/<stem>/<stem>.nml`,
+    /// whose `mod.rs` re-exports `name` -- the shape the repository uses, so
+    /// the document is `crate::widgets::<stem>::<stem>` while everything that
+    /// wants it writes `use crate::widgets::<stem>::<name>`.
+    fn write_nested(&self, stem: &str, name: &str, markup: &str) {
+        self.write(
+            &format!("widgets/{stem}/mod.rs"),
+            &format!("pub mod {stem};\npub use {stem}::{name};\n"),
+        );
+        self.write(&format!("widgets/{stem}/{stem}.nml"), markup);
+    }
+}
+
+/// The public name, which is the directory -- not the module inside it.
+///
+/// A document writes `use crate::widgets::base::Base`; the document it names
+/// is `widgets/base/base.nml`.  Python keyed its graph on only the second and
+/// every edge vanished, falling back on the alphabet with no error -- so the
+/// names here make the alphabet the *wrong* answer.
+#[test]
+fn a_component_directory_is_ordered_by_the_name_it_is_imported_by() {
+    let krate = Crate::new();
+    krate.write("widgets/mod.rs", "pub mod apex;\npub mod base;\n");
+    krate.write_nested("base", "Base", "Base:\n");
+    krate.write_nested("apex", "Apex", "use crate::widgets::base::Base;\n\nApex:\n");
+    let resolver = Resolver::new(krate.roots());
+    let ordered = order(&discover(&krate.source()).unwrap(), &resolver).unwrap();
+    assert_eq!(
+        names(&ordered, &krate.source()),
+        ["widgets/base/base.nml", "widgets/apex/apex.nml"]
+    );
+}
+
+/// The same build as the flat one, one module deeper: `apex` reads what
+/// `base` declares through the re-export, and each half lands in its own
+/// directory under `OUT_DIR`.
+#[test]
+fn a_build_of_nested_components_reads_through_the_re_export() {
+    let krate = Crate::new();
+    krate.write("widgets/mod.rs", "pub mod apex;\npub mod base;\n");
+    krate.write_nested("base", "Base", "Base:\n    property text: \"\"\n");
+    krate.write_nested(
+        "apex",
+        "Apex",
+        "use crate::widgets::base::Base;\n\n\
+         Apex:\n    property caption: \"hi\"\n\n\
+         \x20   Base:\n        id: a\n        text: parent.caption\n",
+    );
+    let written = krate.build().unwrap();
+    assert_eq!(
+        names(&written, &krate.out()),
+        ["widgets/base/base_nml.rs", "widgets/apex/apex_nml.rs"]
+    );
+    let apex = krate.generated("widgets/apex/apex_nml.rs");
+    assert!(
+        apex.contains("_a_text.bind(move || caption.get())"),
+        "{apex}"
+    );
+}
+
+/// Python had to evict the component's package from `sys.modules`, or a
+/// second build in one process resolved against the class from before it.
+/// Nothing here outlives a build -- each makes its own `Resolver` -- and this
+/// holds that to a second build seeing what the first did not.
+#[test]
+fn a_rebuild_reads_the_component_as_it_now_is() {
+    let krate = Crate::new();
+    krate.write("widgets/mod.rs", "pub mod inner;\n");
+    krate.write(
+        "user.nml",
+        "use crate::widgets::inner::Inner;\n\nUser:\n    Inner:\n        later: 2\n",
+    );
+    krate.write_nested("inner", "Inner", "Inner:\n    property text: \"\"\n");
+    let error = krate.build().unwrap_err().to_string();
+    assert!(error.contains("later"), "{error}");
+    krate.write_nested(
+        "inner",
+        "Inner",
+        "Inner:\n    property text: \"\"\n    property later: 1\n",
+    );
+    krate.build().unwrap();
+    let user = krate.generated("user_nml.rs");
+    assert!(user.contains("_later.set(2);"), "{user}");
+}
+
+/// **A component is a module, never a directory.**
+///
+/// A stale flat `leaf.nml` left beside a `leaf/` directory -- an untracked
+/// copy, or one a move left behind -- would otherwise be what
+/// `use crate::widgets::leaf::Leaf` resolves to, silently.  It is not read:
+/// the import goes through `leaf/mod.rs` to the document inside.
+#[test]
+fn a_flat_document_beside_a_component_directory_is_never_read() {
+    let krate = Crate::new();
+    krate.write("widgets/mod.rs", "pub mod leaf;\n");
+    krate.write("widgets/leaf.nml", "Leaf:\n    property old: 1\n");
+    krate.write_nested("leaf", "Leaf", "Leaf:\n    property new: 1\n");
+    let resolver = Resolver::new(krate.roots());
+    let user = krate.source().join("user.nml");
+    krate.write(
+        "user.nml",
+        "use crate::widgets::leaf::Leaf;\n\nUser:\n    Leaf:\n        new: 2\n",
+    );
+    compile_document(&user, &resolver).unwrap();
+    krate.write(
+        "user.nml",
+        "use crate::widgets::leaf::Leaf;\n\nUser:\n    Leaf:\n        old: 2\n",
+    );
+    let resolver = Resolver::new(krate.roots());
+    let error = compile_document(&user, &resolver).unwrap_err().to_string();
+    assert!(error.contains("old"), "{error}");
+}
+
+/// Every directory under either component library is a component: a
+/// `mod.rs`, and a `.rs` or `.nml` repeating the directory's name -- with no
+/// flat file of that name left beside it.
+///
+/// Without the `mod.rs` the failure is quiet: rustc never compiles the
+/// directory, navml-build still generates its markup, and the symptom is an
+/// unresolved import far from here.
+#[test]
+fn every_component_directory_is_a_module() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for library in ["navml/src/widgets", "navigator/src/widgets"] {
+        let library = workspace.join(library);
+        let mut count = 0;
+        for entry in std::fs::read_dir(&library).unwrap() {
+            let directory = entry.unwrap().path();
+            if !directory.is_dir() {
+                continue;
+            }
+            count += 1;
+            let stem = directory.file_name().unwrap().to_str().unwrap();
+            let shown = directory.display();
+            assert!(directory.join("mod.rs").exists(), "{shown} has no mod.rs");
+            assert!(
+                directory.join(format!("{stem}.rs")).exists()
+                    || directory.join(format!("{stem}.nml")).exists(),
+                "{shown} holds no {stem}.rs or {stem}.nml"
+            );
+            for suffix in [".rs", ".nml"] {
+                let flat = library.join(format!("{stem}{suffix}"));
+                assert!(!flat.exists(), "{} beside {shown}", flat.display());
+            }
+        }
+        assert!(count > 0, "{}", library.display());
+    }
 }

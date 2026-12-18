@@ -12,6 +12,9 @@
 //! | markup only | `field.nml`                | generated whole: `FieldMarkup` and `Field`       |
 //! | both        | `button.nml`, `button.rs`  | `button.rs`'s `Button`, embedding `ButtonMarkup` |
 //!
+//! Each component's files sit in a directory of its own, `widgets/button/`,
+//! beside a `mod.rs` that re-exports the type -- see [`widgets`].
+//!
 //! The build script runs [`navml_build`] over every `.nml` under `src`, and
 //! writes `<stem>_nml.rs` into `OUT_DIR`, where the module beside the
 //! document `include!`s it: generated code is never checked in, so it cannot

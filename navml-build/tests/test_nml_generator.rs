@@ -19,12 +19,20 @@ fn navml_source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../navml/src")
 }
 
+/// One file of a shipped component.
+///
+/// A component is a directory whose files repeat its name, so every path in
+/// here goes through this rather than being spelled out -- the next layout
+/// question then has one place to answer.
+fn shipped(stem: &str, suffix: &str) -> PathBuf {
+    navml_source().join(format!("widgets/{stem}/{stem}{suffix}"))
+}
+
 /// Generate one of the documents the repository ships.
 fn build(stem: &str) -> String {
     let source = navml_source();
     let resolver = Resolver::new(vec![Root::new(&["crate", "navml"], &source, "crate")]);
-    compile_document(&source.join(format!("widgets/{stem}.nml")), &resolver)
-        .unwrap_or_else(|error| panic!("{error}"))
+    compile_document(&shipped(stem, ".nml"), &resolver).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// Generate one document written inline, in a crate that uses navml.
@@ -349,8 +357,7 @@ fn a_compound_assignment_reads_and_writes_the_cell() {
 #[test]
 fn every_line_reference_points_at_a_real_line() {
     for stem in SHIPPED {
-        let document =
-            std::fs::read_to_string(navml_source().join(format!("widgets/{stem}.nml"))).unwrap();
+        let document = std::fs::read_to_string(shipped(stem, ".nml")).unwrap();
         let lines: Vec<&str> = document.lines().collect();
         let marker = format!("// {stem}.nml:");
         let generated = build(stem);

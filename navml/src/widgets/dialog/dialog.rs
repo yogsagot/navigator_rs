@@ -32,7 +32,7 @@ use crate::widgets::button::ClickEvent;
 /// The markup half, generated from `dialog.nml`, in its own module; see
 /// `button.rs`.
 mod dialog_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/dialog_nml.rs"));
+    include!(concat!(env!("OUT_DIR"), "/widgets/dialog/dialog_nml.rs"));
 }
 
 pub use dialog_nml::{DialogEvents, DialogMarkup};

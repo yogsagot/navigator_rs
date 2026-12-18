@@ -15,7 +15,10 @@ use crate::widgets::Button;
 /// The markup half, generated from `framed_button.nml`, in its own module;
 /// see `button.rs`.
 mod framed_button_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/framed_button_nml.rs"));
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/framed_button/framed_button_nml.rs"
+    ));
 }
 
 pub use framed_button_nml::FramedButtonMarkup;

@@ -309,10 +309,21 @@ impl Resolver {
         for segment in &module.segments {
             base.push(segment);
         }
-        (
-            base.with_extension("nml"),
-            vec![base.with_extension("rs"), base.join("mod.rs")],
-        )
+        // **A component is a module, never a directory.**  Rust reads a
+        // module from `button.rs` or from `button/mod.rs`, and the second is
+        // the component directory whose `mod.rs` only re-exports -- so a flat
+        // `button.nml` beside `button/` is stale (an untracked copy, or one a
+        // move left behind), and reading it would resolve every
+        // `use crate::widgets::button::Button` against markup from before the
+        // move, with no error.  Such a module's markup is looked for inside
+        // the directory, as `mod.nml`, which no document is named; the
+        // re-export is then followed to the real one.
+        let markup = if base.join("mod.rs").exists() {
+            base.join("mod.nml")
+        } else {
+            base.with_extension("nml")
+        };
+        (markup, vec![base.with_extension("rs"), base.join("mod.rs")])
     }
 
     /// Whether `module` has any file.
@@ -409,7 +420,8 @@ impl Resolver {
         if markup.exists() {
             return Some(markup);
         }
-        // A re-export, `pub use button::Button;` in `widgets/mod.rs`: one
+        // A re-export, `pub use button::Button;` in `widgets/button/mod.rs`
+        // or `widgets/mod.rs`: one
         // step, which is what a build needs to order the documents.
         let source = sources.iter().find(|path| path.exists())?;
         let source = SourceFile::read(source).ok().flatten()?;
@@ -488,7 +500,8 @@ impl Resolver {
         if let Some(found) = source.component(name) {
             return Ok(self.rust_only(name, found, &source, module));
         }
-        // A re-export -- `pub use button::Button;` in `widgets/mod.rs` -- is
+        // A re-export -- `pub use button::Button;` in a component
+        // directory's `mod.rs`, or in `widgets/mod.rs` -- is
         // followed to where the type really is.
         if let Some((path, _)) = source.imports.get(name)
             && depth < 16

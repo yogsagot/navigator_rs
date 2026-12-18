@@ -206,15 +206,27 @@ fn a_framed_button_paints_its_frame_under_both_levels_children() {
 
 const MARKUP_HALVES: [&str; 5] = ["field", "label", "button", "framed_button", "dialog"];
 
-/// A file of `src/widgets`, or -- for a `*_nml.rs` -- what the build script
-/// generated from one into `OUT_DIR`.
-fn widget_file(name: &str) -> String {
-    let directory = if name.ends_with("_nml.rs") {
-        std::path::Path::new(env!("OUT_DIR")).join("widgets")
+/// One file of a shipped component: `src/widgets/<stem>/<stem><suffix>`, or
+/// -- for `_nml.rs` -- what the build script generated from one into
+/// `OUT_DIR`, at the same relative path.
+///
+/// A component is a directory whose files repeat its name, so every path in
+/// here goes through this rather than being spelled out -- the next layout
+/// question then has one place to answer.
+fn shipped(stem: &str, suffix: &str) -> std::path::PathBuf {
+    let base = if suffix == "_nml.rs" {
+        std::path::PathBuf::from(env!("OUT_DIR"))
     } else {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
     };
-    let path = directory.join(name);
+    base.join("widgets")
+        .join(stem)
+        .join(format!("{stem}{suffix}"))
+}
+
+/// The text of [`shipped`]`(stem, suffix)`.
+fn widget_file(stem: &str, suffix: &str) -> String {
+    let path = shipped(stem, suffix);
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
@@ -224,10 +236,7 @@ fn widget_file(name: &str) -> String {
 /// exists because a build has to order a cold build by the import graph
 /// without compiling anything, and a document's lines are what that reads.
 fn imports_of_markup(component: &str) -> Vec<String> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/widgets")
-        .join(format!("{component}.nml"));
-    imports_of(&path)
+    imports_of(&shipped(component, ".nml"))
         .unwrap_or_else(|error| panic!("{error}"))
         .into_iter()
         .map(|line| line.source)
@@ -250,7 +259,7 @@ fn imports_of_generated(source: &str) -> Vec<String> {
 fn the_markup_imports_what_its_generated_half_imports() {
     for component in MARKUP_HALVES {
         let markup = imports_of_markup(component);
-        let generated = imports_of_generated(&widget_file(&format!("{component}_nml.rs")));
+        let generated = imports_of_generated(&widget_file(component, "_nml.rs"));
         assert_eq!(markup, generated, "{component}");
     }
 }
@@ -262,7 +271,7 @@ fn the_markup_imports_what_its_generated_half_imports() {
 #[test]
 fn the_generator_s_machinery_binds_no_names() {
     for component in MARKUP_HALVES {
-        let generated = widget_file(&format!("{component}_nml.rs"));
+        let generated = widget_file(component, "_nml.rs");
         assert!(generated.contains("::navkit::"), "{component}");
         for line in imports_of_generated(&generated) {
             assert!(!line.contains("navkit"), "{component}: {line}");
@@ -276,9 +285,9 @@ fn the_generator_s_machinery_binds_no_names() {
 #[test]
 fn every_markup_line_reference_points_at_a_real_line() {
     for component in MARKUP_HALVES {
-        let markup = widget_file(&format!("{component}.nml"));
+        let markup = widget_file(component, ".nml");
         let lines: Vec<&str> = markup.lines().collect();
-        let generated = widget_file(&format!("{component}_nml.rs"));
+        let generated = widget_file(component, "_nml.rs");
         let marker = format!("// {component}.nml:");
         let mut found = 0;
         for reference in generated.split(&marker).skip(1) {
@@ -307,12 +316,21 @@ fn every_markup_line_reference_points_at_a_real_line() {
 fn every_document_is_generated_at_build_time() {
     let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets");
     let out = std::path::Path::new(env!("OUT_DIR")).join("widgets");
+    // One level down: a component is a directory.
     let stems = |directory: &std::path::Path, suffix: &str| {
-        let mut found: Vec<String> = std::fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter_map(|name| name.strip_suffix(suffix).map(str::to_string))
-            .collect();
+        let mut found: Vec<String> = Vec::new();
+        for component in std::fs::read_dir(directory).unwrap() {
+            let component = component.unwrap().path();
+            if !component.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(&component).unwrap() {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                if let Some(stem) = name.strip_suffix(suffix) {
+                    found.push(stem.to_string());
+                }
+            }
+        }
         found.sort();
         found
     };
@@ -325,7 +343,7 @@ fn every_document_is_generated_at_build_time() {
         "a generated half is checked in"
     );
     for component in MARKUP_HALVES {
-        let generated = widget_file(&format!("{component}_nml.rs"));
+        let generated = widget_file(component, "_nml.rs");
         assert!(
             generated.starts_with("// navml: generated\n"),
             "{component}"
@@ -337,7 +355,7 @@ fn every_document_is_generated_at_build_time() {
 /// else to put in it.
 #[test]
 fn a_markup_only_component_is_its_generated_half() {
-    let generated = widget_file("field_nml.rs");
+    let generated = widget_file("field", "_nml.rs");
     assert!(generated.contains("pub struct Field {"));
     assert!(generated.contains("impl ::navkit::Widget for Field {"));
     let mut tree = Tree::new();
@@ -522,8 +540,8 @@ fn the_stub_is_on_the_generated_half_and_the_override_on_the_other() {
     assert!(!awaited(Bare.on_ok_click(id, &mut tree, &event)));
     assert!(!awaited(Bare.on_cancel_click(id, &mut tree, &event)));
 
-    let generated = widget_file("dialog_nml.rs");
-    let handwritten = widget_file("dialog.rs");
+    let generated = widget_file("dialog", "_nml.rs");
+    let handwritten = widget_file("dialog", ".rs");
     assert!(generated.contains("async fn on_cancel_click("));
     assert!(!handwritten.contains("fn on_cancel_click("));
     assert!(generated.contains("async fn on_ok_click("));
@@ -538,7 +556,7 @@ impl DialogEvents for Bare {}
 /// left to check is the source.
 #[test]
 fn an_explicit_markup_handler_suppresses_the_convention() {
-    let generated = widget_file("dialog_nml.rs");
+    let generated = widget_file("dialog", "_nml.rs");
     assert!(!generated.contains("fn on_info_"));
     assert!(generated.contains("root.show_info(event).await"));
 }
@@ -560,7 +578,7 @@ fn a_markup_handler_consumes_whatever_its_body_returns() {
 /// is that every stub the generated half declares is one.
 #[test]
 fn every_generated_handler_is_async() {
-    let generated = widget_file("dialog_nml.rs");
+    let generated = widget_file("dialog", "_nml.rs");
     let handlers: Vec<&str> = generated
         .lines()
         .map(str::trim)
@@ -581,14 +599,14 @@ fn every_generated_handler_is_async() {
 /// is the question the generator is specified to ask.
 #[test]
 fn the_markup_names_every_composed_handler_the_rust_half_defines() {
-    let markup = widget_file("dialog.nml");
+    let markup = widget_file("dialog", ".nml");
     let ids: Vec<&str> = markup
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("id: "))
         .collect();
     assert_eq!(ids, ["message", "ok", "cancel", "info"]);
 
-    let source = widget_file("dialog.rs");
+    let source = widget_file("dialog", ".rs");
     let composed: Vec<&str> = source
         .split("async fn on_")
         .skip(1)

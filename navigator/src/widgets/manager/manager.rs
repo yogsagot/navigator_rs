@@ -25,7 +25,7 @@ use crate::widgets::panel::Panel;
 /// the key bar's -- which is no mistake in either half.
 #[allow(dead_code)]
 mod manager_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/manager_nml.rs"));
+    include!(concat!(env!("OUT_DIR"), "/widgets/manager/manager_nml.rs"));
 }
 
 pub use manager_nml::ManagerMarkup;

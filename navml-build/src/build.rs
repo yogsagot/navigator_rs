@@ -12,9 +12,9 @@
 //! let roots = vec![Root::new(&["crate", "navml"], &source, "crate")];
 //! navml_build::build::generate_directory(&source, Path::new(&env::var("OUT_DIR")?), roots)?;
 //!
-//! // src/widgets/button.rs
+//! // src/widgets/button/button.rs
 //! mod button_nml {
-//!     include!(concat!(env!("OUT_DIR"), "/widgets/button_nml.rs"));
+//!     include!(concat!(env!("OUT_DIR"), "/widgets/button/button_nml.rs"));
 //! }
 //! ```
 //!

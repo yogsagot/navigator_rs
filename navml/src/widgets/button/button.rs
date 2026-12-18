@@ -17,7 +17,7 @@ use crate::component::Component;
 /// `button_nml.py` is, so the document's `use` lines -- copied into it verbatim
 /// -- cannot collide with this file's.
 mod button_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/button_nml.rs"));
+    include!(concat!(env!("OUT_DIR"), "/widgets/button/button_nml.rs"));
 }
 
 pub use button_nml::ButtonMarkup;

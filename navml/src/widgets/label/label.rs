@@ -14,7 +14,7 @@ use crate::component::Component;
 /// The markup half, generated from `label.nml`, in its own module; see
 /// `button.rs`.
 mod label_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/label_nml.rs"));
+    include!(concat!(env!("OUT_DIR"), "/widgets/label/label_nml.rs"));
 }
 
 pub use label_nml::LabelMarkup;

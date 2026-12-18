@@ -30,11 +30,18 @@ use navml_build::resolve::{Resolver, Root};
 
 const SHIPPED: [&str; 4] = ["label", "button", "framed_button", "dialog"];
 
+/// One file of a shipped component, `button.nml` being
+/// `navml/src/widgets/button/button.nml`.
+///
+/// A component is a directory whose files repeat its name, so the paths in
+/// here go through this rather than being spelled out.
 fn widget(name: &str) -> PathBuf {
+    let stem = name.split('.').next().unwrap();
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../navml/src/widgets")
         .canonicalize()
         .unwrap()
+        .join(stem)
         .join(name)
 }
 
@@ -142,7 +149,10 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
 /// handler is named after, which is why the block carries its own.
 #[test]
 fn the_generated_half_cites_lines_the_parser_found() {
-    let source = widget("..").canonicalize().unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../navml/src")
+        .canonicalize()
+        .unwrap();
     let resolver = Resolver::new(vec![Root::new(&["crate", "navml"], &source, "crate")]);
     for component in ["field", "label", "button", "framed_button", "dialog"] {
         let document = parse_file(&widget(&format!("{component}.nml"))).unwrap();

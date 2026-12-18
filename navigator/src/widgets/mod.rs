@@ -1,7 +1,9 @@
 //! The file manager's own widgets.
 //!
-//! Python's `navigator/widgets` package: the screens `nav` paints, one module
-//! each, moved out of the entry point.  Python's reason is that a widget a
+//! Python's `navigator/widgets` package: the screens `nav` paints, one
+//! directory each, moved out of the entry point -- a component is a
+//! directory here as in navml (see `navml::widgets`), and `panel/` re-exports
+//! `DirEntry` beside `Panel`.  Python's reason is that a widget a
 //! document names has to be importable by its own name, and `__main__` is
 //! not; Rust's is the same in its own terms -- a `use` line in `manager.nml`
 //! names a module path, which a build script can follow to the source.

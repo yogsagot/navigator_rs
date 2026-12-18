@@ -9,9 +9,14 @@ use std::path::PathBuf;
 
 use navml_build::source::{FieldKind, SourceFile};
 
+/// One file of a shipped component, `button.rs` being
+/// `navml/src/widgets/button/button.rs`: a component is a directory whose
+/// files repeat its name.
 fn widget(name: &str) -> PathBuf {
+    let stem = name.split('.').next().unwrap();
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../navml/src/widgets")
+        .join(stem)
         .join(name)
 }
 
