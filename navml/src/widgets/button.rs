@@ -5,11 +5,11 @@
 //! `button.caption` read as the component's own, the way Python's rebased
 //! class inherits them.
 
-use navkit::events::KeyEvent;
+use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseEvent};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
 use navkit::widget::Geometry;
-use navkit::{Frame, Tree, Widget, WidgetId};
+use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 /// The markup half, generated from `button.nml`.  Its own module, as Python's
 /// `button_nml.py` is, so the document's `use` lines -- copied into it verbatim
@@ -20,12 +20,37 @@ mod button_nml {
 
 pub use button_nml::ButtonMarkup;
 
+/// The button was pressed, by whichever route.
+///
+/// Declared here, beside the widget that emits it, rather than in navkit:
+/// navkit knows about terminal input and nothing a widget *means*.  The
+/// handler name derives from the type -- `ClickEvent` -> `on_click` -- so
+/// nothing is registered anywhere.
+///
+/// Carrying no fields is what lets two routes raise the same event: a mouse
+/// press and a keypress are the same click to whoever is listening, and the
+/// button is what knows they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClickEvent;
+
+impl CustomEvent for ClickEvent {}
+
 /// A pressable box.
+///
+/// The worked example of a component with an event of its own: two input
+/// routes, one thing they both mean.  Enter and Space arrive as keys and a
+/// left press arrives by position, and neither is what a listener cares
+/// about -- so both go through [`Button::press`], which emits one
+/// [`ClickEvent`].  A document using a Button writes `on_click:` and never
+/// learns which route fired.
 pub struct Button {
     pub markup: ButtonMarkup,
-    /// Held down for as long as the key that pressed it is being handled.  A
-    /// real one will be a signal, which navkit does not have yet.
-    pub pressed: Reactive<bool>,
+    /// Whether the button responds at all.  A *state*, so it is reactive
+    /// rather than an event -- the division the whole event mechanism rests
+    /// on: reactive values carry what a thing *is*, an event carries what
+    /// just *happened*.  Declared in this half rather than the markup's
+    /// because nothing in `button.nml` reads it.
+    pub enabled: Reactive<bool>,
 }
 
 impl std::ops::Deref for Button {
@@ -56,12 +81,16 @@ impl Button {
         markup.text.set(text.to_string());
         Button {
             markup,
-            pressed: Reactive::new(false).named("Button.pressed"),
+            enabled: Reactive::new(true).named("Button.enabled"),
         }
     }
 
-    pub fn press(&self) {
-        self.pressed.update(|pressed| !pressed);
+    /// Emit the click.  False if disabled, or if nothing claimed it.
+    pub async fn press(&mut self, id: WidgetId, tree: &mut Tree) -> bool {
+        if !self.enabled.get() {
+            return false;
+        }
+        self.emit(id, tree, ClickEvent).await
     }
 }
 
@@ -70,12 +99,39 @@ impl Widget for Button {
         self.markup.layout(width, height);
     }
 
-    fn on_key(&mut self, _id: WidgetId, _tree: &mut Tree, event: &KeyEvent) -> bool {
-        if event.matches(&["enter", "space"]) {
-            self.press();
-            return true;
-        }
-        false
+    fn on_key<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            if event.matches(&["enter", "space"]) {
+                return self.press(id, tree).await;
+            }
+            false
+        })
+    }
+
+    fn on_mouse<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            if event.action == MouseAction::Press && event.button == MouseButton::Left {
+                return self.press(id, tree).await;
+            }
+            false
+        })
+    }
+
+    /// What this widget emits, read through [`navkit::events::emitted`]: the
+    /// public surface navml's generator checks an `on_click:` line against,
+    /// and what a reader sees without reading [`Button::press`].
+    fn emits(&self) -> Vec<EventType> {
+        vec![EventType::of::<ClickEvent>()]
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {

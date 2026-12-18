@@ -32,11 +32,13 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
-use crate::events::{CustomEvent, KeyEvent, MountEvent, MouseEvent, UnmountEvent};
+use crate::events::{CustomEvent, EventType, KeyEvent, MouseEvent};
 use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
 use crate::reactive::{Computed, Effect, Reactive, effect, revision};
 use crate::screen::Surface;
@@ -641,14 +643,33 @@ pub trait Widget: Any {
         tree.default_layout(id, width, height);
     }
 
-    /// Handle a key press.  Return true to stop it propagating.
-    fn on_key(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &KeyEvent) -> bool {
-        false
+    /// Handle a key press.  Resolve to true to stop it propagating.
+    ///
+    /// Every handler is asynchronous, as Python's `async def on_*` are: it
+    /// returns a [`Handled`] future the dispatch awaits, so a handler may
+    /// await -- a timer, a child process, a dialog's answer -- without
+    /// blocking the loop's other work.  It still cannot cause a repaint
+    /// mid-batch: frames are painted only between batches.  A handler with
+    /// nothing to await answers with [`handled`].  Python refuses a
+    /// synchronous `on_*` when the class is created; here the return type
+    /// does, at `cargo build`.
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(false)
     }
 
-    /// Handle a mouse action.  Return true to stop it propagating.
-    fn on_mouse(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &MouseEvent) -> bool {
-        false
+    /// Handle a mouse action.  Resolve to true to stop it propagating.
+    fn on_mouse<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a MouseEvent,
+    ) -> Handled<'a> {
+        handled(false)
     }
 
     /// Where the terminal's cursor belongs, in this widget's coordinates.
@@ -669,45 +690,70 @@ pub trait Widget: Any {
     /// geometry is settled.  It is also **where effects belong** for a widget
     /// that can be removed and put back, registered with [`Tree::effect`],
     /// because unmounting disposes them.
-    fn on_mount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &MountEvent) {}
+    ///
+    /// **Not an `on_*` handler, and synchronous**, which is forced rather
+    /// than chosen: it runs from [`Tree::add`], which a constructor calls,
+    /// and a constructor cannot await.  It takes no event for the same
+    /// reason it is not called `on_mount`: nothing is being dispatched, the
+    /// tree is telling a widget where it now is.
+    fn mounted(&mut self, _id: WidgetId, _tree: &mut Tree) {}
 
     /// Called before this widget leaves the displayed tree: still parented,
     /// still sized, still reachable.  Anything outside the reactive graph --
     /// a subprocess, an open file, a timer -- is released here; the effects
     /// registered with [`Tree::effect`] are the tree's to dispose.
-    fn on_unmount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &UnmountEvent) {}
+    /// Synchronous and eventless, for the reasons [`Widget::mounted`] gives.
+    fn unmounting(&mut self, _id: WidgetId, _tree: &mut Tree) {}
 
-    /// Handle an announcement -- a widget's own event, travelling up from the
-    /// widget that raised it; see [`Tree::announce`].  Tell event types apart
-    /// with `event.downcast_ref::<ClickEvent>()`.  Return true to claim it.
-    fn on_custom_event(
-        &mut self,
+    /// Handle a widget's own event, travelling up from the widget that
+    /// raised it; see [`Tree::emit`].  Tell event types apart with
+    /// `event.downcast_ref::<ClickEvent>()`.  Resolve to true to claim it.
+    fn on_custom_event<'a>(
+        &'a mut self,
         _id: WidgetId,
-        _tree: &mut Tree,
-        _event: &dyn CustomEvent,
-    ) -> bool {
-        false
+        _tree: &'a mut Tree,
+        _event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        handled(false)
     }
 
-    /// Announce `event` from inside one of this widget's own methods: offer it
+    /// The event types this widget emits, as its own declaration -- read
+    /// through [`crate::events::emitted`], which adds what [`Widget::base`]
+    /// emits, so a derived component names only what it adds.  It is the
+    /// component's public surface: what a reader, a test and navml's code
+    /// generator ask instead of hunting for [`Widget::emit`] calls.  Widgets
+    /// that emit nothing of their own say nothing.
+    fn emits(&self) -> Vec<EventType> {
+        Vec::new()
+    }
+
+    /// The component this one is built on, if it embeds one -- navml's
+    /// derived component holds its base (`FramedButtonMarkup { base: Button,
+    /// .. }`).  What Python finds in the class's MRO; read by
+    /// [`crate::events::emitted`].
+    fn base(&self) -> Option<&dyn Widget> {
+        None
+    }
+
+    /// Emit `event` from inside one of this widget's own methods: offer it
     /// to this widget first -- an assigned handler, then
-    /// [`Widget::on_custom_event`] -- and then up the tree, as
-    /// [`Tree::announce`] does.  Python's `self.announce(event)`; a widget
-    /// calling `tree.announce(id, ..)` from its own method would be skipped,
-    /// being busy.
-    fn announce<E: CustomEvent>(&mut self, id: WidgetId, tree: &mut Tree, event: E) -> bool
+    /// [`Widget::on_custom_event`] -- and then up the tree, as [`Tree::emit`]
+    /// does.  Python's `await self.emit(event)`; a widget calling
+    /// `tree.emit(id, ..)` from its own method would be skipped, being busy.
+    #[allow(async_fn_in_trait)]
+    async fn emit<E: CustomEvent>(&mut self, id: WidgetId, tree: &mut Tree, event: E) -> bool
     where
         Self: Sized,
     {
         let kind = TypeId::of::<E>();
         if let Some(handler) = tree.nodes[id].handlers.get(&kind).cloned() {
-            if handler(tree, &event) {
+            if handler(tree, &event).await {
                 return true;
             }
-        } else if self.on_custom_event(id, tree, &event) {
+        } else if self.on_custom_event(id, tree, &event).await {
             return true;
         }
-        tree.announce_above(id, event)
+        tree.emit_above(id, event).await
     }
 
     /// The names a stylesheet type selector matches this widget by, most
@@ -717,6 +763,62 @@ pub trait Widget: Any {
     fn type_names(&self) -> Vec<&'static str> {
         vec![short_type_name(std::any::type_name::<Self>())]
     }
+}
+
+/// What an event handler returns: a future resolving to whether it claimed
+/// the event.  Boxed, because [`Widget`] is used as `dyn Widget` and a trait
+/// object cannot have native `async fn`s; local, because the loop runs on one
+/// thread and the reactive state a handler touches is thread-local.
+///
+/// A handler that awaits writes its body as `Box::pin(async move { .. })`;
+/// one with nothing to await answers with [`handled`]:
+///
+/// ```
+/// use navkit::{Handled, KeyEvent, Tree, Widget, WidgetId, handled};
+///
+/// struct Quiet;
+///
+/// impl Widget for Quiet {
+///     fn on_key<'a>(&'a mut self, _: WidgetId, _: &'a mut Tree, event: &'a KeyEvent) -> Handled<'a> {
+///         handled(event.matches(&["escape"]))
+///     }
+/// }
+/// ```
+///
+/// Python refuses a synchronous `on_*` when the class is created; here it
+/// does not compile:
+///
+/// ```compile_fail,E0053
+/// use navkit::{KeyEvent, Tree, Widget, WidgetId};
+///
+/// struct Slow;
+///
+/// impl Widget for Slow {
+///     fn on_key(&mut self, _: WidgetId, _: &mut Tree, _: &KeyEvent) -> bool {
+///         false
+///     }
+/// }
+/// ```
+///
+/// Nor does a synchronous handler assigned onto one widget, which Python can
+/// only catch when it is first called:
+///
+/// ```compile_fail,E0308
+/// use navkit::{CustomEvent, Frame, Tree, Container};
+///
+/// #[derive(Debug)]
+/// struct ClickEvent;
+/// impl CustomEvent for ClickEvent {}
+///
+/// let mut tree = Tree::new();
+/// let button = tree.insert(Container, Frame::default());
+/// tree.set_handler::<ClickEvent, _>(button, |_tree, _event| true);
+/// ```
+pub type Handled<'a> = Pin<Box<dyn Future<Output = bool> + 'a>>;
+
+/// A handler's answer when it has nothing to await.
+pub fn handled<'a>(claimed: bool) -> Handled<'a> {
+    Box::pin(std::future::ready(claimed))
 }
 
 /// A widget with no behaviour of its own: a container.
@@ -758,8 +860,18 @@ impl Node {
 
 /// A handler assigned onto one widget, for one [`CustomEvent`] type.  It is
 /// handed the tree, as a widget's own methods are, since a handler closes
-/// over ids rather than over the widgets themselves.
-type Handler = Rc<dyn Fn(&mut Tree, &dyn CustomEvent) -> bool>;
+/// over ids rather than over the widgets themselves; and it is asynchronous,
+/// as every handler is.
+type Handler = Rc<dyn for<'a> Fn(&'a mut Tree, &'a dyn CustomEvent) -> Handled<'a>>;
+
+/// Fixes a closure's signature as a [`Handler`]'s: a closure handed straight
+/// to `Rc::new` would not be inferred higher-ranked.
+fn as_handler<F>(handler: F) -> F
+where
+    F: for<'a> Fn(&'a mut Tree, &'a dyn CustomEvent) -> Handled<'a>,
+{
+    handler
+}
 
 /// The arena all widgets live in.
 pub struct Tree {
@@ -776,7 +888,7 @@ pub struct Tree {
     /// application from its terminal; Unicode until then.
     glyphs: Reactive<u8>,
     /// Announcements that reached the root unclaimed, waiting for the
-    /// application; see [`Tree::announce`].
+    /// application; see [`Tree::emit`].
     unclaimed: Vec<Rc<dyn CustomEvent>>,
     /// The widget keys are sent to, or `None` while nothing holds the
     /// keyboard.  Observable, as Python's `Application.focused` is.
@@ -1063,6 +1175,49 @@ impl Tree {
         Some(result)
     }
 
+    /// Lift the widget `id` out of the arena while one of its handlers runs
+    /// -- which may await, so the lift lasts across those awaits.  `None` if
+    /// it is busy already.  Put it back with [`Tree::restore_widget`].
+    fn lift_widget(&mut self, id: WidgetId) -> Option<Box<dyn Widget>> {
+        self.nodes.get_mut(id)?.behaviour.take()
+    }
+
+    fn restore_widget(&mut self, id: WidgetId, widget: Box<dyn Widget>) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.behaviour = Some(widget);
+        }
+    }
+
+    /// Await `id`'s [`Widget::on_key`]; false if it is busy.
+    async fn offer_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+        let Some(mut widget) = self.lift_widget(id) else {
+            return false;
+        };
+        let claimed = widget.on_key(id, self, event).await;
+        self.restore_widget(id, widget);
+        claimed
+    }
+
+    /// Await `id`'s [`Widget::on_mouse`]; false if it is busy.
+    async fn offer_mouse(&mut self, id: WidgetId, event: &MouseEvent) -> bool {
+        let Some(mut widget) = self.lift_widget(id) else {
+            return false;
+        };
+        let claimed = widget.on_mouse(id, self, event).await;
+        self.restore_widget(id, widget);
+        claimed
+    }
+
+    /// Await `id`'s [`Widget::on_custom_event`]; false if it is busy.
+    async fn offer_custom(&mut self, id: WidgetId, event: &dyn CustomEvent) -> bool {
+        let Some(mut widget) = self.lift_widget(id) else {
+            return false;
+        };
+        let claimed = widget.on_custom_event(id, self, event).await;
+        self.restore_widget(id, widget);
+        claimed
+    }
+
     // -- painting -----------------------------------------------------------
 
     /// True if something changed since the last frame: a repaint was asked
@@ -1139,9 +1294,7 @@ impl Tree {
         }
     }
 
-    // -- events -------------------------------------------------------------
-
-    // -- announcing ---------------------------------------------------------
+    // -- emitting -----------------------------------------------------------
 
     /// Offer `event` to `id`, then its ancestors, then the application.
     ///
@@ -1155,27 +1308,27 @@ impl Tree {
     /// event's type is offered it, and otherwise
     /// [`Widget::on_custom_event`]; one declaring neither declines, so a new
     /// event type needs no stub anywhere.  A widget whose own method is
-    /// running -- the one announcing, usually -- is busy, and offers only an
-    /// assigned handler: [`Widget::announce`] is how it offers itself first.
+    /// running -- the one emitting, usually -- is busy, and offers only an
+    /// assigned handler: [`Widget::emit`] is how it offers itself first.
     ///
     /// Python's walk ends at the application and its answer is part of the
     /// return value.  A widget's methods have the tree but not the
-    /// application, so here the answer is the tree's: an announcement that
-    /// reaches the root unclaimed is queued, and the application offers it to
+    /// application, so here the answer is the tree's: an event that reaches
+    /// the root unclaimed is queued, and the application offers it to
     /// [`crate::Hooks::on_custom_event`] as soon as the current dispatch
     /// returns, before the next frame.  One from a widget outside the
-    /// displayed tree announces into nothing, as Python's detached widget
-    /// does.
-    pub fn announce(&mut self, id: WidgetId, event: impl CustomEvent) -> bool {
-        self.announce_shared(id, Rc::new(event))
+    /// displayed tree is emitted into nothing, as Python's detached widget's
+    /// is.
+    pub async fn emit(&mut self, id: WidgetId, event: impl CustomEvent) -> bool {
+        self.emit_shared(id, Rc::new(event)).await
     }
 
-    /// [`Tree::announce`] starting at `id`'s parent: what a widget calls once
-    /// it has declined its own event; see [`Widget::announce`].
-    pub fn announce_above(&mut self, id: WidgetId, event: impl CustomEvent) -> bool {
+    /// [`Tree::emit`] starting at `id`'s parent: what a widget calls once it
+    /// has declined its own event; see [`Widget::emit`].
+    pub async fn emit_above(&mut self, id: WidgetId, event: impl CustomEvent) -> bool {
         let event: Rc<dyn CustomEvent> = Rc::new(event);
         match self.nodes[id].parent {
-            Some(parent) => self.announce_shared(parent, event),
+            Some(parent) => self.emit_shared(parent, event).await,
             None => {
                 self.queue_if_displayed(id, event);
                 false
@@ -1183,18 +1336,14 @@ impl Tree {
         }
     }
 
-    fn announce_shared(&mut self, id: WidgetId, event: Rc<dyn CustomEvent>) -> bool {
+    async fn emit_shared(&mut self, id: WidgetId, event: Rc<dyn CustomEvent>) -> bool {
         let kind = (&*event as &dyn Any).type_id();
         let mut current = id;
         loop {
             let handler = self.nodes[current].handlers.get(&kind).cloned();
             let claimed = match handler {
-                Some(handler) => handler(self, &*event),
-                None => self
-                    .with_widget(current, |widget, tree| {
-                        widget.on_custom_event(current, tree, &*event)
-                    })
-                    .unwrap_or(false),
+                Some(handler) => handler(self, &*event).await,
+                None => self.offer_custom(current, &*event).await,
             };
             if claimed {
                 return true;
@@ -1216,7 +1365,7 @@ impl Tree {
         }
     }
 
-    /// The announcements no widget claimed, oldest first, for the
+    /// The emitted events no widget claimed, oldest first, for the
     /// application.
     pub fn take_unclaimed(&mut self) -> Vec<Rc<dyn CustomEvent>> {
         std::mem::take(&mut self.unclaimed)
@@ -1226,22 +1375,26 @@ impl Tree {
     /// [`Widget::on_custom_event`] for that type.
     ///
     /// What a markup handler compiles to -- Python assigns a one-argument
-    /// callable onto the instance under the event's handler name.  Assigning
+    /// function onto the instance under the event's handler name.  Assigning
     /// again replaces it.
     ///
     /// The handler gets the tree as well as the event: Python's closes over
     /// its widget, which reaches everything; a Rust one closes over ids,
-    /// which need the tree to mean anything.
-    pub fn set_handler<E: CustomEvent>(
-        &mut self,
-        id: WidgetId,
-        handler: impl Fn(&mut Tree, &E) -> bool + 'static,
-    ) {
-        let handler: Handler = Rc::new(move |tree: &mut Tree, event: &dyn CustomEvent| {
-            event
-                .downcast_ref::<E>()
-                .is_some_and(|event| handler(tree, event))
-        });
+    /// which need the tree to mean anything.  It is asynchronous, as every
+    /// handler is: it returns a [`Handled`], [`handled`] when it has nothing
+    /// to await.  Python checks an assigned handler is `async def` when it is
+    /// called; the closure's type checks it here.
+    pub fn set_handler<E, F>(&mut self, id: WidgetId, handler: F)
+    where
+        E: CustomEvent,
+        F: for<'a> Fn(&'a mut Tree, &'a E) -> Handled<'a> + 'static,
+    {
+        let handler: Handler = Rc::new(as_handler(move |tree, event| {
+            match event.downcast_ref::<E>() {
+                Some(event) => handler(tree, event),
+                None => handled(false),
+            }
+        }));
         self.nodes[id].handlers.insert(TypeId::of::<E>(), handler);
     }
 
@@ -1271,7 +1424,7 @@ impl Tree {
     /// Mount `id` and then everything under it.
     ///
     /// Parents first, so a child's handler finds every ancestor already
-    /// mounted, and depth-first in child order so the tree is announced in
+    /// mounted, and depth-first in child order so the tree is visited in
     /// the order it is written.  A modal is registered *before* its own
     /// handler runs, so the handler already sees it holding the input.
     fn mount_tree(&mut self, id: WidgetId) {
@@ -1283,9 +1436,7 @@ impl Tree {
             let restore = self.focused.get_untracked();
             self.modals.push((id, restore));
         }
-        self.deliver(id, MountEvent, |widget, id, tree, event| {
-            widget.on_mount(id, tree, event);
-        });
+        self.with_widget(id, |widget, tree| widget.mounted(id, tree));
         for child in self.nodes[id].children.clone() {
             self.mount_tree(child);
         }
@@ -1303,9 +1454,7 @@ impl Tree {
         for child in self.nodes[id].children.clone().into_iter().rev() {
             self.unmount(child);
         }
-        self.deliver(id, UnmountEvent, |widget, id, tree, event| {
-            widget.on_unmount(id, tree, event);
-        });
+        self.with_widget(id, |widget, tree| widget.unmounting(id, tree));
         self.dispose_effects(id);
         self.nodes[id].mounted = false;
         // Last, and while the widget is still attached: releasing the input
@@ -1313,21 +1462,6 @@ impl Tree {
         // be reachable.
         if self.nodes[id].geometry.modal.get_untracked() {
             self.pop_modal(id);
-        }
-    }
-
-    /// Give `event` to `id`: an assigned handler for its type if there is
-    /// one, otherwise `method` on the widget itself.
-    fn deliver<E: CustomEvent>(
-        &mut self,
-        id: WidgetId,
-        event: E,
-        method: impl FnOnce(&mut dyn Widget, WidgetId, &mut Tree, &E),
-    ) {
-        if let Some(handler) = self.nodes[id].handlers.get(&TypeId::of::<E>()).cloned() {
-            handler(self, &event);
-        } else {
-            self.with_widget(id, |widget, tree| method(widget, id, tree, &event));
         }
     }
 
@@ -1341,7 +1475,7 @@ impl Tree {
     /// detached -- is queued by the very write that broke it and fails at
     /// the next flush; disposing it on the way out is what stops that.  So a
     /// widget that can be removed and put back registers its effects in
-    /// [`Widget::on_mount`], not where it is made.
+    /// [`Widget::mounted`], not where it is made.
     pub fn effect(&mut self, id: WidgetId, reaction: impl Fn() + 'static) -> Effect {
         let effect = effect(reaction);
         self.nodes[id].effects.push(effect);
@@ -1562,7 +1696,7 @@ impl Tree {
 
     /// Offer a key to the focused widget under `id`, then up to `id`.
     ///
-    /// The same walk [`Tree::announce`] makes, starting where the keyboard
+    /// The same walk [`Tree::emit`] makes, starting where the keyboard
     /// is rather than where the event was raised -- so an unhandled key
     /// reaches the container that holds the focused widget, and a container
     /// can carry the bindings its children share.
@@ -1571,17 +1705,17 @@ impl Tree {
     /// something invisible, `id` alone is offered the key.  That is
     /// deliberately *not* touring every descendant until one claims it: a
     /// key belongs to whatever holds the keyboard.
-    pub fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+    pub async fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
         let mut path = self.focus_path(id);
         if path.is_empty() {
             path.push(id);
         }
-        path.into_iter().any(|widget| {
-            self.with_widget(widget, |behaviour, tree| {
-                behaviour.on_key(widget, tree, event)
-            })
-            .unwrap_or(false)
-        })
+        for widget in path {
+            if self.offer_key(widget, event).await {
+                return true;
+            }
+        }
+        false
     }
 
     /// Offer a mouse action to the child under the pointer, then to `id`.
@@ -1590,19 +1724,22 @@ impl Tree {
     /// `x` and `y` are in -- and is shifted into `id`'s own before going any
     /// further, so [`Widget::on_mouse`] always sees a position relative to
     /// the widget handling it.
-    pub fn dispatch_mouse(&mut self, id: WidgetId, event: &MouseEvent) -> bool {
-        let geometry = self.nodes[id].geometry;
-        let local = event.translated(-geometry.x.get(), -geometry.y.get());
-        for child in self.nodes[id].children.clone().into_iter().rev() {
-            let frame = self.nodes[child].geometry.frame();
-            if frame.visible
-                && frame.contains(local.x, local.y)
-                && self.dispatch_mouse(child, &local)
-            {
-                return true;
+    ///
+    /// Boxed rather than `async fn`, being recursive.
+    pub fn dispatch_mouse<'a>(&'a mut self, id: WidgetId, event: &'a MouseEvent) -> Handled<'a> {
+        Box::pin(async move {
+            let geometry = self.nodes[id].geometry;
+            let local = event.translated(-geometry.x.get(), -geometry.y.get());
+            for child in self.nodes[id].children.clone().into_iter().rev() {
+                let frame = self.nodes[child].geometry.frame();
+                if frame.visible
+                    && frame.contains(local.x, local.y)
+                    && self.dispatch_mouse(child, &local).await
+                {
+                    return true;
+                }
             }
-        }
-        self.with_widget(id, |widget, tree| widget.on_mouse(id, tree, &local))
-            .unwrap_or(false)
+            self.offer_mouse(id, &local).await
+        })
     }
 }

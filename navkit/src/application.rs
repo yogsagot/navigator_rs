@@ -20,7 +20,7 @@
 //! struct Hello;
 //!
 //! impl Hooks for Hello {
-//!     fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
+//!     async fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
 //!         if event.matches(&["f10", "ctrl+q"]) {
 //!             context.exit();
 //!             return true;
@@ -148,38 +148,48 @@ impl AppContext {
 }
 
 /// An application's hooks: they see every event before the widgets do.
-#[allow(unused_variables)]
+///
+/// Every one is `async`, as Python's `async def on_*` are: the loop awaits
+/// it, so a hook may await without blocking the loop's other work.  It still
+/// cannot cause a repaint mid-batch -- frames are painted only between
+/// batches.  `on_start` and `on_stop` are asynchronous too, because
+/// [`Application::run_async`] can await them; the rule Python states is that
+/// a hook that cannot be awaited where it is called does not get an `on_*`
+/// name, which is why the widget lifecycle is [`crate::Widget::mounted`].
+///
+/// Native `async fn`s: an application has one implementation, never a trait
+/// object, so no boxing is needed here as it is for [`crate::Widget`].
+#[allow(unused_variables, async_fn_in_trait)]
 pub trait Hooks {
     /// Called once the terminal is ready, before the first frame.
-    fn on_start(&mut self, context: &mut AppContext) {}
+    async fn on_start(&mut self, context: &mut AppContext) {}
 
     /// Called after the loop ends, before the terminal is restored.
-    fn on_stop(&mut self, context: &mut AppContext) {}
+    async fn on_stop(&mut self, context: &mut AppContext) {}
 
     /// Handle any event.  Return true to stop it reaching the widgets.
-    fn on_event(&mut self, context: &mut AppContext, event: &Event) -> bool {
+    async fn on_event(&mut self, context: &mut AppContext, event: &Event) -> bool {
         false
     }
 
-    fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
+    async fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
         false
     }
 
-    fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
+    async fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
         false
     }
 
-    fn on_resize(&mut self, context: &mut AppContext, event: &ResizeEvent) {}
+    async fn on_resize(&mut self, context: &mut AppContext, event: &ResizeEvent) {}
 
-    fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {}
+    async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {}
 
     /// Handle a [`CustomEvent`]: one posted as [`Event::Custom`], after
-    /// [`Hooks::on_event`] has declined it, or a widget's announcement that
-    /// no widget claimed -- see [`crate::Tree::announce`] -- which
-    /// `on_event` is not offered, since it has already passed every widget
-    /// that could have.  Return true to claim it; one nobody claims is
-    /// dropped quietly.
-    fn on_custom_event(&mut self, context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+    /// [`Hooks::on_event`] has declined it, or a widget's event that no
+    /// widget claimed -- see [`crate::Tree::emit`] -- which `on_event` is not
+    /// offered, since it has already passed every widget that could have.
+    /// Return true to claim it; one nobody claims is dropped quietly.
+    async fn on_custom_event(&mut self, context: &mut AppContext, event: &dyn CustomEvent) -> bool {
         false
     }
 }
@@ -372,8 +382,8 @@ impl<H: Hooks> Application<H> {
         let outcome = CatchUnwind(Box::pin(async {
             let (width, height) = self.terminal.size();
             self.resize(width, height);
-            self.hooks.on_start(&mut self.context);
-            self.deliver_unclaimed();
+            self.hooks.on_start(&mut self.context).await;
+            self.deliver_unclaimed().await;
             if self.context.tree.take_exit_request() {
                 self.context.exit();
             }
@@ -387,7 +397,7 @@ impl<H: Hooks> Application<H> {
         if let Some(input) = input {
             let _ = input.join();
         }
-        let _ = catch_unwind(AssertUnwindSafe(|| self.hooks.on_stop(&mut self.context)));
+        let _ = CatchUnwind(Box::pin(self.hooks.on_stop(&mut self.context))).await;
         self.terminal.stop();
         match outcome {
             Ok(result) => result,
@@ -492,17 +502,20 @@ impl<H: Hooks> Application<H> {
         while self.context.running {
             arm_wake();
             tokio::select! {
-                message = self.receiver.recv() => self.receive(message),
+                message = self.receiver.recv() => self.receive(message).await,
                 _ = terminate.recv() => self.context.exit(),
                 _ = hangup.recv() => self.context.exit(),
             }
             // Drain whatever else arrived in the meantime: a paste or a mouse
-            // drag should cost one frame, not one frame per event.
+            // drag should cost one frame, not one frame per event.  A handler
+            // that awaits lets the loop's other work run -- the input thread
+            // and a child's pty keep queueing -- but cannot produce a frame,
+            // because `render` is only ever awaited from here.
             while self.context.running {
                 let Ok(message) = self.receiver.try_recv() else {
                     break;
                 };
-                self.receive(Some(message));
+                self.receive(Some(message)).await;
             }
             if self.context.running {
                 // Effects assign reactive values, so they belong here rather
@@ -518,26 +531,26 @@ impl<H: Hooks> Application<H> {
         Ok(())
     }
 
-    fn receive(&mut self, message: Option<Message>) {
+    async fn receive(&mut self, message: Option<Message>) {
         match message {
-            Some(Message::Event(event)) => self.handle(event),
+            Some(Message::Event(event)) => self.handle(event).await,
             Some(Message::Call(call)) => call(&mut self.context),
             Some(Message::InputClosed) | None => self.context.exit(),
         }
-        self.deliver_unclaimed();
+        self.deliver_unclaimed().await;
         if self.context.tree.take_exit_request() {
             self.context.exit();
         }
     }
 
-    fn handle(&mut self, event: Event) {
+    async fn handle(&mut self, event: Event) {
         match &event {
             Event::Wake => return,
             Event::Resize(resize) => self.resize(resize.width, resize.height),
             _ => {}
         }
         let (hooks, context) = (&mut self.hooks, &mut self.context);
-        if hooks.on_event(context, &event) {
+        if hooks.on_event(context, &event).await {
             return;
         }
         match &event {
@@ -547,37 +560,37 @@ impl<H: Hooks> Application<H> {
                 // widget up to whatever it was called on, so it neither
                 // starts outside the modal nor bubbles past it.
                 let target = context.tree.modal().or(context.tree.root());
-                if !hooks.on_key(context, key)
+                if !hooks.on_key(context, key).await
                     && let Some(target) = target
                 {
-                    context.tree.dispatch_key(target, key);
+                    context.tree.dispatch_key(target, key).await;
                 }
             }
             Event::Mouse(mouse) => {
-                if !hooks.on_mouse(context, mouse) {
-                    dispatch_mouse(&mut context.tree, mouse);
+                if !hooks.on_mouse(context, mouse).await {
+                    dispatch_mouse(&mut context.tree, mouse).await;
                 }
             }
-            Event::Resize(resize) => hooks.on_resize(context, resize),
-            Event::Paste(paste) => hooks.on_paste(context, paste),
+            Event::Resize(resize) => hooks.on_resize(context, resize).await,
+            Event::Paste(paste) => hooks.on_paste(context, paste).await,
             Event::Custom(posted) => {
-                hooks.on_custom_event(context, &*posted.0);
+                hooks.on_custom_event(context, &*posted.0).await;
             }
             Event::Wake => {}
         }
     }
 
     /// Offer the application what the tree's widgets left unclaimed, in the
-    /// order it was announced -- including whatever the hook itself
-    /// announces meanwhile.
-    fn deliver_unclaimed(&mut self) {
+    /// order it was emitted -- including whatever the hook itself emits
+    /// meanwhile.
+    async fn deliver_unclaimed(&mut self) {
         loop {
             let unclaimed = self.context.tree.take_unclaimed();
             if unclaimed.is_empty() {
                 return;
             }
             for event in unclaimed {
-                self.hooks.on_custom_event(&mut self.context, &*event);
+                self.hooks.on_custom_event(&mut self.context, &*event).await;
             }
         }
     }
@@ -595,17 +608,17 @@ impl<H: Hooks> Application<H> {
 /// Dismissing on an outside click is a *policy*, and belongs to whatever
 /// wants it: it can watch [`Hooks::on_mouse`], which still sees every action
 /// before any of this.
-fn dispatch_mouse(tree: &mut Tree, event: &MouseEvent) {
+async fn dispatch_mouse(tree: &mut Tree, event: &MouseEvent) {
     let Some(modal) = tree.modal() else {
         if let Some(root) = tree.root() {
-            tree.dispatch_mouse(root, event);
+            tree.dispatch_mouse(root, event).await;
         }
         return;
     };
     let (offset_x, offset_y) = tree.offset(modal);
     let local = event.translated(-offset_x, -offset_y);
     if tree.frame(modal).contains(local.x, local.y) {
-        tree.dispatch_mouse(modal, &local);
+        tree.dispatch_mouse(modal, &local).await;
     }
 }
 

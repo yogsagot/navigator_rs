@@ -10,10 +10,10 @@ use navkit::reactive::{Reactive, effect};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::terminal::{HIDE_CURSOR, SHOW_CURSOR, TerminalDevice};
-use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, key, run_app};
+use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, awaited, key, run_app};
 use navkit::{
-    AppContext, Application, Event, Frame, Hooks, KeyEvent, MouseEvent, PasteEvent, ResizeEvent,
-    Style, Surface, Tree, Widget, WidgetId,
+    AppContext, Application, Event, Frame, Handled, Hooks, KeyEvent, MouseEvent, PasteEvent,
+    ResizeEvent, Style, Surface, Tree, Widget, WidgetId, handled,
 };
 
 /// An application on `terminal` whose root is `root`.
@@ -119,7 +119,7 @@ struct Watching {
 }
 
 impl Hooks for Watching {
-    fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
+    async fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
         let kind = match event {
             Event::Key(_) => "Key",
             Event::Mouse(_) => "Mouse",
@@ -132,11 +132,11 @@ impl Hooks for Watching {
         matches!(event, Event::Key(key) if key.key == "swallowed")
     }
 
-    fn on_key(&mut self, _context: &mut AppContext, event: &KeyEvent) -> bool {
+    async fn on_key(&mut self, _context: &mut AppContext, event: &KeyEvent) -> bool {
         event.key == "handled"
     }
 
-    fn on_paste(&mut self, _context: &mut AppContext, event: &PasteEvent) {
+    async fn on_paste(&mut self, _context: &mut AppContext, event: &PasteEvent) {
         self.seen.push(event.text.clone());
     }
 }
@@ -234,7 +234,7 @@ fn resize_relayouts_and_fully_repaints() {
 struct Sizes(Vec<(i32, i32)>);
 
 impl Hooks for Sizes {
-    fn on_resize(&mut self, _context: &mut AppContext, event: &ResizeEvent) {
+    async fn on_resize(&mut self, _context: &mut AppContext, event: &ResizeEvent) {
         self.0.push((event.width, event.height));
     }
 }
@@ -328,7 +328,7 @@ fn the_background_style_fills_unpainted_cells() {
 struct Boom;
 
 impl Hooks for Boom {
-    fn on_key(&mut self, _context: &mut AppContext, _event: &KeyEvent) -> bool {
+    async fn on_key(&mut self, _context: &mut AppContext, _event: &KeyEvent) -> bool {
         panic!("boom");
     }
 }
@@ -440,9 +440,14 @@ impl Widget for ReactingWidget {
         self.painted.borrow_mut().push(self.label.get_untracked());
     }
 
-    fn on_key(&mut self, _id: WidgetId, _tree: &mut Tree, event: &KeyEvent) -> bool {
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
         self.last_key.set(event.name());
-        true
+        handled(true)
     }
 }
 
@@ -500,7 +505,7 @@ fn an_effect_scheduled_while_the_loop_is_idle_wakes_it() {
 
 // -- events the loop does not know about --------------------------------------
 
-/// An event with no sender in the tree: posted, never announced.
+/// An event with no sender in the tree: posted, never emitted.
 #[derive(Debug)]
 struct TickEvent(u32);
 
@@ -518,14 +523,18 @@ struct Ticking {
 }
 
 impl Hooks for Ticking {
-    fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
+    async fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
         if matches!(event, Event::Custom(_)) {
             self.offered += 1;
         }
         self.intercepts && matches!(event, Event::Custom(_))
     }
 
-    fn on_custom_event(&mut self, _context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+    async fn on_custom_event(
+        &mut self,
+        _context: &mut AppContext,
+        event: &dyn CustomEvent,
+    ) -> bool {
         match event.downcast_ref::<TickEvent>() {
             Some(tick) => {
                 self.ticks.push(tick.0);
@@ -572,9 +581,9 @@ fn a_posted_event_is_offered_to_on_event_once() {
     assert_eq!(app.hooks.offered, 1);
 }
 
-// -- announcements reaching the application -------------------------------------
+// -- emitted events reaching the application -------------------------------------
 
-/// A widget's own event, announced from inside the tree.
+/// A widget's own event, emitted from inside the tree.
 #[derive(Debug)]
 struct ClickEvent(&'static str);
 
@@ -584,16 +593,16 @@ impl CustomEvent for ClickEvent {}
 struct Listener(Arc<Mutex<Vec<&'static str>>>);
 
 impl Widget for Listener {
-    fn on_custom_event(
-        &mut self,
+    fn on_custom_event<'a>(
+        &'a mut self,
         _id: WidgetId,
-        _tree: &mut Tree,
-        event: &dyn CustomEvent,
-    ) -> bool {
+        _tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
         if let Some(click) = event.downcast_ref::<ClickEvent>() {
             self.0.lock().unwrap().push(click.0);
         }
-        false
+        handled(false)
     }
 }
 
@@ -604,14 +613,18 @@ struct HearingClicks {
 }
 
 impl Hooks for HearingClicks {
-    fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
+    async fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
         if matches!(event, Event::Custom(_)) {
             self.intercepted += 1;
         }
         false
     }
 
-    fn on_custom_event(&mut self, _context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+    async fn on_custom_event(
+        &mut self,
+        _context: &mut AppContext,
+        event: &dyn CustomEvent,
+    ) -> bool {
         match event.downcast_ref::<ClickEvent>() {
             Some(click) => {
                 self.heard.push(click.0);
@@ -622,12 +635,13 @@ impl Hooks for HearingClicks {
     }
 }
 
-/// The application hears an announcement after every widget has, and is not
+/// The application hears an emitted event after every widget has, and is not
 /// offered it through `on_event`, which exists to intercept an event *before*
-/// the widgets.  Python's `announce` returns the application's answer too;
-/// here it is the tree's, the application's coming once the dispatch returns.
+/// the widgets.  Python's `emit` returns the application's answer too; here
+/// it is the tree's, the application's coming once the dispatch returns --
+/// or, emitted before the run as here, once the run starts.
 #[test]
-fn an_announcement_reaches_the_application_after_the_tree() {
+fn an_emitted_event_reaches_the_application_after_the_tree() {
     let terminal = FakeTerminal::default();
     let mut app = Application::new(HearingClicks::default()).with_terminal(terminal.clone());
     let root_heard = Arc::new(Mutex::new(Vec::new()));
@@ -640,13 +654,10 @@ fn an_announcement_reaches_the_application_after_the_tree() {
         .tree
         .insert_child(root, Listener(Arc::default()), Frame::default());
     app.set_root(Some(root));
-    let claimed_by_tree = Arc::new(Mutex::new(None));
-    let claimed = claimed_by_tree.clone();
-    let announce = Action::call(move |context| {
-        *claimed.lock().unwrap() = Some(context.tree.announce(button, ClickEvent("ok")));
-    });
-    run_app(&mut app, vec![announce]).unwrap();
-    assert_eq!(*claimed_by_tree.lock().unwrap(), Some(false));
+    let claimed_by_tree = awaited(app.context.tree.emit(button, ClickEvent("ok")));
+    assert!(!claimed_by_tree);
+    assert!(app.hooks.heard.is_empty());
+    run_app(&mut app, vec![]).unwrap();
     assert_eq!(*root_heard.lock().unwrap(), ["ok"]);
     assert_eq!(app.hooks.heard, ["ok"]);
     assert_eq!(app.hooks.intercepted, 0);
@@ -848,4 +859,33 @@ fn the_background_is_the_root_widgets_style() {
     assert_eq!(app.background().bg, Some(BLUE));
     let explicit = app.with_background(DEFAULT_STYLE);
     assert_eq!(explicit.background(), DEFAULT_STYLE);
+}
+
+/// Yields to the loop in the middle of every key it handles.
+struct Slow;
+
+impl Hooks for Slow {
+    async fn on_key(&mut self, context: &mut AppContext, _event: &KeyEvent) -> bool {
+        tokio::task::yield_now().await; // a real yield to the loop
+        context.invalidate();
+        true
+    }
+}
+
+/// The guarantee asynchronous handlers are most likely to break.  A handler
+/// may yield to the loop mid-batch, but the render is only ever awaited from
+/// the loop itself, so nothing can paint until the batch has drained.
+#[test]
+fn a_handler_that_awaits_still_costs_one_frame() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(Slow, RecordingWidget::default(), &terminal);
+    let both = Action::Batch(vec![
+        Event::Key(KeyEvent::new("a")),
+        Event::Key(KeyEvent::new("b")),
+    ]);
+    run_app(&mut app, vec![both]).unwrap();
+    // The first frame is painted before any event, so the batch is the
+    // second render pass -- one pass, though both keys asked for one.  A
+    // pass, not a written frame: nothing on screen changed.
+    assert_eq!(recording(&app, root).renders.get(), 2);
 }

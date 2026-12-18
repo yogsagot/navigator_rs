@@ -19,8 +19,8 @@ use navkit::stylesheet::{Source, StyleProperty, Stylesheet, StylesheetError, Val
 use navkit::terminal::{Terminal, encode_key, is_a_tty};
 use navkit::widget::Geometry;
 use navkit::{
-    AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Surface,
-    Tree, Widget, WidgetId,
+    AppContext, Application, Frame, Handled, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent,
+    Surface, Tree, Widget, WidgetId, handled,
 };
 
 /// What the screens are made of: the rules, in terms of variables it does
@@ -725,7 +725,12 @@ impl Widget for Console {
     ///
     /// The way out is not here.  Ctrl+O and quit are the application's, and
     /// the application sees every key before the tree does.
-    fn on_key(&mut self, _id: WidgetId, _tree: &mut Tree, event: &KeyEvent) -> bool {
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
         if event.matches(&["shift+pageup"]) {
             self.scroll_back();
         } else if event.matches(&["shift+pagedown"]) {
@@ -733,7 +738,7 @@ impl Widget for Console {
         } else {
             self.send(event);
         }
-        true
+        handled(true)
     }
 }
 
@@ -899,7 +904,19 @@ impl Widget for Manager {
     /// Alt+X is here rather than with the other two ways out because it has
     /// always been a desktop key: with the console up it is a keystroke for
     /// the child, and the child gets it by this method never running.
-    fn on_key(&mut self, _id: WidgetId, tree: &mut Tree, event: &KeyEvent) -> bool {
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(self.desktop_key(tree, event))
+    }
+}
+
+impl Manager {
+    /// [`Manager`]'s `on_key`, which has nothing to await.
+    fn desktop_key(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
         if event.matches(&["alt+x"]) {
             tree.exit();
             return true;
@@ -968,7 +985,7 @@ impl Navigator {
 }
 
 impl Hooks for Navigator {
-    fn on_stop(&mut self, context: &mut AppContext) {
+    async fn on_stop(&mut self, context: &mut AppContext) {
         // The shell would otherwise outlive the terminal it was talking to.
         self.manager(&context.tree).console(&context.tree).stop();
     }
@@ -986,7 +1003,7 @@ impl Hooks for Navigator {
     /// Everything else went to the widget that owns it: `Console::on_key`
     /// for the console's scrollback and the child, `Manager::on_key` for
     /// moving about the panels and for Alt+X.
-    fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
+    async fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
         if event.matches(&["ctrl+o"]) {
             self.manager(&context.tree).toggle_console(context);
             return true;
@@ -998,7 +1015,7 @@ impl Hooks for Navigator {
         false
     }
 
-    fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
+    async fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
         let manager = self.manager(&context.tree);
         if manager.console_visible.get() {
             if event.is_wheel()

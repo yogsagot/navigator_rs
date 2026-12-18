@@ -1,4 +1,11 @@
-//! The widget tree: parenting, geometry, event dispatch and announcements.
+//! The widget tree: parenting, geometry, event dispatch and emitted events.
+//!
+//! Python's checks that a synchronous `on_*` is refused -- at class creation,
+//! and when an assigned one is called -- are the compiler's here: a handler
+//! returns a `Handled` future, and the `compile_fail` examples on
+//! `navkit::widget::Handled` show both refusals.  Python's test that a plain
+//! attribute named `on_something` is not mistaken for a handler has no
+//! counterpart, since nothing here goes by name.
 //!
 //! Python's `test_application_is_none_outside_a_running_app` has no
 //! counterpart: a widget reaches nothing but the tree it lives in, and
@@ -8,14 +15,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, MountEvent, MouseAction, MouseButton, UnmountEvent};
+use navkit::events::{CustomEvent, MouseAction, MouseButton};
 use navkit::reactive::flush_effects;
 use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
-use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
+use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, awaited, run_app};
 use navkit::{
-    Application, Container, Declarations, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style,
-    Surface, Tree, Widget, WidgetId,
+    Application, Container, Declarations, Frame, Handled, KeyEvent, MouseEvent, ScreenBuffer,
+    Style, Surface, Tree, Widget, WidgetId, handled,
 };
 
 fn frame(x: i32, y: i32, width: i32, height: i32) -> Frame {
@@ -160,7 +167,7 @@ fn keys_go_to_the_focused_widget_and_not_its_siblings() {
     tree.set_root(Some(parent));
     tree.geometry(lower).can_focus.set(true);
     tree.focus(lower);
-    assert!(tree.dispatch_key(parent, &KeyEvent::new("a")));
+    assert!(awaited(tree.dispatch_key(parent, &KeyEvent::new("a"))));
     assert_eq!(recording(&tree, lower).keys, ["a"]);
     assert!(recording(&tree, upper).keys.is_empty());
     assert!(recording(&tree, parent).keys.is_empty());
@@ -175,7 +182,7 @@ fn unhandled_keys_fall_through_to_the_parent() {
     tree.geometry(child).can_focus.set(true);
     tree.focus(child);
     recording_mut(&mut tree, child).handles = false;
-    tree.dispatch_key(parent, &KeyEvent::new("a"));
+    awaited(tree.dispatch_key(parent, &KeyEvent::new("a")));
     assert_eq!(recording(&tree, child).keys, ["a"]);
     assert_eq!(recording(&tree, parent).keys, ["a"]);
 }
@@ -189,7 +196,7 @@ fn with_nothing_focused_a_key_reaches_nobody_in_the_tree() {
     let parent = tree.insert(RecordingWidget::default(), Frame::default());
     let child = tree.insert_child(parent, RecordingWidget::default(), Frame::default());
     tree.set_root(Some(parent));
-    assert!(tree.dispatch_key(parent, &KeyEvent::new("a")));
+    assert!(awaited(tree.dispatch_key(parent, &KeyEvent::new("a"))));
     assert_eq!(recording(&tree, parent).keys, ["a"]);
     assert!(recording(&tree, child).keys.is_empty());
 }
@@ -200,7 +207,7 @@ fn mouse_goes_to_the_widget_under_the_pointer() {
     let parent = tree.insert(RecordingWidget::default(), frame(0, 0, 10, 10));
     let left = tree.insert_child(parent, RecordingWidget::default(), frame(0, 0, 5, 10));
     let right = tree.insert_child(parent, RecordingWidget::default(), frame(5, 0, 5, 10));
-    tree.dispatch_mouse(parent, &click(7, 2));
+    awaited(tree.dispatch_mouse(parent, &click(7, 2)));
     // Column 7 of the parent is column 2 of the right-hand child.
     assert_eq!(recording(&tree, right).mice, [(2, 2)]);
     assert!(recording(&tree, left).mice.is_empty());
@@ -211,7 +218,7 @@ fn mouse_outside_every_child_lands_on_the_parent() {
     let mut tree = Tree::new();
     let parent = tree.insert(RecordingWidget::default(), frame(0, 0, 10, 10));
     let child = tree.insert_child(parent, RecordingWidget::default(), frame(0, 0, 2, 2));
-    tree.dispatch_mouse(parent, &click(8, 8));
+    awaited(tree.dispatch_mouse(parent, &click(8, 8)));
     assert!(recording(&tree, child).mice.is_empty());
     assert_eq!(recording(&tree, parent).mice, [(8, 8)]);
 }
@@ -220,8 +227,8 @@ fn mouse_outside_every_child_lands_on_the_parent() {
 fn default_widget_handles_nothing() {
     let mut tree = Tree::new();
     let widget = tree.insert(Container, Frame::default());
-    assert!(!tree.dispatch_key(widget, &KeyEvent::new("a")));
-    assert!(!tree.dispatch_mouse(widget, &click(0, 0)));
+    assert!(!awaited(tree.dispatch_key(widget, &KeyEvent::new("a"))));
+    assert!(!awaited(tree.dispatch_mouse(widget, &click(0, 0))));
 }
 
 #[test]
@@ -398,11 +405,11 @@ fn a_mouse_position_is_relative_to_the_widget_that_handles_it() {
     let root = tree.insert(RecordingWidget::default(), frame(0, 0, 10, 6));
     let middle = tree.insert_child(root, RecordingWidget::default(), frame(3, 1, 6, 4));
     let leaf = tree.insert_child(middle, RecordingWidget::default(), frame(2, 1, 2, 2));
-    tree.dispatch_mouse(root, &click(6, 3));
+    awaited(tree.dispatch_mouse(root, &click(6, 3)));
     assert_eq!(recording(&tree, leaf).mice, [(1, 1)]); // 6 - 3 - 2 across, 3 - 1 - 1 down
 }
 
-// -- announcing ---------------------------------------------------------------
+// -- emitting -----------------------------------------------------------------
 
 /// A widget's own event, of the kind a button would raise.
 #[derive(Debug)]
@@ -419,26 +426,33 @@ struct Listener {
 }
 
 impl Widget for Listener {
-    fn on_custom_event(
-        &mut self,
+    fn on_custom_event<'a>(
+        &'a mut self,
         _id: WidgetId,
-        _tree: &mut Tree,
-        event: &dyn CustomEvent,
-    ) -> bool {
+        _tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
         let Some(click) = event.downcast_ref::<ClickEvent>() else {
-            return false;
+            return handled(false);
         };
         self.heard.borrow_mut().push(click.0);
-        self.claims
+        handled(self.claims)
     }
 
-    /// A press turns into an announcement: the whole of a mouse-driven
+    /// A press turns into an emitted event: the whole of a mouse-driven
     /// button, with no focus notion in navkit.
-    fn on_mouse(&mut self, id: WidgetId, tree: &mut Tree, event: &MouseEvent) -> bool {
-        if self.is_button && event.action == MouseAction::Press {
-            return self.announce(id, tree, ClickEvent("pressed"));
-        }
-        false
+    fn on_mouse<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseEvent,
+    ) -> Handled<'a> {
+        Box::pin(async move {
+            if self.is_button && event.action == MouseAction::Press {
+                return self.emit(id, tree, ClickEvent("pressed")).await;
+            }
+            false
+        })
     }
 }
 
@@ -478,12 +492,12 @@ fn heard(heard: &Heard) -> Vec<&'static str> {
 }
 
 #[test]
-fn an_announcement_starts_at_the_widget_that_made_it() {
+fn an_emitted_event_starts_at_the_widget_that_raised_it() {
     let mut tree = Tree::new();
     let (root, root_heard) = listener(&mut tree, None, false, Frame::default());
     let (boxed, box_heard) = listener(&mut tree, Some(root), false, Frame::default());
     let (button, button_heard) = listener(&mut tree, Some(boxed), false, Frame::default());
-    assert!(!tree.announce(button, ClickEvent("ok")));
+    assert!(!awaited(tree.emit(button, ClickEvent("ok"))));
     assert_eq!(
         (heard(&button_heard), heard(&box_heard), heard(&root_heard)),
         (vec!["ok"], vec!["ok"], vec!["ok"])
@@ -491,12 +505,12 @@ fn an_announcement_starts_at_the_widget_that_made_it() {
 }
 
 #[test]
-fn a_claimed_announcement_stops_where_it_was_claimed() {
+fn a_claimed_event_stops_where_it_was_claimed() {
     let mut tree = Tree::new();
     let (root, root_heard) = listener(&mut tree, None, false, Frame::default());
     let (boxed, box_heard) = listener(&mut tree, Some(root), true, Frame::default());
     let (button, button_heard) = listener(&mut tree, Some(boxed), false, Frame::default());
-    assert!(tree.announce(button, ClickEvent("ok")));
+    assert!(awaited(tree.emit(button, ClickEvent("ok"))));
     assert_eq!(heard(&button_heard), ["ok"]);
     assert_eq!(heard(&box_heard), ["ok"]);
     assert!(heard(&root_heard).is_empty());
@@ -504,11 +518,11 @@ fn a_claimed_announcement_stops_where_it_was_claimed() {
 
 /// What markup compiles to: the handler sits on the block that raises it.
 #[test]
-fn the_widget_that_announces_gets_first_refusal() {
+fn the_widget_that_emits_gets_first_refusal() {
     let mut tree = Tree::new();
     let (root, root_heard) = listener(&mut tree, None, false, Frame::default());
     let (button, _) = listener(&mut tree, Some(root), true, Frame::default());
-    tree.announce(button, ClickEvent("ok"));
+    awaited(tree.emit(button, ClickEvent("ok")));
     assert!(heard(&root_heard).is_empty());
 }
 
@@ -521,11 +535,11 @@ fn a_handler_may_be_assigned_onto_one_widget() {
     let button = tree.insert_child(root, Container, Frame::default());
     let seen = Heard::default();
     let record = seen.clone();
-    tree.set_handler::<ClickEvent>(button, move |_tree, event| {
+    tree.set_handler::<ClickEvent, _>(button, move |_tree, event| {
         record.borrow_mut().push(event.0);
-        true
+        handled(true)
     });
-    assert!(tree.announce(button, ClickEvent("ok")));
+    assert!(awaited(tree.emit(button, ClickEvent("ok"))));
     assert_eq!(heard(&seen), ["ok"]);
 }
 
@@ -536,42 +550,42 @@ fn a_widget_declaring_no_handler_is_skipped() {
     let root = tree.insert(Container, Frame::default());
     let middle = tree.insert_child(root, Container, Frame::default());
     let (button, button_heard) = listener(&mut tree, Some(middle), false, Frame::default());
-    assert!(!tree.announce(button, ClickEvent("ok")));
+    assert!(!awaited(tree.emit(button, ClickEvent("ok"))));
     assert_eq!(heard(&button_heard), ["ok"]);
 }
 
 /// Nothing above it, and not the displayed root: nothing is queued for an
 /// application either.
 #[test]
-fn a_detached_widget_announces_into_nothing() {
+fn a_detached_widget_emits_into_nothing() {
     let mut tree = Tree::new();
     let (loose, loose_heard) = listener(&mut tree, None, false, Frame::default());
-    assert!(!tree.announce(loose, ClickEvent("ok")));
+    assert!(!awaited(tree.emit(loose, ClickEvent("ok"))));
     assert_eq!(heard(&loose_heard), ["ok"]);
     assert!(tree.take_unclaimed().is_empty());
 }
 
 #[test]
-fn an_unclaimed_announcement_from_the_displayed_tree_is_queued_for_the_application() {
+fn an_unclaimed_event_from_the_displayed_tree_is_queued_for_the_application() {
     let mut tree = Tree::new();
     let (root, _) = listener(&mut tree, None, false, Frame::default());
     let (button, _) = listener(&mut tree, Some(root), false, Frame::default());
     tree.set_root(Some(root));
-    tree.announce(button, ClickEvent("ok"));
+    awaited(tree.emit(button, ClickEvent("ok")));
     let unclaimed = tree.take_unclaimed();
     assert_eq!(unclaimed.len(), 1);
     assert_eq!(unclaimed[0].downcast_ref::<ClickEvent>().unwrap().0, "ok");
 }
 
-/// Routed by position, announced from there: the announcing widget offers
+/// Routed by position, emitted from there: the emitting widget offers
 /// itself first even though its own method is the one running.
 #[test]
-fn a_mouse_press_can_be_turned_into_an_announcement_without_focus() {
+fn a_mouse_press_can_be_turned_into_an_emitted_event_without_focus() {
     let mut tree = Tree::new();
     let (root, root_heard) = listener(&mut tree, None, false, frame(0, 0, 40, 10));
     let (boxed, box_heard) = listener(&mut tree, Some(root), false, frame(4, 2, 20, 4));
     let (_, button_heard) = insert_listener(&mut tree, Some(boxed), false, true, frame(1, 1, 8, 1));
-    tree.dispatch_mouse(root, &click(5, 3));
+    awaited(tree.dispatch_mouse(root, &click(5, 3)));
     assert_eq!(heard(&button_heard), ["pressed"]);
     assert_eq!(heard(&box_heard), ["pressed"]);
     assert_eq!(heard(&root_heard), ["pressed"]);
@@ -766,7 +780,7 @@ fn a_key_is_not_delivered_through_an_invisible_ancestor() {
     focusable(&tree, &[inner]);
     tree.focus(inner);
     tree.geometry(boxed).visible.set(false);
-    tree.dispatch_key(root, &KeyEvent::new("a"));
+    awaited(tree.dispatch_key(root, &KeyEvent::new("a")));
     assert!(recording(&tree, inner).keys.is_empty());
     assert_eq!(recording(&tree, root).keys, ["a"]);
 }
@@ -782,11 +796,11 @@ struct LifecycleWidget {
 }
 
 impl Widget for LifecycleWidget {
-    fn on_mount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &MountEvent) {
+    fn mounted(&mut self, _id: WidgetId, _tree: &mut Tree) {
         self.log.borrow_mut().push(format!("mount {}", self.tag));
     }
 
-    fn on_unmount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &UnmountEvent) {
+    fn unmounting(&mut self, _id: WidgetId, _tree: &mut Tree) {
         self.log.borrow_mut().push(format!("unmount {}", self.tag));
     }
 }
@@ -863,12 +877,12 @@ struct Probe {
 }
 
 impl Widget for Probe {
-    fn on_mount(&mut self, id: WidgetId, tree: &mut Tree, _event: &MountEvent) {
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         let frame = tree.frame(id);
         self.size = Some((frame.width, frame.height));
     }
 
-    fn on_unmount(&mut self, id: WidgetId, tree: &mut Tree, _event: &UnmountEvent) {
+    fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
         self.parent = Some(tree.parent(id));
         self.was_mounted = Some(tree.is_mounted(id));
     }
@@ -959,7 +973,7 @@ fn an_effect_reading_the_parent_does_not_take_the_application_down() {
 struct Remounting(Rc<RefCell<Vec<i32>>>);
 
 impl Widget for Remounting {
-    fn on_mount(&mut self, id: WidgetId, tree: &mut Tree, _event: &MountEvent) {
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         let (runs, width) = (self.0.clone(), tree.geometry(id).width);
         tree.effect(id, move || runs.borrow_mut().push(width.get()));
     }
@@ -1169,14 +1183,29 @@ fn opening_a_modal_focuses_its_first_field_and_closing_gives_it_back() {
     assert_eq!(tree.focused(), Some(behind));
 }
 
-/// A handler assigned for the mount event, as markup would write it.
+/// A modal dialog that focuses a field of its choosing when it is mounted.
+struct Chooser(Option<WidgetId>);
+
+impl Widget for Chooser {
+    fn mounted(&mut self, _id: WidgetId, tree: &mut Tree) {
+        if let Some(choice) = self.0 {
+            tree.focus(choice);
+        }
+    }
+}
+
+/// Python assigns `dialog.mounted` onto the instance; a Rust widget's
+/// lifecycle callbacks are its own methods, so the dialog here is one that
+/// says what it focuses.
 #[test]
-fn a_mount_handler_may_choose_the_field_itself() {
-    let (mut app, _, _, dialog) = modal_app();
+fn a_mount_callback_may_choose_the_field_itself() {
+    let (mut app, _, _, _) = modal_app();
     let tree = &mut app.context.tree;
+    let dialog = tree.insert(Chooser(None), frame(10, 3, 20, 4));
+    tree.geometry(dialog).modal.set(true);
     let _first = field(tree, dialog);
     let second = field(tree, dialog);
-    tree.set_handler::<MountEvent>(dialog, move |tree, _event| tree.focus(second));
+    tree.get_mut::<Chooser>(dialog).unwrap().0 = Some(second);
     tree.overlay(dialog);
     assert_eq!(tree.focused(), Some(second));
 }

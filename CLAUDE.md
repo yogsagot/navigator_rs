@@ -31,25 +31,38 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   moment, so `StyleProperty::register` runs before a sheet naming it is parsed (`load_scheme` registers
   `Panel::ICONS`), and navkit's own `widget::BORDER` is registered from the start. `register_property` is the bare
   form, for a key nothing declares.
-- Signals (`Tree::announce`): a widget's own event is a `CustomEvent` (`Any + Debug`; `handler()` derives Python's
-  `on_*` name from the type's name, `navkit::events::handler_name`) and walks *up* from the widget that raised it,
-  stopping at the first claim. Rust cannot look a method up by name, so each widget gets every announcement in
+- Handlers are asynchronous, as Python's `async def on_*` are (the user chose the faithful port). `Hooks` uses native
+  `async fn` (one implementor, never `dyn`); `Widget`'s `on_key`/`on_mouse`/`on_custom_event` return `Handled<'a>` (a
+  boxed local future, since `dyn Widget` cannot have native `async fn`) -- `Box::pin(async move { .. })`, or
+  `handled(bool)` when there is nothing to await. Python's refusal of a synchronous `on_*` (at class creation, and when
+  an assigned one is called) is the return type's, shown by `compile_fail` examples on `Handled`. `dispatch_key`,
+  `dispatch_mouse` and `emit` are awaited; the loop awaits each event, and frames are still painted only between
+  batches. A test calling one directly wraps it in `navkit::testing::awaited` (Python's conftest `awaited`); an
+  `Action::call` stays synchronous.
+- Signals (`Tree::emit`): a widget's own event is a `CustomEvent` (`Any + Debug`; `handler()` derives Python's `on_*`
+  name from the type's name, `navkit::events::handler_name`) and walks *up* from the widget that raised it, stopping at
+  the first claim. Rust cannot look a method up by name, so each widget gets every emitted event in
   `Widget::on_custom_event` and tells them apart with `downcast_ref`; Python's instance-assigned handler (what markup
-  compiles to) is `Tree::set_handler::<E>(id, |tree, event| ..)`, which shadows `on_custom_event` for that type (and
-  `on_mount`/`on_unmount` for `MountEvent`/`UnmountEvent`); it gets the tree, as it closes over ids. A widget whose
-  own method runs is out of the tree while it does, so it announces with `Widget::announce(id, tree, event)` (itself
-  first, then `Tree::announce_above`). Python's walk ends at the application; a widget here has only the tree, so an
-  unclaimed announcement from the displayed root is queued and `Hooks::on_custom_event` hears it once the dispatch
-  returns, before the next frame (`announce` returns the tree's answer, not the application's). Python's `else` branch
-  for an unknown posted event is `Event::Custom(Posted)` reaching the same hook after `on_event`.
+  compiles to) is `Tree::set_handler::<E, _>(id, |tree, event| ..)`, which shadows `on_custom_event` for that type and
+  gets the tree, as it closes over ids. A widget whose own method runs is out of the tree while it does, so it emits
+  with `Widget::emit(id, tree, event)` (itself first, then `Tree::emit_above`). Python's walk ends at the application;
+  a widget here has only the tree, so an unclaimed event from the displayed root is queued and `Hooks::on_custom_event`
+  hears it once the dispatch returns, before the next frame (`emit` returns the tree's answer, not the
+  application's). Python's `else` branch for an unknown posted event is `Event::Custom(Posted)` reaching the same hook
+  after `on_event`. What a widget emits is `Widget::emits() -> Vec<EventType>` (`EventType::of::<E>()`), read through
+  `navkit::events::emitted(&dyn Widget)`, which unions down `Widget::base()` -- the embedded base component, Rust's
+  stand-in for the MRO (`FramedButton` returns its `Button`). navkit declares only the events it raises; navml's
+  `Button` declares `ClickEvent` beside it and emits it from one `press(id, tree)` that Enter, Space and a left press
+  share, unless `enabled` is false.
 - Focus, mounting and modals live on the `Tree`, where Python keeps them on the `Application`: a widget reaches only the
   tree. `Tree::focused`/`set_focused` (unpoliced), `focus` (checked: `Geometry::can_focus`, visible, under the root,
   inside the modal), `focusable`, `focus_next`, `focus_path`; `Geometry::is_focused` backs a built-in `:focused` state
   that needs no `add_state`. `dispatch_key` walks the focus path, so **with nothing focused only the widget dispatched on
   (the root, or the modal) gets a key**. Mounted means under the root: `set_root`/`add`/`remove` run the walks
-  (`Widget::on_mount`/`on_unmount`, parents first / children first); `AppContext::set_root` lays out before mounting
+  (`Widget::mounted`/`unmounting`: synchronous, eventless, not `on_*` -- they run from `add`, which a constructor
+  calls; parents first / children first); `AppContext::set_root` lays out before mounting
   (`Tree::replace_root`), and `with_terminal` only re-lays out. Python's `effect(obj, ..)` + `dispose_effects(obj)` is
-  `Tree::effect(id, ..)`, disposed on unmount, so a removable widget registers effects in `on_mount`. `Geometry::modal`
+  `Tree::effect(id, ..)`, disposed on unmount, so a removable widget registers effects in `mounted`. `Geometry::modal`
   pushes onto `Tree::modal()` when mounted; the application sends keys to the modal and routes the mouse into it only
   (`Tree::offset`); `Tree::overlay` panics without a root, as Python raises. `Widget::cursor_position` places the
   terminal's own cursor for the head of the focus path (`Application::cursor`, `place_cursor`, shape from
@@ -154,7 +167,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `707c74ccf` "Event rules". Next: `efb0a35a8` "Event rules".
+Last ported Python commit: `efb0a35a8` "Event rules". Next: `61da95d81` "Nested component event handlers".
 
 ## Commands
 

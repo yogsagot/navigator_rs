@@ -13,7 +13,7 @@ use crate::capabilities::{FULL, TerminalInfo};
 use crate::events::{Event, KeyEvent, MouseEvent};
 use crate::screen::Surface;
 use crate::terminal::TerminalDevice;
-use crate::widget::{Frame, Tree, Widget, WidgetId};
+use crate::widget::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
 /// What a [`FakeTerminal`] recorded.
 #[derive(Debug)]
@@ -167,21 +167,45 @@ impl Widget for RecordingWidget {
         }
     }
 
-    fn on_key(&mut self, _id: WidgetId, tree: &mut Tree, event: &KeyEvent) -> bool {
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
         self.keys.push(event.name());
         if self.invalidates {
             tree.invalidate();
         }
-        self.handles
+        handled(self.handles)
     }
 
-    fn on_mouse(&mut self, _id: WidgetId, tree: &mut Tree, event: &MouseEvent) -> bool {
+    fn on_mouse<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseEvent,
+    ) -> Handled<'a> {
         self.mice.push((event.x, event.y));
         if self.invalidates {
             tree.invalidate();
         }
-        self.handles
+        handled(self.handles)
     }
+}
+
+/// Run one future to completion, for a test calling a handler directly.
+///
+/// Every event handler is asynchronous, so a test that reaches past the
+/// event loop -- `awaited(tree.dispatch_key(root, &key))` -- needs a runtime
+/// of its own: a current-thread one, on this thread, where the reactive state
+/// lives.  Not from inside a [`run_app`] action, which already runs on one.
+pub fn awaited<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a current-thread runtime")
+        .block_on(future)
 }
 
 /// Hooks that do nothing: the widgets get every event.

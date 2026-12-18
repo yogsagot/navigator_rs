@@ -17,7 +17,7 @@ use navkit::screen::char_width;
 use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
 use navkit::terminal::{SHOW_CURSOR, encode_key};
-use navkit::testing::{Action, FakeTerminal, key, run_app, settle};
+use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, settle};
 use navkit::widget::{BORDER, Geometry};
 use navkit::{
     Application, Event, Frame, Hooks, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget,
@@ -1393,13 +1393,25 @@ fn the_desktop_owns_the_panel_keys() {
 fn the_application_keeps_only_what_is_global() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
-    let mut handled = |event: KeyEvent| app.hooks.on_key(&mut app.context, &event);
-    let (down, tab, alt_x, ctrl_o) = (
-        handled(key("down")),
-        handled(key("tab")),
-        handled(alt_x()),
-        handled(ctrl("o")),
+    // Asked of the hook directly, outside the loop: `awaited` runs a
+    // runtime of its own, so it cannot be called from inside a run_app
+    // action.
+    let mut claimed = Vec::new();
+    for (spec, event) in [
+        ("down", key("down")),
+        ("tab", key("tab")),
+        ("alt+x", alt_x()),
+        ("ctrl+o", ctrl("o")),
+    ] {
+        claimed.push((spec, awaited(app.hooks.on_key(&mut app.context, &event))));
+    }
+    assert_eq!(
+        claimed,
+        [
+            ("down", false),
+            ("tab", false),
+            ("alt+x", false),
+            ("ctrl+o", true)
+        ]
     );
-    assert_eq!((down, tab, alt_x), (false, false, false));
-    assert!(ctrl_o);
 }

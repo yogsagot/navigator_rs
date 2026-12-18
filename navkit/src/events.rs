@@ -3,11 +3,15 @@
 //! Everything the outside world does to the application arrives as one of
 //! these: keys, mouse actions, terminal resizes and bracketed pastes.  A
 //! widget's own events -- "this button was pressed" -- are [`CustomEvent`]s
-//! travelling the other way, through [`crate::Tree::announce`].  Events are
+//! travelling the other way, through [`crate::Tree::emit`].  This module
+//! carries only the events navkit itself raises -- terminal input and the
+//! loop's wake; everything a *widget* means belongs to the library that
+//! declares the widget, as navml's `ClickEvent` does beside its `Button`.  Events are
 //! immutable values -- handlers report that they consumed an event by
 //! returning `true`, never by mutating it.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -21,9 +25,9 @@ pub enum Event {
     /// Internal: wakes the event loop so it can repaint or shut down.
     Wake,
     /// Anything posted that the variants above do not know.  It has no sender
-    /// in the widget tree -- nobody announced it -- so it stops at the
+    /// in the widget tree -- nobody emitted it -- so it stops at the
     /// application's [`crate::Hooks::on_custom_event`].  A widget's own event
-    /// goes the other way, through [`crate::Tree::announce`].
+    /// goes the other way, through [`crate::Tree::emit`].
     Custom(Posted),
 }
 
@@ -54,7 +58,7 @@ impl fmt::Debug for Posted {
 }
 
 /// An event the loop has no variant for: a widget's own -- "this button was
-/// pressed" -- travelling up through [`crate::Tree::announce`], or anything an
+/// pressed" -- travelling up through [`crate::Tree::emit`], or anything an
 /// application posts as [`Event::Custom`].
 ///
 /// Every one knows the name of the handler a markup document gives for it,
@@ -251,23 +255,55 @@ pub struct PasteEvent {
     pub text: String,
 }
 
-/// A widget joined a live tree: it and its ancestors are under the root of a
-/// tree an application displays.  Delivered to [`crate::Widget::on_mount`],
-/// or to a handler assigned with [`crate::Tree::set_handler`].
+/// An event type, as a widget declares it in [`crate::Widget::emits`]: its
+/// identity, its name, and the handler it reaches.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EventType {
+    /// The type's own name, `ClickEvent`.
+    pub name: &'static str,
+    /// The handler a markup document writes for it, `on_click`.
+    pub handler: String,
+    pub type_id: TypeId,
+}
+
+impl EventType {
+    /// The declaration for `E`, reaching the handler its name derives.  An
+    /// event that overrides [`CustomEvent::handler`] is declared with
+    /// [`EventType::with_handler`]: the name is read off a value, and a
+    /// declaration has only the type.
+    pub fn of<E: CustomEvent>() -> EventType {
+        let name = short_type_name(std::any::type_name::<E>());
+        EventType {
+            name,
+            handler: handler_name(name),
+            type_id: TypeId::of::<E>(),
+        }
+    }
+
+    /// The declaration for `E`, reaching `handler`.
+    pub fn with_handler<E: CustomEvent>(handler: &str) -> EventType {
+        EventType {
+            handler: handler.to_string(),
+            ..EventType::of::<E>()
+        }
+    }
+}
+
+/// Every event `widget` and the components it is built on declare they emit.
 ///
-/// Carries nothing.  It exists as a value rather than as a bare `on_mount()`
-/// call because every handler markup can write takes exactly one argument --
-/// so a lifecycle hook that took none would be the one shape a `.nml`
-/// document could not spell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct MountEvent;
-
-impl CustomEvent for MountEvent {}
-
-/// A widget is leaving a live tree, delivered while it still has its place:
-/// before it is unlinked and before its effects are disposed, so a handler
-/// can still read its parent, its geometry and whatever state it kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct UnmountEvent;
-
-impl CustomEvent for UnmountEvent {}
+/// The one place a widget's emitted surface is answered for -- a reader, a
+/// test and navml's code generator ask this rather than looking for `emit`
+/// calls.  **It unions down the bases rather than shadowing**: a derived
+/// component that emits something new is *adding* to what its base emits, so
+/// it need not name its base's events to keep them.  Python walks the class's
+/// MRO; a Rust component embeds its base and says so in
+/// [`crate::Widget::base`], which is the chain walked here.
+pub fn emitted(widget: &dyn crate::Widget) -> BTreeSet<EventType> {
+    let mut found = BTreeSet::new();
+    let mut current = Some(widget);
+    while let Some(widget) = current {
+        found.extend(widget.emits());
+        current = widget.base();
+    }
+    found
+}

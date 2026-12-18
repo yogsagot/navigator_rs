@@ -22,11 +22,11 @@ pub mod widget;
 pub use application::{AppContext, Application, Hooks, Waker};
 pub use capabilities::TerminalInfo;
 pub use events::{
-    CustomEvent, Event, KeyEvent, MountEvent, MouseAction, MouseButton, MouseEvent, PasteEvent,
-    Posted, ResizeEvent, UnmountEvent,
+    CustomEvent, Event, EventType, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent,
+    Posted, ResizeEvent, emitted,
 };
 pub use screen::{Cell, Region, ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};
 pub use stylesheet::{Declarations, Stylesheet, StylesheetError};
 pub use terminal::{Terminal, TerminalDevice, encode_key};
-pub use widget::{Container, Frame, Tree, Widget, WidgetId};
+pub use widget::{Container, Frame, Handled, Tree, Widget, WidgetId, handled};

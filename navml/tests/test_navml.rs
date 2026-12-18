@@ -15,9 +15,15 @@
 //! Rust alone, `Label` is markup alone, `Button` is both, and `FramedButton`
 //! is both *and* derived from a component that is itself both.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use navkit::events::{EventType, MouseAction, MouseButton, MouseEvent, emitted};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
-use navkit::{Frame, ScreenBuffer, Surface, Tree, WidgetId};
+use navkit::testing::awaited;
+use navkit::{Container, Frame, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId, handled};
+use navml::widgets::button::ClickEvent;
 use navml::widgets::{Button, FramedButton, Label, Spacer};
 
 fn sized(width: i32, height: i32) -> Frame {
@@ -103,8 +109,7 @@ fn both_halves_state_is_the_component_s() {
     let id = Button::insert(&mut tree, sized(10, 3));
     let button = tree.get::<Button>(id).unwrap();
     button.text.set("x".to_string()); // declared by the markup half
-    button.press(); // declared by the hand-written half
-    assert!(button.pressed.get());
+    assert!(button.enabled.get()); // declared by the hand-written half
     assert_eq!(button.geometry.width.get(), 10); // navkit's
 }
 
@@ -288,4 +293,109 @@ fn every_generated_half_has_its_markup_beside_it() {
         }
     }
     assert_eq!(generated, 3);
+}
+
+// -- a component with an event of its own ----------------------------------
+
+/// The public surface navml's generator will check an `on_click:` line
+/// against, and the one a reader consults instead of hunting for emit calls.
+#[test]
+fn a_button_declares_the_event_it_emits() {
+    let mut tree = Tree::new();
+    let id = Button::insert(&mut tree, sized(10, 1));
+    let declared = emitted(tree.get::<Button>(id).unwrap());
+    assert_eq!(
+        declared.into_iter().collect::<Vec<_>>(),
+        [EventType::of::<ClickEvent>()]
+    );
+    assert_eq!(EventType::of::<ClickEvent>().handler, "on_click");
+}
+
+/// A button under a plain root, a click handler assigned onto it, and the
+/// clicks that handler saw.
+fn listened_button(tree: &mut Tree) -> (WidgetId, WidgetId, Rc<RefCell<u32>>) {
+    let root = tree.insert(Container, sized(40, 10));
+    let button = Button::insert(tree, sized(10, 1));
+    tree.add(root, button);
+    let seen = Rc::new(RefCell::new(0));
+    let count = seen.clone();
+    tree.set_handler::<ClickEvent, _>(button, move |_tree, _event| {
+        *count.borrow_mut() += 1;
+        handled(true)
+    });
+    (root, button, seen)
+}
+
+/// Two routes, one thing they mean: a listener never learns which fired.
+#[test]
+fn both_keys_reach_the_same_handler() {
+    for key in ["enter", "space"] {
+        let mut tree = Tree::new();
+        let (_, button, seen) = listened_button(&mut tree);
+        assert!(awaited(tree.dispatch_key(button, &KeyEvent::new(key))));
+        assert_eq!(*seen.borrow(), 1, "{key}");
+    }
+}
+
+#[test]
+fn a_mouse_press_reaches_the_same_handler_as_the_keys() {
+    let mut tree = Tree::new();
+    let (_, button, seen) = listened_button(&mut tree);
+    let press = MouseEvent {
+        x: 0,
+        y: 0,
+        button: MouseButton::Left,
+        action: MouseAction::Press,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    assert!(awaited(tree.dispatch_mouse(button, &press)));
+    assert_eq!(*seen.borrow(), 1);
+}
+
+/// Why an alias to a widget is not needed: a container catches what its
+/// children emit without reaching through them to connect anything.
+/// Python calls `press()` directly; a Rust component's methods take its id
+/// and the tree, so the press goes in by its key.
+#[test]
+fn a_click_bubbles_to_an_ancestor_that_never_named_the_button() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, sized(40, 10));
+    let boxed = tree.insert_child(root, Container, sized(40, 10));
+    let button = Button::insert(&mut tree, sized(10, 1));
+    tree.add(boxed, button);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let record = seen.clone();
+    tree.set_handler::<ClickEvent, _>(root, move |_tree, event| {
+        record.borrow_mut().push(*event);
+        handled(true)
+    });
+    assert!(awaited(tree.dispatch_key(button, &KeyEvent::new("enter"))));
+    assert_eq!(*seen.borrow(), [ClickEvent]);
+}
+
+/// State is reactive, what happened is an event -- the division the whole
+/// mechanism rests on, with the two meeting in one method.
+#[test]
+fn a_disabled_button_emits_nothing() {
+    let mut tree = Tree::new();
+    let (_, button, seen) = listened_button(&mut tree);
+    tree.get::<Button>(button).unwrap().enabled.set(false);
+    assert!(!awaited(tree.dispatch_key(button, &KeyEvent::new("enter"))));
+    assert_eq!(*seen.borrow(), 0);
+}
+
+/// Through the base the derived component embeds -- the case Python's
+/// four-deep merged MRO stands for here.
+#[test]
+fn a_derived_component_keeps_the_event_its_base_emits() {
+    let mut tree = Tree::new();
+    let id = FramedButton::insert(&mut tree, sized(20, 4));
+    let declared = emitted(tree.get::<FramedButton>(id).unwrap());
+    assert_eq!(
+        declared.into_iter().collect::<Vec<_>>(),
+        [EventType::of::<ClickEvent>()]
+    );
+    assert_eq!(tree.geometry(id).type_names(), ["FramedButton", "Button"]);
 }
