@@ -135,7 +135,11 @@ pub struct Geometry {
     tree_stylesheet: Reactive<Rc<Stylesheet>>,
     /// Everything the cascade says about this widget: matching rules in
     /// `(specificity, order)`, then the inline declarations on top.
-    pub declarations: Computed<Declarations>,
+    ///
+    /// Named for the half of the cascade it carries rather than just
+    /// `declarations`, which would read as the reactive state a widget
+    /// declares -- a different thing at a different level.
+    pub style_declarations: Computed<Declarations>,
     /// How this widget's own cells look, cascade and inheritance resolved.
     pub style: Computed<Style>,
     /// What a type selector matches, most specific first; see
@@ -265,14 +269,14 @@ impl Geometry {
             states: Reactive::new(Vec::new()).named("Widget.states"),
             parent,
         };
-        let declarations = Computed::new(move || {
+        let style_declarations = Computed::new(move || {
             let mut resolved = stylesheet
                 .get()
                 .declarations_for(&target, &PartRequest::widget());
             resolved.merge(&inline_style.get());
             resolved
         })
-        .named("Widget.declarations");
+        .named("Widget.style_declarations");
         // Inherits by starting from the parent's style rather than from
         // nothing, so a widget the sheet says nothing about looks like its
         // container.  Only what something actually declared stops descending.
@@ -280,7 +284,7 @@ impl Geometry {
             let base = parent
                 .get()
                 .map_or(DEFAULT_STYLE, |parent| parent.style.get());
-            declarations.get().appearance(base)
+            style_declarations.get().appearance(base)
         })
         .named("Widget.style");
         let part_styles = Computed::with_equal(
@@ -308,7 +312,7 @@ impl Geometry {
             own_stylesheet,
             stylesheet,
             tree_stylesheet,
-            declarations,
+            style_declarations,
             style,
             type_names: target.type_names,
             states: target.states,
@@ -427,7 +431,7 @@ impl Geometry {
         if STYLE_FIELDS.contains(&name) {
             return None;
         }
-        self.declarations
+        self.style_declarations
             .with(|declarations| declarations.get(name).cloned())
     }
 
@@ -474,7 +478,7 @@ impl Geometry {
     pub fn dispose(&self) {
         self.part_styles.dispose();
         self.style.dispose();
-        self.declarations.dispose();
+        self.style_declarations.dispose();
         self.stylesheet.dispose();
         self.own_stylesheet.dispose();
         for value in [self.x, self.y, self.width, self.height] {
