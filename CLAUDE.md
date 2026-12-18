@@ -87,7 +87,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4fd490703` "version 0.0.2". Next: `0f56e74c5` "version 0.0.3".
+Last ported Python commit: `0f56e74c5` "version 0.0.3". Next: `405378334` "release: import the signing subkey, not the stubbed primary".
 
 ## Commands
 
