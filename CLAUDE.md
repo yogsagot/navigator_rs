@@ -56,6 +56,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   placeholders until the first real release keeps 0.1.0. Python's `navfm` alias has no counterpart: a crate cannot
   make `cargo install navfm` install another crate's binary. Verify with `cargo publish --workspace --dry-run` and by
   `cargo install --path navigator --root <tmp>` then `nav --list-themes` from outside the checkout.
+- `.deb`/`.rpm` (`packaging/linux/`): `NFPM=/path/to/nfpm packaging/linux/build.sh` builds `nav` in release mode,
+  stages it under `build/` (gitignored), asserts it lists all eleven themes and links only what `nfpm.yaml` declares
+  (glibc, libgcc_s), then packages both formats from the one `nfpm.yaml`. A native binary, so per architecture
+  (`NAV_ARCH`, Go's names) where Python's is `noarch`; no launcher script, no install scripts, nothing vendored.
+  `tools/native-version` (std only, the port of `native_version.py`) maps the Cargo version: SemVer's `-` becomes `~`,
+  and one tilde is enough -- SemVer already orders `dev` after `beta` as dpkg does, where PEP 440's `.devN` needed
+  two. Its tests check the order with `dpkg --compare-versions`, not against a table.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -67,7 +74,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `a42c1e346` "pypi installation". Next: `430a39291` "deb/rpm".
+Last ported Python commit: `430a39291` "deb/rpm". Next: `ca3d9344a` "deb/rpm" (`nav --version`, whose tests
+`430a39291` already added -- they are ported with it).
 
 ## Commands
 

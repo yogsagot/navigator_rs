@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["navkit", "navigator", "tools/palconv"]
+members = ["navkit", "navigator", "tools/palconv", "tools/native-version"]
 
 [workspace.package]
 # 0.0.x is deliberately the placeholder series: crates.io never lets a version

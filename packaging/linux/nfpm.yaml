@@ -1,0 +1,56 @@
+# The .deb and the .rpm, from one description.
+#
+# Both are built from the staging tree that build.sh assembles.  Unlike the
+# Python package -- `Architecture: all', a pure-Python tree on the system
+# interpreter -- `nav' here is one native binary, so the package is built per
+# architecture: build.sh exports NAV_ARCH in Go's spelling (amd64, arm64),
+# which nfpm translates for each format.  It needs nothing from the system but
+# the C library and the unwinder, and build.sh fails the build if the binary
+# ever links anything else, since the `depends' below would then be a lie.
+#
+# Version fields come from the environment because build.sh derives them:
+# NAV_VERSION is the Cargo version mapped by tools/native-version so that
+# Debian and RPM order pre-releases the way Cargo does.
+name: navigator-fm
+arch: ${NAV_ARCH}
+platform: linux
+version: ${NAV_VERSION}
+version_schema: none # the mapping is ours; nfpm must not second-guess it
+release: ${NAV_RELEASE}
+section: utils
+priority: optional
+maintainer: Juris Krumgolds <juris@wivvies.com>
+vendor: Juris Krumgolds
+homepage: https://github.com/yogsagot/navigator
+license: MIT
+description: |
+  DOS Navigator two-panel file manager for POSIX terminals
+  Navigator is a faithful recreation of the DOS Navigator file manager by
+  Ritlabs: two directory panels, the menu bar, the function-key bar and the
+  original colour schemes, decoded from DOS Navigator's own .PAL palettes.
+  .
+  A single native binary; the colour schemes are compiled into it.
+
+# What `ldd nav' names, and nothing else: glibc, and libgcc_s for unwinding a
+# panic.  nfpm does not compute shared-library dependencies the way
+# dpkg-shlibdeps would, so they are spelled out per format.
+depends:
+  - libc6
+  - libgcc-s1
+overrides:
+  rpm:
+    depends:
+      - glibc
+      - libgcc
+
+contents:
+  - src: build/root/usr/bin/nav
+    dst: /usr/bin/nav
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/doc/navigator-fm/copyright
+
+# No install scripts.  Python's byte-compiled the vendored tree after install
+# and removed the caches after uninstall; a binary has neither, so dpkg and
+# rpm alone know every file this package puts down.

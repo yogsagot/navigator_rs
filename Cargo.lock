@@ -195,6 +195,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-version"
+version = "0.0.1"
+
+[[package]]
 name = "navigator-fm"
 version = "0.0.1"
 dependencies = [
