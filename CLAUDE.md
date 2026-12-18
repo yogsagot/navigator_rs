@@ -17,15 +17,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   parent) is reactive, in a `Copy` `Geometry` (`tree.geometry(id)`; `tree.frame(id)` is a plain snapshot); a widget's
   own state is a `Box<dyn Widget>`, reached with `tree.get/get_mut::<T>(id)`. Widgets paint from `0, 0` into a
   `&mut dyn Surface` (a `View` clipped to their area); positions are relative to the parent.
-- Styles (`navkit::stylesheet`, `.nss`): a widget's `style` is a `Computed` cascade -- parent style, the tree's sheet
-  (`Tree::set_stylesheet`, `Application::with_stylesheet`), then `inline_style`. A non-default `Frame::style` at
+- Styles (`navkit::stylesheet`, `.nss`): a widget's `style` is a `Computed` cascade -- parent style, the governing sheet
+  (the nearest `Geometry::set_stylesheet` up the tree, else `Tree::set_stylesheet` / `Application::with_stylesheet`),
+  then `inline_style`. A widget that paints parts keeps its `Geometry` for `part_style`. A non-default `Frame::style` at
   creation becomes the inline style. Type selectors match `Widget::type_names()` (default: the struct's name; `Widget`
   always matches); `:state` matches only states registered with `Geometry::add_state`. Parsed by hand, no regex.
   Python's application subclass becomes an implementation of `navkit::Hooks`.
 
 ## Progress
 
-Last ported Python commit: `09966e918` "style engine". Next: `2fe5d7212` "nav ported to style engine".
+Last ported Python commit: `2fe5d7212` "nav ported to style engine". Next: `f72442683` "nav ported to style engine, navigator.nss file".
 
 ## Commands
 

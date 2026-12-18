@@ -620,3 +620,29 @@ fn the_part_resolver_is_rebuilt_when_the_sheet_changes() {
         Some(Color::Indexed(15))
     );
 }
+
+#[test]
+fn a_widget_carrying_a_sheet_governs_its_subtree() {
+    let mut tree = tree_with("Label { fg: red }");
+    let root = tree.insert(Manager, Frame::default());
+    let inside = tree.insert_child(root, Label, Frame::default());
+    let outside = tree.insert(Label, Frame::default());
+    tree.geometry(root)
+        .set_stylesheet(sheet("Label { fg: blue }"));
+    assert_eq!(tree.frame(inside).style.fg, Some(Color::Indexed(4)));
+    assert_eq!(tree.frame(outside).style.fg, Some(Color::Indexed(1)));
+}
+
+#[test]
+fn the_nearest_sheet_wins() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Manager, Frame::default());
+    let middle = tree.insert_child(root, Manager, Frame::default());
+    let label = tree.insert_child(middle, Label, Frame::default());
+    tree.geometry(root)
+        .set_stylesheet(sheet("Label { fg: red }"));
+    assert_eq!(tree.frame(label).style.fg, Some(Color::Indexed(1)));
+    tree.geometry(middle)
+        .set_stylesheet(sheet("Label { fg: blue }"));
+    assert_eq!(tree.frame(label).style.fg, Some(Color::Indexed(4)));
+}

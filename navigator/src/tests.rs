@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use navkit::events::{MouseAction, MouseButton};
-use navkit::style::DEFAULT_STYLE;
+use navkit::style::{DEFAULT_STYLE, LIGHT_CYAN, RED};
+use navkit::stylesheet::{Value, load, parse};
 use navkit::testing::{FakeTerminal, key, run_app, settle};
 use navkit::widget::Geometry;
 use navkit::{
@@ -17,7 +18,7 @@ use navkit::{
 };
 use tempfile::TempDir;
 
-use super::{DirEntry, Manager, Navigator, Panel};
+use super::{DirEntry, Manager, Navigator, Panel, SCHEME, scheme};
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -42,13 +43,20 @@ fn many_files(count: usize) -> (TempDir, PathBuf) {
 }
 
 /// A panel on `path` sized `width` x `height`, and its geometry.
+///
+/// A panel outside the desktop has no scheme to resolve against, so it gets
+/// the Navigator one directly -- the same sheet `Manager` installs on itself.
 fn sized_panel(path: &Path, width: i32, height: i32) -> (Panel, Geometry) {
     let geometry = Geometry::new(Frame {
         width,
         height,
         ..Frame::default()
     });
-    (Panel::new(path.to_path_buf(), geometry), geometry)
+    geometry.set_stylesheet(scheme());
+    let panel = Panel::new(path.to_path_buf(), geometry);
+    // What the tree does on insert, so `Panel` rules match.
+    geometry.set_type_names(panel.type_names());
+    (panel, geometry)
 }
 
 /// A 40x20 panel on `path`.
@@ -467,4 +475,38 @@ fn the_wheel_scrolls_the_panel_under_the_pointer() {
     let mut app = navigator(&root);
     run_app(&mut app, vec![press(5, 5, MouseButton::WheelDown).into()]).unwrap();
     assert_eq!(left(&app).cursor.get(), 3);
+}
+
+#[test]
+fn the_scheme_drives_the_panel_rather_than_decorating_it() {
+    // Swapping the sheet must change what the panel paints.  The migration
+    // is only real if the render methods read the cascade: a theme that
+    // redefines one variable should reach the frame colour without touching
+    // a single rule.
+    let (_directory, root) = fixture();
+    let (panel, geometry) = panel(&root);
+    assert_eq!(geometry.style.get().fg, Some(LIGHT_CYAN)); // from $panel-fg
+    geometry.set_stylesheet(load(&[("s.nss", SCHEME), ("t.nss", "$panel-fg: red;")]).unwrap());
+    assert_eq!(geometry.style.get().fg, Some(RED));
+    let buffer = painted(&panel, geometry);
+    assert_eq!(buffer.get(0, 0).style.fg, Some(RED)); // the frame really is painted in it
+}
+
+#[test]
+fn the_border_comes_from_the_sheet_not_from_active() {
+    // `active` picks the frame only because a rule says so.
+    let (_directory, root) = fixture();
+    let (panel, geometry) = panel(&root);
+    panel.active.set(true);
+    assert_eq!(
+        geometry.style_property("border"),
+        Some(Value::Keyword("double".to_string()))
+    );
+    let text = format!("{SCHEME}\nPanel:active {{ border: single }}");
+    geometry.set_stylesheet(parse(&text).unwrap());
+    assert_eq!(
+        geometry.style_property("border"),
+        Some(Value::Keyword("single".to_string()))
+    );
+    assert!(row(&painted(&panel, geometry), 0).starts_with('┌'));
 }

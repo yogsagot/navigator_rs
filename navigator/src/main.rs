@@ -11,26 +11,55 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use navkit::reactive::{Computed, Reactive, effect};
-use navkit::style::{BLACK, BLUE, CYAN, LIGHT_CYAN, RED, WHITE};
+use navkit::style::{BLACK, CYAN};
+use navkit::stylesheet::{Stylesheet, Value, parse_source, register_property};
 use navkit::widget::Geometry;
 use navkit::{
     AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Style,
     Surface, Tree, Widget, WidgetId,
 };
 
-const PANEL: Style = Style::new(LIGHT_CYAN, BLUE);
-const PANEL_TEXT: Style = Style::new(LIGHT_CYAN, BLUE);
-const PANEL_DIR: Style = Style {
-    bold: true,
-    ..Style::new(WHITE, BLUE)
-};
-const PANEL_TITLE: Style = Style::new(BLACK, CYAN);
-const PANEL_TITLE_DIM: Style = Style::new(LIGHT_CYAN, BLUE);
-const CURSOR: Style = Style::new(BLACK, CYAN);
-const MENU: Style = Style::new(BLACK, CYAN);
-const MENU_HOTKEY: Style = Style::new(RED, CYAN);
-const KEYBAR_NUMBER: Style = Style::new(WHITE, BLACK);
-const KEYBAR_LABEL: Style = Style::new(BLACK, CYAN);
+/// The classic DOS Navigator scheme.  Everything the screen looks like is
+/// here rather than spread through the `render` methods, and most of it is
+/// what is *not* written: a part with no rule of its own inherits its widget,
+/// which is why the panel title, the footer, the error line and an ordinary
+/// row need no declarations at all.
+const SCHEME: &str = "
+$panel-fg:  light_cyan;   $panel-bg:  red;
+$accent-fg: black;        $accent-bg: cyan;
+
+Manager { fg: cyan; bg: black }
+
+Panel                { fg: $panel-fg; bg: $panel-bg; border: single }
+Panel:active         { border: double }
+Panel:active::title  { fg: $accent-fg; bg: $accent-bg }
+Panel::row.directory { fg: white; bold: true }
+/* The cursor wins over the directory colour, and turns its bold off again --
+   without that the two rules tie on specificity and `bold` would survive,
+   which is the one place a per-property cascade differs from picking a
+   winning rule outright. */
+Panel::row:selected  { fg: $accent-fg; bg: $accent-bg; bold: false }
+
+MenuBar         { fg: $accent-fg; bg: $accent-bg }
+MenuBar::hotkey { fg: red }
+
+KeyBar          { fg: $accent-fg; bg: $accent-bg }
+KeyBar::number  { fg: white; bg: black }
+";
+
+/// The Navigator scheme, parsed.
+///
+/// `border` is not a field of `Style` -- a box-drawing character set is an
+/// input to a drawing operation, not an appearance a cell can carry -- so the
+/// widget that reads it has to declare it before a sheet may name it.
+fn scheme() -> Stylesheet {
+    register_property(&["border"]);
+    parse_source(SCHEME, "<navigator scheme>", 0).expect("the built-in scheme parses")
+}
+
+/// What the buffer is cleared to before the tree paints over it.  Kept as a
+/// value because the application clears the screen before any widget is
+/// consulted.
 const DESKTOP: Style = Style::new(CYAN, BLACK);
 
 const MENU_ITEMS: [&str; 5] = ["Left", "Files", "Commands", "Options", "Right"];
@@ -97,6 +126,7 @@ fn error_text(error: &std::io::Error) -> String {
 /// visible -- hold no matter which path changed the state, including a
 /// terminal resize, which the old imperative version got wrong.
 struct Panel {
+    geometry: Geometry,
     path: Reactive<PathBuf>,
     entries: Reactive<Vec<DirEntry>>,
     error: Reactive<Option<String>>,
@@ -163,6 +193,9 @@ impl Panel {
         let cursor = Reactive::new(0).named("Panel.cursor");
         let scroll = Reactive::new(0).named("Panel.scroll");
         let active = Reactive::new(false).named("Panel.active");
+        // What `Panel:active` matches: the frame and title follow it only
+        // because the scheme says so.
+        geometry.add_state("active", active);
         let reload_token = Reactive::new(0_u64).named("Panel.reload_token");
         let return_to = Rc::new(RefCell::new(None::<String>));
 
@@ -248,6 +281,7 @@ impl Panel {
         .named("Panel.follow_cursor");
 
         Panel {
+            geometry,
             path,
             entries,
             error,
@@ -305,18 +339,15 @@ impl Panel {
 
     fn render_title(&self, frame: &Frame, surface: &mut dyn Surface) {
         let label = self.title_text.get();
-        let style = if self.active.get() {
-            PANEL_TITLE
-        } else {
-            PANEL_TITLE_DIM
-        };
+        let style = self.geometry.part_style("title", &[], &[]);
         let x = ((frame.width - char_count(&label)) / 2).max(1);
         surface.draw_text(x, 0, &label, style, None);
     }
 
     fn render_entries(&self, frame: &Frame, surface: &mut dyn Surface) {
         if let Some(error) = self.error.get() {
-            surface.draw_text(2, 2, &error, PANEL_TEXT, Some(frame.width - 4));
+            let style = self.geometry.part_style("error", &[], &[]);
+            surface.draw_text(2, 2, &error, style, Some(frame.width - 4));
             return;
         }
         // Still an explicit limit: the name stops where the size column
@@ -336,14 +367,15 @@ impl Panel {
                 else {
                     break;
                 };
+                // The cursor only shows on the panel that has focus, so the
+                // two conditions are ANDed here rather than left to an
+                // `:active` selector: the row fill below is gated on the same
+                // answer.
                 let selected = index == cursor && active;
-                let style = if selected {
-                    CURSOR
-                } else if entry.is_dir {
-                    PANEL_DIR
-                } else {
-                    PANEL_TEXT
-                };
+                let classes: &[&str] = if entry.is_dir { &["directory"] } else { &[] };
+                let style = self
+                    .geometry
+                    .part_style("row", classes, &[("selected", selected)]);
                 let y = 1 + row;
                 if selected {
                     surface.fill(1, y, frame.width - 2, 1, ' ', style);
@@ -357,7 +389,8 @@ impl Panel {
     fn render_footer(&self, frame: &Frame, surface: &mut dyn Surface) {
         let summary = self.footer_text.get();
         let x = ((frame.width - char_count(&summary)) / 2).max(1);
-        surface.draw_text(x, frame.height - 1, &summary, PANEL, None);
+        let style = self.geometry.part_style("footer", &[], &[]);
+        surface.draw_text(x, frame.height - 1, &summary, style, None);
     }
 }
 
@@ -368,8 +401,8 @@ impl Widget for Panel {
             0,
             frame.width,
             frame.height,
-            PANEL,
-            self.active.get(),
+            frame.style,
+            self.geometry.style_property("border") == Some(Value::Keyword("double".to_string())),
             Some(' '),
         );
         self.render_title(frame, surface);
@@ -379,27 +412,34 @@ impl Widget for Panel {
 }
 
 /// The pull-down menu bar across the top of the screen.
-struct MenuBar;
+struct MenuBar {
+    geometry: Geometry,
+}
 
 impl Widget for MenuBar {
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        surface.fill(0, 0, frame.width, 1, ' ', MENU);
+        let (label, hotkey_style) = (frame.style, self.geometry.part_style("hotkey", &[], &[]));
+        surface.fill(0, 0, frame.width, 1, ' ', label);
         let mut column = 1;
         for item in MENU_ITEMS {
             let (hotkey, rest) = item.split_at(1);
-            surface.draw_text(column, 0, hotkey, MENU_HOTKEY, None);
-            surface.draw_text(column + 1, 0, rest, MENU, None);
+            surface.draw_text(column, 0, hotkey, hotkey_style, None);
+            surface.draw_text(column + 1, 0, rest, label, None);
             column += char_count(item) + 2;
         }
     }
 }
 
 /// The F1..F10 hint bar across the bottom of the screen.
-struct KeyBar;
+struct KeyBar {
+    geometry: Geometry,
+}
 
 impl Widget for KeyBar {
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        surface.fill(0, 0, frame.width, 1, ' ', KEYBAR_LABEL);
+        let label_style = frame.style;
+        let number_style = self.geometry.part_style("number", &[], &[]);
+        surface.fill(0, 0, frame.width, 1, ' ', label_style);
         let slot = (frame.width / FUNCTION_KEYS.len() as i32).max(3);
         for (index, label) in FUNCTION_KEYS.iter().enumerate() {
             let column = index as i32 * slot;
@@ -408,13 +448,13 @@ impl Widget for KeyBar {
             }
             let number = (index + 1).to_string();
             let number_width = char_count(&number);
-            surface.draw_text(column, 0, &number, KEYBAR_NUMBER, None);
+            surface.draw_text(column, 0, &number, number_style, None);
             let label_width = (slot - number_width).max(0) as usize;
             surface.draw_text(
                 column + number_width,
                 0,
                 &format!("{label:<label_width$}"),
-                KEYBAR_LABEL,
+                label_style,
                 Some(slot - number_width),
             );
         }
@@ -440,10 +480,10 @@ struct Manager {
 impl Manager {
     /// Build the desktop in `tree` and return its id.
     fn build(tree: &mut Tree, left: PathBuf, right: PathBuf) -> WidgetId {
-        let menu = tree.insert(MenuBar, Frame::styled(MENU));
-        let left = tree.insert_with(Frame::styled(PANEL), |geometry| Panel::new(left, geometry));
-        let right = tree.insert_with(Frame::styled(PANEL), |geometry| Panel::new(right, geometry));
-        let keybar = tree.insert(KeyBar, Frame::styled(KEYBAR_LABEL));
+        let menu = tree.insert_with(Frame::default(), |geometry| MenuBar { geometry });
+        let left = tree.insert_with(Frame::default(), |geometry| Panel::new(left, geometry));
+        let right = tree.insert_with(Frame::default(), |geometry| Panel::new(right, geometry));
+        let keybar = tree.insert_with(Frame::default(), |geometry| KeyBar { geometry });
         let left_active = tree.get::<Panel>(left).expect("a Panel").active;
         let right_active = tree.get::<Panel>(right).expect("a Panel").active;
         let active_panel = Computed::new(move || if left_active.get() { left } else { right })
@@ -457,7 +497,10 @@ impl Manager {
             right_active,
             active_panel,
         };
-        let id = tree.insert(manager, Frame::styled(DESKTOP));
+        let id = tree.insert(manager, Frame::default());
+        // The desktop brings its own look, so the tree is styled with or
+        // without an application around it.
+        tree.geometry(id).set_stylesheet(scheme());
         for child in [menu, left, right, keybar] {
             tree.add(id, child);
         }
@@ -514,7 +557,7 @@ impl Manager {
 
 impl Widget for Manager {
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
-        surface.fill(0, 0, frame.width, frame.height, ' ', DESKTOP);
+        surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
     }
 }
 

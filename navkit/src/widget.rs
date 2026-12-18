@@ -23,7 +23,8 @@
 //!
 //! A widget's style is not assigned but derived, by the cascade in
 //! [`crate::stylesheet`]: the parent's resolved style (so appearance
-//! inherits), then the tree's stylesheet rules matching the widget, then the
+//! inherits), then the rules of the governing stylesheet matching the widget
+//! -- the nearest one a widget up the tree carries, else the tree's -- then the
 //! widget's own inline declarations.  Its name, classes, registered states
 //! and inline declarations are observable as well, so changing any of them --
 //! or replacing the sheet -- restyles exactly the widgets it concerns.
@@ -119,9 +120,19 @@ pub struct Geometry {
     /// cascade property by property rather than replacing it, so it does not
     /// stop the properties it leaves alone from being inherited.
     pub inline_style: Reactive<Declarations>,
-    /// The sheet this widget resolves against: the tree's, shared by every
-    /// widget in it, so replacing it restyles the whole tree.
-    pub stylesheet: Reactive<Rc<Stylesheet>>,
+    /// A sheet governing this widget and everything under it, overriding
+    /// the tree's.  Normally `None`; set it with
+    /// [`Geometry::set_stylesheet`] on the root of a screen that brings its
+    /// own look.
+    pub own_stylesheet: Reactive<Option<Rc<Stylesheet>>>,
+    /// The sheet this widget resolves against: the nearest one carried by it
+    /// or a widget above it, and otherwise the tree's.  That is what lets a
+    /// self-contained screen -- or a test holding one widget -- be styled
+    /// without a tree around it.  Derived, so replacing any of those sheets
+    /// restyles everything below it without anything walking the tree.
+    pub stylesheet: Computed<Rc<Stylesheet>>,
+    /// The tree's sheet, shared by every widget in it.
+    tree_stylesheet: Reactive<Rc<Stylesheet>>,
     /// Everything the cascade says about this widget: matching rules in
     /// `(specificity, order)`, then the inline declarations on top.
     pub declarations: Computed<Declarations>,
@@ -218,9 +229,29 @@ impl Geometry {
     }
 
     /// Observable values starting from `frame`, resolving against
-    /// `stylesheet` -- which is how a [`Tree`] hands every widget its sheet.
-    pub fn with_stylesheet(frame: Frame, stylesheet: Reactive<Rc<Stylesheet>>) -> Geometry {
+    /// `tree_stylesheet` unless a sheet nearer to the widget says otherwise
+    /// -- which is how a [`Tree`] hands every widget its sheet.
+    pub fn with_stylesheet(frame: Frame, tree_stylesheet: Reactive<Rc<Stylesheet>>) -> Geometry {
         let parent = Reactive::new(None::<Geometry>).named("Widget.parent");
+        let own_stylesheet =
+            Reactive::with_equal(None::<Rc<Stylesheet>>, |old, new| match (old, new) {
+                (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+                (old, new) => old.is_none() && new.is_none(),
+            })
+            .named("Widget.own_stylesheet");
+        // The nearest sheet wins: this widget's own, else whatever governs
+        // its parent -- which ends at the tree's.
+        let stylesheet = Computed::with_equal(
+            move || {
+                own_stylesheet.get().unwrap_or_else(|| {
+                    parent
+                        .get()
+                        .map_or_else(|| tree_stylesheet.get(), |parent| parent.stylesheet.get())
+                })
+            },
+            Rc::ptr_eq,
+        )
+        .named("Widget.stylesheet");
         let inline = if frame.style == DEFAULT_STYLE {
             Declarations::new()
         } else {
@@ -274,7 +305,9 @@ impl Geometry {
             name: target.name,
             classes: target.classes,
             inline_style,
+            own_stylesheet,
             stylesheet,
+            tree_stylesheet,
             declarations,
             style,
             type_names: target.type_names,
@@ -430,12 +463,20 @@ impl Geometry {
         });
     }
 
-    /// Take every value out of the reactive graph.  The stylesheet is shared
-    /// with the tree and stays.
+    /// Govern this widget and everything under it with `sheet`, whatever
+    /// the tree's says.
+    pub fn set_stylesheet(&self, sheet: Stylesheet) {
+        self.own_stylesheet.set(Some(Rc::new(sheet)));
+    }
+
+    /// Take every value out of the reactive graph.  The tree's stylesheet is
+    /// shared and stays.
     pub fn dispose(&self) {
         self.part_styles.dispose();
         self.style.dispose();
         self.declarations.dispose();
+        self.stylesheet.dispose();
+        self.own_stylesheet.dispose();
         for value in [self.x, self.y, self.width, self.height] {
             value.dispose();
         }
