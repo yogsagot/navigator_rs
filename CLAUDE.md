@@ -85,7 +85,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `933342e72` "email address". Next: `c8606a1b6` "version 0.0.2".
+Last ported Python commit: `c8606a1b6` "version 0.0.2". Next: `4fd490703` "version 0.0.2".
 
 ## Commands
 
