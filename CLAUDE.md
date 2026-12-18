@@ -72,7 +72,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (`packaging/linux/repo/`) add to the checked-out site and refuse to publish fewer packages than `EXPECT_AT_LEAST`;
   the apt index is per architecture (`binary-amd64`, `binary-arm64`), not Python's `binary-all`. Secrets and variables
   as Python's: `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID` (the 16-hex-digit long id, which nfpm needs);
-  `make-signing-key.sh` makes them. The apt half is verified locally like Python's -- real `apt-get` with private
+  `make-signing-key.sh` makes them. The Rust release signs with **its own key**, not Python's: Python's public
+  keyring files are not copied; the maintainer runs `make-signing-key.sh` (with a different `NAME=`, since Python's
+  key holds the default name) and commits the two public files it writes to `packaging/linux/repo/`. The apt half is verified locally like Python's -- real `apt-get` with private
   `Dir::State`/`Dir::Cache` and a `file://` source, using a throwaway `GNUPGHOME` -- and the rpm half only in CI.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
@@ -85,7 +87,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `c8606a1b6` "version 0.0.2". Next: `4fd490703` "version 0.0.2".
+Last ported Python commit: `4fd490703` "version 0.0.2". Next: `0f56e74c5` "version 0.0.3".
 
 ## Commands
 
