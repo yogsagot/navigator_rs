@@ -21,7 +21,7 @@ use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, awaited, run_app};
 use navkit::{
-    Application, Container, Declarations, Frame, Handled, KeyEvent, MouseEvent, ScreenBuffer,
+    Application, Container, Declarations, Frame, Handled, KeyEvent, MouseClickEvent, ScreenBuffer,
     Style, Surface, Tree, Widget, WidgetId, handled,
 };
 
@@ -44,8 +44,8 @@ fn recording_mut(tree: &mut Tree, id: WidgetId) -> &mut RecordingWidget {
         .expect("a RecordingWidget")
 }
 
-fn click(x: i32, y: i32) -> MouseEvent {
-    MouseEvent {
+fn click(x: i32, y: i32) -> MouseClickEvent {
+    MouseClickEvent {
         x,
         y,
         button: MouseButton::Left,
@@ -441,11 +441,11 @@ impl Widget for Listener {
 
     /// A press turns into an emitted event: the whole of a mouse-driven
     /// button, with no focus notion in navkit.
-    fn on_mouse<'a>(
+    fn on_mouse_click<'a>(
         &'a mut self,
         id: WidgetId,
         tree: &'a mut Tree,
-        event: &'a MouseEvent,
+        event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         Box::pin(async move {
             if self.is_button && event.action == MouseAction::Press {
@@ -1264,8 +1264,8 @@ fn overlay_refuses_when_there_is_no_root() {
 //
 // Python's `dispatch_mouse` looks the handler up under `event.handler`, the
 // way `emit` does; here the walk is generic over `PointerEvent`, and each
-// kind is offered to its own method.  A plain `MouseEvent` reaches
-// `on_mouse`, so that path is the one it always was.
+// kind is offered to its own method.  A plain `MouseClickEvent` reaches
+// `on_mouse_click`, so that path is the one it always was.
 
 /// Records mouse actions, keeping the two gestures apart.  Python assigns an
 /// `on_double_click` onto the instances that want one; here `doubles` says
@@ -1292,11 +1292,11 @@ impl Clickable {
 }
 
 impl Widget for Clickable {
-    fn on_mouse<'a>(
+    fn on_mouse_click<'a>(
         &'a mut self,
         _id: WidgetId,
         _tree: &'a mut Tree,
-        _event: &'a MouseEvent,
+        _event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         self.presses.push(self.name);
         handled(true)
@@ -1321,8 +1321,8 @@ fn clickable(tree: &Tree, id: WidgetId) -> &Clickable {
     tree.get::<Clickable>(id).expect("a Clickable")
 }
 
-fn left_press(x: i32, y: i32) -> MouseEvent {
-    MouseEvent {
+fn left_press(x: i32, y: i32) -> MouseClickEvent {
+    MouseClickEvent {
         x,
         y,
         button: MouseButton::Left,

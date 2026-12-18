@@ -13,7 +13,7 @@ use crossterm::event as ct;
 
 use crate::capabilities::{Palette, TerminalInfo};
 use crate::events::{
-    Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent,
+    Event, KeyEvent, MouseAction, MouseButton, MouseClickEvent, PasteEvent, ResizeEvent,
 };
 
 pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
@@ -450,7 +450,7 @@ fn install_panic_hook() {
 pub fn from_crossterm(event: ct::Event) -> Option<Event> {
     match event {
         ct::Event::Key(key) => key_event(key).map(Event::Key),
-        ct::Event::Mouse(mouse) => Some(Event::Mouse(mouse_event(mouse))),
+        ct::Event::Mouse(mouse) => Some(Event::MouseClick(mouse_event(mouse))),
         ct::Event::Resize(width, height) => Some(Event::Resize(ResizeEvent {
             width: i32::from(width).max(1),
             height: i32::from(height).max(1),
@@ -539,7 +539,7 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
     Some(event)
 }
 
-fn mouse_event(mouse: ct::MouseEvent) -> MouseEvent {
+fn mouse_event(mouse: ct::MouseEvent) -> MouseClickEvent {
     let button = |button: ct::MouseButton| match button {
         ct::MouseButton::Left => MouseButton::Left,
         ct::MouseButton::Middle => MouseButton::Middle,
@@ -555,7 +555,7 @@ fn mouse_event(mouse: ct::MouseEvent) -> MouseEvent {
         ct::MouseEventKind::ScrollLeft => (MouseButton::WheelLeft, MouseAction::Press),
         ct::MouseEventKind::ScrollRight => (MouseButton::WheelRight, MouseAction::Press),
     };
-    MouseEvent {
+    MouseClickEvent {
         x: i32::from(mouse.column),
         y: i32::from(mouse.row),
         button,

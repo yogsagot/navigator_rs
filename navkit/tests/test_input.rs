@@ -144,7 +144,7 @@ fn mouse(
     column: u16,
     row: u16,
     modifiers: KeyModifiers,
-) -> navkit::MouseEvent {
+) -> navkit::MouseClickEvent {
     let event = CtMouse {
         kind,
         column,
@@ -152,7 +152,7 @@ fn mouse(
         modifiers,
     };
     match from_crossterm(CtEvent::Mouse(event)) {
-        Some(Event::Mouse(mouse)) => mouse,
+        Some(Event::MouseClick(mouse)) => mouse,
         other => panic!("{kind:?} gave {other:?}"),
     }
 }

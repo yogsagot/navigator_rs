@@ -23,7 +23,7 @@ pub use application::{AppContext, Application, Hooks, Waker};
 pub use capabilities::TerminalInfo;
 pub use events::{
     CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, MouseAction, MouseButton,
-    MouseEvent, PasteEvent, Posted, ResizeEvent, emitted,
+    MouseClickEvent, PasteEvent, Posted, ResizeEvent, emitted,
 };
 pub use screen::{Cell, Region, ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};

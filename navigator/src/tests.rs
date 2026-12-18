@@ -20,8 +20,8 @@ use navkit::terminal::{SHOW_CURSOR, encode_key};
 use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, settle};
 use navkit::widget::{BORDER, Geometry};
 use navkit::{
-    Application, Event, Frame, Hooks, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget,
-    WidgetId,
+    Application, Event, Frame, Hooks, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree,
+    Widget, WidgetId,
 };
 use tempfile::TempDir;
 
@@ -123,8 +123,8 @@ fn right(app: &Application<Navigator>) -> &Panel {
     app.context.tree.get::<Panel>(manager(app).right).unwrap()
 }
 
-fn press(x: i32, y: i32, button: MouseButton) -> MouseEvent {
-    MouseEvent {
+fn press(x: i32, y: i32, button: MouseButton) -> MouseClickEvent {
+    MouseClickEvent {
         x,
         y,
         button,

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::application::{AppContext, Application, Hooks};
 use crate::capabilities::{FULL, TerminalInfo};
-use crate::events::{DoubleClickEvent, Event, KeyEvent, MouseEvent};
+use crate::events::{DoubleClickEvent, Event, KeyEvent, MouseClickEvent};
 use crate::screen::Surface;
 use crate::terminal::TerminalDevice;
 use crate::widget::{Frame, Handled, Tree, Widget, WidgetId, handled};
@@ -184,11 +184,11 @@ impl Widget for RecordingWidget {
         handled(self.handles)
     }
 
-    fn on_mouse<'a>(
+    fn on_mouse_click<'a>(
         &'a mut self,
         _id: WidgetId,
         tree: &'a mut Tree,
-        event: &'a MouseEvent,
+        event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         self.mice.push((event.x, event.y));
         if self.invalidates {
@@ -266,9 +266,9 @@ impl From<KeyEvent> for Action {
     }
 }
 
-impl From<MouseEvent> for Action {
-    fn from(event: MouseEvent) -> Action {
-        Action::Event(Event::Mouse(event))
+impl From<MouseClickEvent> for Action {
+    fn from(event: MouseClickEvent) -> Action {
+        Action::Event(Event::MouseClick(event))
     }
 }
 

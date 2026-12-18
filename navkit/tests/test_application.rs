@@ -13,7 +13,7 @@ use navkit::stylesheet::parse;
 use navkit::terminal::{HIDE_CURSOR, SHOW_CURSOR, TerminalDevice};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, awaited, key, run_app};
 use navkit::{
-    AppContext, Application, Event, Frame, Handled, Hooks, KeyEvent, MouseEvent, PasteEvent,
+    AppContext, Application, Event, Frame, Handled, Hooks, KeyEvent, MouseClickEvent, PasteEvent,
     ResizeEvent, Style, Surface, Tree, Widget, WidgetId, handled,
 };
 
@@ -101,7 +101,7 @@ fn keys_reach_the_root_widget() {
 fn mouse_events_reach_the_root_widget() {
     let terminal = FakeTerminal::default();
     let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
-    let click = MouseEvent {
+    let click = MouseClickEvent {
         x: 3,
         y: 4,
         button: MouseButton::Left,
@@ -123,7 +123,7 @@ impl Hooks for Watching {
     async fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
         let kind = match event {
             Event::Key(_) => "Key",
-            Event::Mouse(_) => "Mouse",
+            Event::MouseClick(_) => "MouseClick",
             Event::DoubleClick(_) => "DoubleClick",
             Event::Resize(_) => "Resize",
             Event::Paste(_) => "Paste",
@@ -899,8 +899,8 @@ fn a_handler_that_awaits_still_costs_one_frame() {
 // purpose -- it is *told* the time -- which is what lets the whole rule be
 // tested here with no loop and no fake clock.
 
-fn mouse(x: i32, y: i32, button: MouseButton, action: MouseAction) -> MouseEvent {
-    MouseEvent {
+fn mouse(x: i32, y: i32, button: MouseButton, action: MouseAction) -> MouseClickEvent {
+    MouseClickEvent {
         x,
         y,
         button,
@@ -911,7 +911,7 @@ fn mouse(x: i32, y: i32, button: MouseButton, action: MouseAction) -> MouseEvent
     }
 }
 
-const PRESS: MouseEvent = MouseEvent {
+const PRESS: MouseClickEvent = MouseClickEvent {
     x: 3,
     y: 4,
     button: MouseButton::Left,
@@ -997,12 +997,12 @@ fn a_zero_window_disables_it() {
 
 fn presses(count: usize) -> Vec<Action> {
     (0..count)
-        .map(|_| Action::Event(Event::Mouse(PRESS)))
+        .map(|_| Action::Event(Event::MouseClick(PRESS)))
         .collect()
 }
 
 /// Additive, deliberately: suppressing the second press would take input
-/// away from every `on_mouse` already written against the stream.
+/// away from every `on_mouse_click` already written against the stream.
 #[test]
 fn a_double_click_is_delivered_as_well_as_the_press() {
     let terminal = FakeTerminal::default();
@@ -1049,7 +1049,7 @@ fn the_double_click_is_offered_to_on_event_like_any_other() {
     run_app(&mut app, presses(2)).unwrap();
     let count = |kind: &str| app.hooks.seen.iter().filter(|seen| *seen == kind).count();
     assert_eq!(count("DoubleClick"), 1);
-    assert_eq!(count("Mouse"), 2);
+    assert_eq!(count("MouseClick"), 2);
 }
 
 /// What bounds the recursion at one level: four presses raise one
@@ -1077,9 +1077,9 @@ fn a_resize_forgets_the_run() {
     run_app(
         &mut app,
         vec![
-            Action::Event(Event::Mouse(PRESS)),
+            Action::Event(Event::MouseClick(PRESS)),
             resize,
-            Action::Event(Event::Mouse(PRESS)),
+            Action::Event(Event::MouseClick(PRESS)),
         ],
     )
     .unwrap();

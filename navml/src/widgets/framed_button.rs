@@ -4,7 +4,7 @@
 //! reached through the embedded base and called explicitly, the way Python's
 //! `super().render()` is.
 
-use navkit::events::{KeyEvent, MouseEvent};
+use navkit::events::{KeyEvent, MouseClickEvent};
 use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
@@ -65,13 +65,13 @@ impl Widget for FramedButton {
         self.markup.base.on_key(id, tree, event)
     }
 
-    fn on_mouse<'a>(
+    fn on_mouse_click<'a>(
         &'a mut self,
         id: WidgetId,
         tree: &'a mut Tree,
-        event: &'a MouseEvent,
+        event: &'a MouseClickEvent,
     ) -> Handled<'a> {
-        self.markup.base.on_mouse(id, tree, event)
+        self.markup.base.on_mouse_click(id, tree, event)
     }
 
     /// The component this one is built on: what Python's MRO holds, and why

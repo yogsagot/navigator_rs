@@ -21,7 +21,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use navkit::events::{EventType, MouseAction, MouseButton, MouseEvent, emitted};
+use navkit::events::{EventType, MouseAction, MouseButton, MouseClickEvent, emitted};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::testing::awaited;
@@ -345,7 +345,7 @@ fn both_keys_reach_the_same_handler() {
 fn a_mouse_press_reaches_the_same_handler_as_the_keys() {
     let mut tree = Tree::new();
     let (_, button, seen) = listened_button(&mut tree);
-    let press = MouseEvent {
+    let press = MouseClickEvent {
         x: 0,
         y: 0,
         button: MouseButton::Left,

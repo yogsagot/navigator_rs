@@ -49,7 +49,7 @@ use tokio::time::Instant;
 
 use crate::capabilities::Palette;
 use crate::events::{
-    CustomEvent, DoubleClickEvent, Event, KeyEvent, MouseAction, MouseButton, MouseEvent,
+    CustomEvent, DoubleClickEvent, Event, KeyEvent, MouseAction, MouseButton, MouseClickEvent,
     PasteEvent, ResizeEvent,
 };
 use crate::reactive::{arm_wake, flush_effects, set_wake};
@@ -117,7 +117,7 @@ impl ClickTracker {
     /// cell inside the window is the *normal* way to use a wheel.  It ends
     /// the run as well as being excluded from it, because the content under
     /// the pointer has just moved and the cell no longer denotes what it did.
-    pub fn press(&mut self, event: &MouseEvent, now: f64) -> u32 {
+    pub fn press(&mut self, event: &MouseClickEvent, now: f64) -> u32 {
         if event.action != MouseAction::Press || event.button == MouseButton::None {
             return 0;
         }
@@ -261,12 +261,12 @@ pub trait Hooks {
         false
     }
 
-    async fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
+    async fn on_mouse_click(&mut self, context: &mut AppContext, event: &MouseClickEvent) -> bool {
         false
     }
 
     /// A double-click navkit synthesised, offered here before the widgets,
-    /// as [`Hooks::on_mouse`] is offered the press that completed it.
+    /// as [`Hooks::on_mouse_click`] is offered the press that completed it.
     /// Return true to keep it from them.  Python looks the application's
     /// hook up under the event's handler name and finds none unless the
     /// subclass defines one; this default declines the same way.
@@ -688,7 +688,7 @@ impl<H: Hooks> Application<H> {
                     context.tree.dispatch_key(target, key).await;
                 }
             }
-            Event::Mouse(mouse) => {
+            Event::MouseClick(mouse) => {
                 // Counted from the press itself, before it is delivered and
                 // whatever claims it: whether a widget consumed a press says
                 // nothing about whether the user clicked twice.  A
@@ -703,7 +703,7 @@ impl<H: Hooks> Application<H> {
                 }
                 let now = self.started.elapsed().as_secs_f64();
                 let clicks = self.clicks.press(mouse, now);
-                if !hooks.on_mouse(context, mouse).await {
+                if !hooks.on_mouse_click(context, mouse).await {
                     dispatch_mouse(&mut context.tree, mouse).await;
                 }
                 if clicks == 2 {
@@ -756,7 +756,7 @@ impl<H: Hooks> Application<H> {
 /// underneath, and not the modal either, whose coordinates it is not in.
 ///
 /// Dismissing on an outside click is a *policy*, and belongs to whatever
-/// wants it: it can watch [`Hooks::on_mouse`], which still sees every action
+/// wants it: it can watch [`Hooks::on_mouse_click`], which still sees every action
 /// before any of this.
 async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
     let Some(modal) = tree.modal() else {

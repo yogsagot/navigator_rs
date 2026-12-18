@@ -32,7 +32,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Panel::ICONS`), and navkit's own `widget::BORDER` is registered from the start. `register_property` is the bare
   form, for a key nothing declares.
 - Handlers are asynchronous, as Python's `async def on_*` are (the user chose the faithful port). `Hooks` uses native
-  `async fn` (one implementor, never `dyn`); `Widget`'s `on_key`/`on_mouse`/`on_custom_event` return `Handled<'a>` (a
+  `async fn` (one implementor, never `dyn`); `Widget`'s `on_key`/`on_mouse_click`/`on_custom_event` return `Handled<'a>` (a
   boxed local future, since `dyn Widget` cannot have native `async fn`) -- `Box::pin(async move { .. })`, or
   `handled(bool)` when there is nothing to await. Python's refusal of a synchronous `on_*` (at class creation, and when
   an assigned one is called) is the return type's, shown by `compile_fail` examples on `Handled`. `dispatch_key`,
@@ -72,7 +72,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Double-click: the application's `ClickTracker` (clockless, told the seconds; `DOUBLE_CLICK_TIMEOUT` 0.4,
   `Application::with_double_click`, 0 off) counts every press before delivery, and the second raises
   `Event::DoubleClick(DoubleClickEvent)` inline through `handle`, so `on_event` sees it. Python's `DoubleClickEvent`
-  subclasses `MouseEvent` and one walk finds its handler by name; here it is a newtype that derefs to the press, and
+  subclasses `MouseClickEvent` (the mouse type, named for the `on_mouse_click` the derivation rule gives it -- a
+  drag and a wheel notch included) and one walk finds its handler by name; here it is a newtype that derefs to the press, and
   `Tree::dispatch_mouse` is generic over `PointerEvent` (both implement it), which offers each kind to its own method --
   `Widget::on_double_click`, `Hooks::on_double_click`, declining by default. The run resets on a wheel, a resize, and
   a modal opening or closing; the modal stack is the tree's, so the application compares `Tree::modal_changes()`
@@ -185,7 +186,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `3e4cc517d` "double click event". Next: `f9d0f1c1b` "on_mouse_click".
+Last ported Python commit: `f9d0f1c1b` "on_mouse_click". Next: `59d284823` "github deploy fix".
 
 ## Commands
 

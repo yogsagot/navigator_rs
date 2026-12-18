@@ -5,7 +5,7 @@
 //! `button.caption` read as the component's own, the way Python's rebased
 //! class inherits them.
 
-use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseEvent};
+use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
 use navkit::widget::Geometry;
@@ -113,11 +113,11 @@ impl Widget for Button {
         })
     }
 
-    fn on_mouse<'a>(
+    fn on_mouse_click<'a>(
         &'a mut self,
         id: WidgetId,
         tree: &'a mut Tree,
-        event: &'a MouseEvent,
+        event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         Box::pin(async move {
             if event.action == MouseAction::Press && event.button == MouseButton::Left {

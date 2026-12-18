@@ -5,7 +5,7 @@
 //! [`Widget::render`] receives a [`Surface`] covering the widget's own area,
 //! so it paints from `0, 0` in its own `width` x `height` and anything it
 //! aims outside itself is clipped away.  Positions -- `x`, `y` and the
-//! coordinates a [`MouseEvent`] carries -- are relative to the parent, not to
+//! coordinates a [`MouseClickEvent`] carries -- are relative to the parent, not to
 //! the terminal.  Only the root sits in screen coordinates, at the origin.
 //!
 //! Widgets live in a [`Tree`], an arena addressed by [`WidgetId`].  The tree
@@ -38,7 +38,7 @@ use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
-use crate::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseEvent};
+use crate::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseClickEvent};
 use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
 use crate::reactive::{Computed, Effect, Reactive, effect, revision};
 use crate::screen::Surface;
@@ -663,11 +663,11 @@ pub trait Widget: Any {
     }
 
     /// Handle a mouse action.  Resolve to true to stop it propagating.
-    fn on_mouse<'a>(
+    fn on_mouse_click<'a>(
         &'a mut self,
         _id: WidgetId,
         _tree: &'a mut Tree,
-        _event: &'a MouseEvent,
+        _event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         handled(false)
     }
@@ -675,7 +675,7 @@ pub trait Widget: Any {
     /// Handle a double-click.  Resolve to true to stop it propagating.
     ///
     /// Delivered *as well as* the press that completed it, which has already
-    /// reached [`Widget::on_mouse`].  Declining -- the default -- lets it fall
+    /// reached [`Widget::on_mouse_click`].  Declining -- the default -- lets it fall
     /// outward to an ancestor, as an unhandled press does, so no widget needs
     /// a stub.
     fn on_double_click<'a>(
@@ -1236,7 +1236,7 @@ impl Tree {
         claimed
     }
 
-    /// Await `id`'s [`Widget::on_mouse`]; false if it is busy.
+    /// Await `id`'s [`Widget::on_mouse_click`]; false if it is busy.
     async fn offer_mouse<P: PointerEvent>(&mut self, id: WidgetId, event: &P) -> bool {
         let Some(mut widget) = self.lift_widget(id) else {
             return false;
@@ -1773,7 +1773,7 @@ impl Tree {
     ///
     /// `event` arrives in the parent's coordinates -- the same ones `id`'s
     /// `x` and `y` are in -- and is shifted into `id`'s own before going any
-    /// further, so [`Widget::on_mouse`] always sees a position relative to
+    /// further, so [`Widget::on_mouse_click`] always sees a position relative to
     /// the widget handling it.
     ///
     /// Boxed rather than `async fn`, being recursive.
@@ -1799,7 +1799,7 @@ impl Tree {
     }
 }
 
-/// A mouse action routed by position: a plain [`MouseEvent`], or a
+/// A mouse action routed by position: a plain [`MouseClickEvent`], or a
 /// refinement of one, [`DoubleClickEvent`].
 ///
 /// Python's dispatch walk looks the handler up under `event.handler`, which
@@ -1809,7 +1809,7 @@ impl Tree {
 /// modal reroute -- is one walk for both.
 pub trait PointerEvent: 'static {
     /// The press this is, or completes.
-    fn mouse(&self) -> &MouseEvent;
+    fn mouse(&self) -> &MouseClickEvent;
 
     /// The same event, moved, and still of its own kind.
     fn translated(&self, dx: i32, dy: i32) -> Self
@@ -1825,13 +1825,13 @@ pub trait PointerEvent: 'static {
     ) -> Handled<'a>;
 }
 
-impl PointerEvent for MouseEvent {
-    fn mouse(&self) -> &MouseEvent {
+impl PointerEvent for MouseClickEvent {
+    fn mouse(&self) -> &MouseClickEvent {
         self
     }
 
-    fn translated(&self, dx: i32, dy: i32) -> MouseEvent {
-        MouseEvent::translated(self, dx, dy)
+    fn translated(&self, dx: i32, dy: i32) -> MouseClickEvent {
+        MouseClickEvent::translated(self, dx, dy)
     }
 
     fn offer<'a>(
@@ -1840,12 +1840,12 @@ impl PointerEvent for MouseEvent {
         id: WidgetId,
         tree: &'a mut Tree,
     ) -> Handled<'a> {
-        widget.on_mouse(id, tree, self)
+        widget.on_mouse_click(id, tree, self)
     }
 }
 
 impl PointerEvent for DoubleClickEvent {
-    fn mouse(&self) -> &MouseEvent {
+    fn mouse(&self) -> &MouseClickEvent {
         &self.0
     }
 

@@ -19,7 +19,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Key(KeyEvent),
-    Mouse(MouseEvent),
+    MouseClick(MouseClickEvent),
     /// Synthesised by the application from two presses and a clock; see
     /// [`DoubleClickEvent`].
     DoubleClick(DoubleClickEvent),
@@ -213,8 +213,17 @@ pub enum MouseAction {
 }
 
 /// A mouse action at zero-based cell coordinates `x`, `y`.
+///
+/// **The name is narrower than the type, and deliberately so.**  This is
+/// every mouse action the terminal reports, a drag and a wheel notch
+/// included -- not only a click.  It is named for the handler rather than the
+/// other way round: `on_mouse_click` is what [`handler_name`] derives from
+/// this name, and pinning a handler by hand would have put the first hole in
+/// a table whose value is that a reader can predict one from the other.  So
+/// **check `action` and `button`**; a handler that assumes a click will also
+/// run on every move of a held button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MouseEvent {
+pub struct MouseClickEvent {
     pub x: i32,
     pub y: i32,
     pub button: MouseButton,
@@ -224,10 +233,10 @@ pub struct MouseEvent {
     pub shift: bool,
 }
 
-impl MouseEvent {
+impl MouseClickEvent {
     /// The same action, moved into another widget's coordinates.
-    pub fn translated(&self, dx: i32, dy: i32) -> MouseEvent {
-        MouseEvent {
+    pub fn translated(&self, dx: i32, dy: i32) -> MouseClickEvent {
+        MouseClickEvent {
             x: self.x + dx,
             y: self.y + dy,
             ..*self
@@ -260,18 +269,18 @@ impl MouseEvent {
 /// it, so a handler filters by button the way one reading a plain press
 /// already does.
 ///
-/// Delivered to [`crate::Widget::on_double_click`] and never to `on_mouse`.
+/// Delivered to [`crate::Widget::on_double_click`] and never to `on_mouse_click`.
 /// A widget that does not override it declines, so the event falls outward
 /// to an ancestor exactly as an unhandled press does.  Python makes it a
-/// subclass of `MouseEvent` so that routing costs nothing; here the
+/// subclass of `MouseClickEvent` so that routing costs nothing; here the
 /// positional walk is generic over [`crate::widget::PointerEvent`], which
 /// both implement, and [`DoubleClickEvent::translated`] keeps the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DoubleClickEvent(pub MouseEvent);
+pub struct DoubleClickEvent(pub MouseClickEvent);
 
 impl DoubleClickEvent {
     /// The same press, re-raised as the double-click it completed.
-    pub fn of(press: &MouseEvent) -> DoubleClickEvent {
+    pub fn of(press: &MouseClickEvent) -> DoubleClickEvent {
         DoubleClickEvent(*press)
     }
 
@@ -282,9 +291,9 @@ impl DoubleClickEvent {
 }
 
 impl std::ops::Deref for DoubleClickEvent {
-    type Target = MouseEvent;
+    type Target = MouseClickEvent;
 
-    fn deref(&self) -> &MouseEvent {
+    fn deref(&self) -> &MouseClickEvent {
         &self.0
     }
 }

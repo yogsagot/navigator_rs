@@ -20,7 +20,7 @@ use navkit::terminal::{Terminal, encode_key, is_a_tty};
 use navkit::widget::Geometry;
 use navkit::{
     AppContext, Application, DoubleClickEvent, Frame, Handled, Hooks, KeyEvent, MouseAction,
-    MouseButton, MouseEvent, Surface, Tree, Widget, WidgetId, handled,
+    MouseButton, MouseClickEvent, Surface, Tree, Widget, WidgetId, handled,
 };
 
 /// What the screens are made of: the rules, in terms of variables it does
@@ -1046,7 +1046,7 @@ impl Hooks for Navigator {
         false
     }
 
-    async fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {
+    async fn on_mouse_click(&mut self, context: &mut AppContext, event: &MouseClickEvent) -> bool {
         let manager = self.manager(&context.tree);
         if manager.console_visible.get() {
             if event.is_wheel()
