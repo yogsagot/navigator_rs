@@ -71,7 +71,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   and dnf repositories on this repository's `gh-pages` (`yogsagot.github.io/navigator_rs`). The repository scripts
   (`packaging/linux/repo/`) add to the checked-out site and refuse to publish fewer packages than `EXPECT_AT_LEAST`;
   the apt index is per architecture (`binary-amd64`, `binary-arm64`), not Python's `binary-all`. Secrets and variables
-  as Python's: `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID` (the 16-hex-digit long id, which nfpm needs), plus
+  as Python's: `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `GPG_KEY_ID` (the *signing subkey's* 16-hex-digit long id: nfpm
+  rejects a fingerprint as out of range and the stub primary of an `--export-secret-subkeys` export with `no valid
+  signing keys`; the published-key check matches it against the keyring's `pub` or `sub` records), plus
   the variable `GPG_SIGNING_FINGERPRINT` (the signing subkey's, where Python's workflow writes its own literally);
   `make-signing-key.sh` makes them. The Rust release signs with **its own key**, not Python's: Python's public
   keyring files are not copied; the maintainer runs `make-signing-key.sh` (with a different `NAME=`, since Python's
@@ -88,8 +90,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `405378334` "release: import the signing subkey, not the stubbed primary". Next:
-`68e87e078` "release: GPG_KEY_ID is the signing subkey, not the primary".
+Last ported Python commit: `68e87e078` "release: GPG_KEY_ID is the signing subkey, not the primary". Next:
+`4ee5a51bc` "release: CI's signing subkey carries no passphrase".
 
 ## Commands
 
