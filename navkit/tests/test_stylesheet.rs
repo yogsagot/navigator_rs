@@ -13,7 +13,8 @@
 use navkit::reactive::Reactive;
 use navkit::style::{Color, DEFAULT_STYLE, Style};
 use navkit::stylesheet::{
-    Declarations, PartRequest, Stylesheet, Value, load, parse, parse_source, register_property,
+    Declarations, PartRequest, Source, Stylesheet, Value, load, parse, parse_source, read,
+    register_property,
 };
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::widget::Geometry;
@@ -645,4 +646,74 @@ fn the_nearest_sheet_wins() {
     tree.geometry(middle)
         .set_stylesheet(sheet("Label { fg: blue }"));
     assert_eq!(tree.frame(label).style.fg, Some(Color::Indexed(4)));
+}
+
+// -- reading sheets from disk -------------------------------------------------
+
+/// What `sheet` declares for a lone `Panel`.
+fn on_a_panel(sheet: &Stylesheet) -> Declarations {
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    declarations_of(sheet, tree.geometry(id))
+}
+
+#[test]
+fn read_loads_a_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("scheme.nss");
+    std::fs::write(&path, "Panel { fg: white }").unwrap();
+    let sheet = read(&[path.as_path().into()]).unwrap();
+    assert_eq!(on_a_panel(&sheet), Declarations::from([("fg", color(15))]));
+}
+
+#[test]
+fn read_reports_a_missing_file_by_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("absent.nss");
+    let error = read(&[path.as_path().into()]).expect_err("missing");
+    assert!(error.to_string().contains("cannot read"), "{error}");
+    assert!(error.to_string().contains("absent.nss"), "{error}");
+}
+
+#[test]
+fn read_names_the_file_in_a_parse_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("scheme.nss");
+    std::fs::write(&path, "Panel { fg: white }\nPanel { fg: mauve }").unwrap();
+    let error = read(&[path.as_path().into()]).expect_err("mauve");
+    assert!(error.to_string().contains("scheme.nss:2"), "{error}");
+}
+
+#[test]
+fn a_theme_file_redefines_variables_without_repeating_rules() {
+    let directory = tempfile::tempdir().unwrap();
+    let default = directory.path().join("default.nss");
+    std::fs::write(&default, "$accent: cyan;\nPanel { fg: $accent; bg: blue }").unwrap();
+    let theme = directory.path().join("amber.nss");
+    std::fs::write(&theme, "$accent: yellow;").unwrap();
+    assert_eq!(
+        on_a_panel(&read(&[default.as_path().into()]).unwrap()),
+        Declarations::from([("fg", color(6)), ("bg", color(4))])
+    );
+    // The theme carries no rule at all -- only the variable moves.
+    assert_eq!(
+        on_a_panel(&read(&[default.as_path().into(), theme.as_path().into()]).unwrap()),
+        Declarations::from([("fg", color(11)), ("bg", color(4))])
+    );
+}
+
+#[test]
+fn read_mixes_paths_with_inline_sheets() {
+    let directory = tempfile::tempdir().unwrap();
+    let default = directory.path().join("default.nss");
+    std::fs::write(&default, "$accent: cyan;\nPanel { fg: $accent }").unwrap();
+    let sheet = read(&[
+        default.as_path().into(),
+        Source::Text {
+            name: "override.nss",
+            text: "$accent: white;",
+        },
+    ])
+    .unwrap();
+    assert_eq!(on_a_panel(&sheet), Declarations::from([("fg", color(15))]));
 }

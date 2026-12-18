@@ -27,6 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 use std::sync::Mutex;
 
 use crate::style::{Color, Style};
@@ -954,6 +955,68 @@ fn next_rule(source: &str, from: usize) -> Option<(usize, usize, usize)> {
         }
         // A second `{` before any `}`: try again from just after the first.
         start = open + 1;
+    }
+}
+
+/// One sheet for [`read`]: a file, or text that is not on disk.
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
+    File(&'a Path),
+    Text { name: &'a str, text: &'a str },
+}
+
+impl<'a> From<&'a Path> for Source<'a> {
+    fn from(path: &'a Path) -> Source<'a> {
+        Source::File(path)
+    }
+}
+
+impl<'a> From<(&'a str, &'a str)> for Source<'a> {
+    fn from((name, text): (&'a str, &'a str)) -> Source<'a> {
+        Source::Text { name, text }
+    }
+}
+
+/// Load sheets from disk, in order, and merge them.
+///
+/// A source is a `.nss` file, or a named text for one that is not on disk.
+/// Order is load order, so the theming story is just `read(&[default_path,
+/// user_theme_path])`: the later file redefines the variables the earlier
+/// one's rules use, and wins any tie without having to out-specify anything.
+pub fn read(sources: &[Source<'_>]) -> Result<Stylesheet, StylesheetError> {
+    let mut sheets: Vec<(String, String)> = Vec::new();
+    for source in sources {
+        match source {
+            Source::Text { name, text } => sheets.push((name.to_string(), text.to_string())),
+            Source::File(path) => {
+                let name = path.display().to_string();
+                match std::fs::read_to_string(path) {
+                    Ok(text) => sheets.push((name, text)),
+                    Err(problem) => {
+                        return Err(StylesheetError::new(
+                            format!("cannot read {name}: {}", io_error_text(&problem)),
+                            0,
+                            &name,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let borrowed: Vec<(&str, &str)> = sheets
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    load(&borrowed)
+}
+
+/// The text of an I/O error without Rust's " (os error N)" suffix, as
+/// Python's `strerror` gives it.
+fn io_error_text(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    match text.find(" (os error") {
+        Some(end) => text[..end].to_string(),
+        None => text,
     }
 }
 

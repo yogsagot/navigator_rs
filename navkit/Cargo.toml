@@ -19,3 +19,4 @@ testing = []
 
 [dev-dependencies]
 navkit = { path = ".", features = ["testing"] }
+tempfile = "3"

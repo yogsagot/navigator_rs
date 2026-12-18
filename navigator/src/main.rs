@@ -19,33 +19,18 @@ use navkit::{
     Surface, Tree, Widget, WidgetId,
 };
 
-/// The classic DOS Navigator scheme.  Everything the screen looks like is
-/// here rather than spread through the `render` methods, and most of it is
-/// what is *not* written: a part with no rule of its own inherits its widget,
-/// which is why the panel title, the footer, the error line and an ordinary
-/// row need no declarations at all.
-const SCHEME: &str = "
-$panel-fg:  light_cyan;   $panel-bg:  red;
-$accent-fg: black;        $accent-bg: cyan;
+/// The colour scheme, beside this crate's sources.  Everything the screen
+/// looks like is in there rather than spread through the `render` methods.
+///
+/// Compiled into the binary, so `nav` needs no file beside it at run time.  A
+/// user theme joins it rather than replacing it -- `read(&[scheme, theme])`
+/// -- so a two-line file can retheme the whole application by redefining the
+/// variables the rules already use.
+const SCHEME: &str = include_str!("../navigator.nss");
 
-Manager { fg: cyan; bg: black }
-
-Panel                { fg: $panel-fg; bg: $panel-bg; border: single }
-Panel:active         { border: double }
-Panel:active::title  { fg: $accent-fg; bg: $accent-bg }
-Panel::row.directory { fg: white; bold: true }
-/* The cursor wins over the directory colour, and turns its bold off again --
-   without that the two rules tie on specificity and `bold` would survive,
-   which is the one place a per-property cascade differs from picking a
-   winning rule outright. */
-Panel::row:selected  { fg: $accent-fg; bg: $accent-bg; bold: false }
-
-MenuBar         { fg: $accent-fg; bg: $accent-bg }
-MenuBar::hotkey { fg: red }
-
-KeyBar          { fg: $accent-fg; bg: $accent-bg }
-KeyBar::number  { fg: white; bg: black }
-";
+/// Where [`SCHEME`] comes from, for reading it together with a theme.
+#[cfg(test)]
+const SCHEME_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/navigator.nss");
 
 /// The Navigator scheme, parsed.
 ///
@@ -54,7 +39,7 @@ KeyBar::number  { fg: white; bg: black }
 /// widget that reads it has to declare it before a sheet may name it.
 fn scheme() -> Stylesheet {
     register_property(&["border"]);
-    parse_source(SCHEME, "<navigator scheme>", 0).expect("the built-in scheme parses")
+    parse_source(SCHEME, "navigator.nss", 0).expect("the built-in scheme parses")
 }
 
 /// What the buffer is cleared to before the tree paints over it.  Kept as a

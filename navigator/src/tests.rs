@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use navkit::events::{MouseAction, MouseButton};
 use navkit::style::{DEFAULT_STYLE, LIGHT_CYAN, RED};
-use navkit::stylesheet::{Value, load, parse};
+use navkit::stylesheet::{Source, Value, read};
 use navkit::testing::{FakeTerminal, key, run_app, settle};
 use navkit::widget::Geometry;
 use navkit::{
@@ -18,7 +18,7 @@ use navkit::{
 };
 use tempfile::TempDir;
 
-use super::{DirEntry, Manager, Navigator, Panel, SCHEME, scheme};
+use super::{DirEntry, Manager, Navigator, Panel, SCHEME_PATH, scheme};
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -477,6 +477,18 @@ fn the_wheel_scrolls_the_panel_under_the_pointer() {
     assert_eq!(left(&app).cursor.get(), 3);
 }
 
+/// The scheme read from its file, with `theme` loaded after it.
+fn with_theme(theme: &str) -> navkit::Stylesheet {
+    read(&[
+        Path::new(SCHEME_PATH).into(),
+        Source::Text {
+            name: "theme.nss",
+            text: theme,
+        },
+    ])
+    .unwrap()
+}
+
 #[test]
 fn the_scheme_drives_the_panel_rather_than_decorating_it() {
     // Swapping the sheet must change what the panel paints.  The migration
@@ -486,7 +498,9 @@ fn the_scheme_drives_the_panel_rather_than_decorating_it() {
     let (_directory, root) = fixture();
     let (panel, geometry) = panel(&root);
     assert_eq!(geometry.style.get().fg, Some(LIGHT_CYAN)); // from $panel-fg
-    geometry.set_stylesheet(load(&[("s.nss", SCHEME), ("t.nss", "$panel-fg: red;")]).unwrap());
+    // A theme is a second sheet loaded after the first, redefining a variable
+    // its rules already use -- no rule here is repeated or overridden.
+    geometry.set_stylesheet(with_theme("$panel-fg: red;"));
     assert_eq!(geometry.style.get().fg, Some(RED));
     let buffer = painted(&panel, geometry);
     assert_eq!(buffer.get(0, 0).style.fg, Some(RED)); // the frame really is painted in it
@@ -502,8 +516,7 @@ fn the_border_comes_from_the_sheet_not_from_active() {
         geometry.style_property("border"),
         Some(Value::Keyword("double".to_string()))
     );
-    let text = format!("{SCHEME}\nPanel:active {{ border: single }}");
-    geometry.set_stylesheet(parse(&text).unwrap());
+    geometry.set_stylesheet(with_theme("Panel:active { border: single }"));
     assert_eq!(
         geometry.style_property("border"),
         Some(Value::Keyword("single".to_string()))

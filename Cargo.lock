@@ -198,6 +198,7 @@ dependencies = [
  "crossterm",
  "navkit",
  "slotmap",
+ "tempfile",
  "tokio",
  "unicode-width",
 ]
