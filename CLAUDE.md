@@ -55,7 +55,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `2c0b7ac83` "Code evaluation before navml phase". Next: `d789d49aa` "md".
+Last ported Python commit: `d789d49aa` "md". Next: `7d5756125` "Nerd font glyphs".
 
 ## Commands
 
