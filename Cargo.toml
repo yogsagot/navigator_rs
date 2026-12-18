@@ -9,7 +9,7 @@ members = ["navkit", "navigator", "tools/palconv", "tools/native-version"]
 version = "0.0.1"
 edition = "2024"
 license = "MIT"
-authors = ["Juris Krumgolds <juris@wivvies.com>"]
+authors = ["Juris Krumgolds <juris.krumgolds@gmail.com>"]
 homepage = "https://github.com/yogsagot/navigator_rs"
 repository = "https://github.com/yogsagot/navigator_rs"
 
