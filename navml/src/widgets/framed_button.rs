@@ -9,6 +9,7 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
+use crate::component::Component;
 use crate::widgets::Button;
 
 /// The markup half, generated from `framed_button.nml`, in its own module;
@@ -53,7 +54,7 @@ impl FramedButton {
 
 impl Widget for FramedButton {
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
-        self.markup.layout(width, height);
+        Component::layout(&self.markup, width, height);
     }
 
     fn on_key<'a>(

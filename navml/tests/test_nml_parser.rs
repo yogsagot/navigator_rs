@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use navkit::stylesheet::Value;
 use navml::MarkupError;
-use navml::parser::{Declaration, imports_of, parse, parse_file};
+use navml::parser::{Directive, imports_of, parse, parse_file};
 
 const SHIPPED: [&str; 4] = ["label", "button", "framed_button", "dialog"];
 
@@ -147,7 +147,7 @@ fn the_generated_half_cites_lines_the_parser_found() {
             found.extend(block.id_line);
             found.extend(block.properties.iter().map(|p| p.line));
             found.extend(block.handlers.iter().map(|h| h.line));
-            found.extend(block.declarations.iter().map(Declaration::line));
+            found.extend(block.declarations.iter().map(Directive::line));
             if let Some(style) = &block.style {
                 found.extend(style.declarations.iter().map(|d| d.line));
             }
@@ -493,24 +493,24 @@ fn the_four_directives() {
          \x20       id: header\n",
     );
     let declared = &document.root.declarations;
-    let Declaration::Property(property) = &declared[0] else {
+    let Directive::Property(property) = &declared[0] else {
         panic!("a property");
     };
     assert_eq!(property.expression, "false");
-    let Declaration::StyleProperty(icons) = &declared[1] else {
+    let Directive::StyleProperty(icons) = &declared[1] else {
         panic!("a style property");
     };
     let keyword = |word: &str| Value::Keyword(word.to_string());
     assert_eq!(icons.default, keyword("auto"));
     assert_eq!(icons.values, Some(vec![keyword("auto"), keyword("none")]));
-    let Declaration::Alias(alias) = &declared[2] else {
+    let Directive::Alias(alias) = &declared[2] else {
         panic!("an alias");
     };
     assert_eq!(
         (alias.target.as_str(), alias.attribute.as_str()),
         ("header", "text")
     );
-    let Declaration::Event(event) = &declared[3] else {
+    let Directive::Event(event) = &declared[3] else {
         panic!("an event");
     };
     assert_eq!(event.name, "SelectionChanged");
@@ -560,7 +560,7 @@ fn a_style_property_narrows_its_default_form() {
         .declarations
         .iter()
         .map(|declaration| match declaration {
-            Declaration::StyleProperty(p) => (p.default.clone(), p.values.clone()),
+            Directive::StyleProperty(p) => (p.default.clone(), p.values.clone()),
             other => panic!("{other:?}"),
         })
         .collect();

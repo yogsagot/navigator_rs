@@ -15,7 +15,7 @@ use navkit::reactive::Reactive;
 use navkit::style::{Color, DEFAULT_STYLE, Style};
 use navkit::stylesheet::{
     Declarations, PartRequest, PropertySpec, Source, StyleProperty, Stylesheet, Value,
-    declared_property, load, parse, parse_source, read, register_property,
+    check_declarations, declared_property, load, parse, parse_source, read, register_property,
 };
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::widget::BORDER;
@@ -601,7 +601,7 @@ fn merge_style_keeps_what_was_already_authored() {
 #[test]
 fn a_widget_outside_a_tree_still_resolves() {
     let geometry = Geometry::new(Frame::default());
-    assert!(geometry.stylesheet.get().rules.is_empty());
+    assert!(geometry.effective_stylesheet.get().rules.is_empty());
     geometry
         .inline_style
         .set(Declarations::parse("fg: red").unwrap());
@@ -853,4 +853,65 @@ fn read_mixes_paths_with_inline_sheets() {
     ])
     .unwrap();
     assert_eq!(on_a_panel(&sheet), Declarations::from([("fg", color(15))]));
+}
+
+// -- checking declarations before any sheet exists ----------------------------
+//
+// What a code generator asks of a markup `style:` block.  The property names
+// and the value grammar can be checked the moment the widgets are known, but a
+// `$variable` cannot: the sheets do not exist yet, and the reference has to
+// survive to run time or a theme swap would never reach these widgets.
+
+#[test]
+fn check_declarations_passes_over_a_variable_it_cannot_resolve() {
+    StyleProperty::number("gutter", 2).register();
+    check_declarations("bg: $surface; fg: white; gutter: $wide", 0, "t.nml").unwrap();
+}
+
+#[test]
+fn check_declarations_still_refuses_an_unknown_property() {
+    let error = check_declarations("bakground: red", 12, "panel.nml").unwrap_err();
+    assert_eq!(error.line, 12);
+    assert_eq!(error.filename, "panel.nml");
+    assert!(
+        error.message.contains("unknown property 'bakground'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn check_declarations_still_refuses_a_value_it_cannot_read() {
+    let error = check_declarations("bg: sideways", 4, "panel.nml").unwrap_err();
+    assert!(
+        error.message.contains("cannot read value 'sideways'"),
+        "{error}"
+    );
+    assert_eq!(error.line, 4);
+}
+
+/// The half a variable takes away, kept for the values that stayed.
+#[test]
+fn check_declarations_holds_a_literal_against_the_declared_vocabulary() {
+    StyleProperty::keyword("frame", "single", &["single", "double"]).register();
+    check_declarations("frame: double", 0, "t.nml").unwrap();
+    let error = check_declarations("frame: triple", 7, "panel.nml").unwrap_err();
+    assert!(error.message.contains("not a valid frame"), "{error}");
+}
+
+/// Which is what `Declarations::parse` cannot do: it is for an inline string
+/// arriving at run time and has no position to name.
+#[test]
+fn check_declarations_names_the_position_it_was_given() {
+    let error = check_declarations("bold", 31, "dialog.nml").unwrap_err();
+    assert!(error.to_string().starts_with("dialog.nml:31: "), "{error}");
+}
+
+/// Deferring is something a caller asks for, not a relaxation.
+#[test]
+fn resolving_a_variable_is_still_an_error_on_the_ordinary_path() {
+    let error = parse("Panel { bg: $nothing }").unwrap_err();
+    assert!(
+        error.message.contains("undefined variable $nothing"),
+        "{error}"
+    );
 }

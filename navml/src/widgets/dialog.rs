@@ -26,6 +26,7 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
+use crate::component::Component;
 use crate::widgets::button::ClickEvent;
 
 /// The markup half, generated from `dialog.nml`, in its own module; see
@@ -89,7 +90,7 @@ impl DialogEvents for Dialog {
 
 impl Widget for Dialog {
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
-        self.markup.layout(width, height);
+        Component::layout(&self.markup, width, height);
     }
 
     /// Any click inside the dialog that nothing more specific claimed -- its

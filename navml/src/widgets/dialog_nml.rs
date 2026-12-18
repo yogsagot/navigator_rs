@@ -71,7 +71,7 @@ pub trait DialogEvents {
 
 impl DialogMarkup {
     /// What a type selector matches the component by, most specific first.
-    pub const TYPE_NAMES: &[&str] = &["Dialog"];
+    pub const TYPE_NAMES: &[&str] = &["Dialog", ::navml::component::TYPE_NAME];
 
     /// Declare the properties and build the tree, under `id`.
     ///
@@ -179,14 +179,12 @@ impl DialogMarkup {
             info,
         }
     }
+}
 
-    /// Size only this widget: its children are placed by the markup.
-    pub fn layout(&self, width: i32, height: i32) {
-        if !self.geometry.width.is_bound() {
-            self.geometry.width.set(width);
-        }
-        if !self.geometry.height.is_bound() {
-            self.geometry.height.set(height);
-        }
+impl ::navml::component::Component for DialogMarkup {
+    const SOURCE: &'static str = "dialog.nml";
+
+    fn geometry(&self) -> ::navkit::widget::Geometry {
+        self.geometry
     }
 }

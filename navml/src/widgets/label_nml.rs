@@ -18,7 +18,7 @@ pub struct LabelMarkup {
 
 impl LabelMarkup {
     /// What a type selector matches the component by, most specific first.
-    pub const TYPE_NAMES: &[&str] = &["Label"];
+    pub const TYPE_NAMES: &[&str] = &["Label", ::navml::component::TYPE_NAME];
 
     /// Declare the properties and build the tree, under `id`.
     pub fn build(
@@ -32,15 +32,13 @@ impl LabelMarkup {
             align: ::navkit::reactive::Reactive::new("left".to_string()).named("Label.align"),
         }
     }
+}
 
-    /// Size only this widget: its children are placed by the markup.
-    pub fn layout(&self, width: i32, height: i32) {
-        if !self.geometry.width.is_bound() {
-            self.geometry.width.set(width);
-        }
-        if !self.geometry.height.is_bound() {
-            self.geometry.height.set(height);
-        }
+impl ::navml::component::Component for LabelMarkup {
+    const SOURCE: &'static str = "label.nml";
+
+    fn geometry(&self) -> ::navkit::widget::Geometry {
+        self.geometry
     }
 }
 
@@ -77,7 +75,7 @@ impl Label {
 
 impl ::navkit::Widget for Label {
     fn layout(&mut self, _id: ::navkit::WidgetId, _tree: &mut ::navkit::Tree, width: i32, height: i32) {
-        self.markup.layout(width, height);
+        ::navml::component::Component::layout(&self.markup, width, height);
     }
 
     fn render(&self, frame: &::navkit::Frame, surface: &mut dyn ::navkit::Surface) {

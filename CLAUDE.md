@@ -20,7 +20,10 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `&mut dyn Surface` (a `View` clipped to their area); positions are relative to the parent.
 - Styles (`navkit::stylesheet`, `.nss`): a widget's `style` is a `Computed` cascade -- parent style, the governing sheet
   (the nearest `Geometry::set_stylesheet` up the tree, else `Tree::set_stylesheet` / `Application::with_stylesheet`),
-  then `inline_style`. A widget that paints parts keeps its `Geometry` for `part_style`. A non-default `Frame::style` at
+  then `inline_style`. `Geometry::stylesheet` is the sheet a widget *brings* (assigned, like `Tree::stylesheet`);
+  `Geometry::effective_stylesheet` the one it *resolves against* (derived). `check_declarations(text, line, filename)`
+  reads a declaration set for grammar alone, passing over an unresolved `$name` -- what a generator asks of a markup
+  `style:` block before any sheet exists. A widget that paints parts keeps its `Geometry` for `part_style`. A non-default `Frame::style` at
   creation becomes the inline style. Type selectors match `Widget::type_names()` (default: the struct's name; `Widget`
   always matches); `:state` matches only states registered with `Geometry::add_state`. Parsed by hand, no regex.
   Python's application subclass becomes an implementation of `navkit::Hooks`. A declaration that is not a `Style`
@@ -114,7 +117,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `navml::MarkupError` (`file:line: message`; line 0 only when the file cannot be read). It resolves nothing a
   document names -- every check a document can fail on its own is the parser's, every check needing what an imported
   component is belongs to the generator -- and it uses only std and navkit's `parse_value` (for `style_property`), so a
-  `build.rs` can run it. Python's lexical rules hold (spaces only; a line continues only inside brackets, and a string
+  `build.rs` can run it. A root block's `property`/`style property`/`alias`/`event` lines are `Directive`s, named apart
+  from navkit's `Declarations`. Python's lexical rules hold (spaces only; a line continues only inside brackets, and a string
   closes on its line; `#` is a comment before a space, an end of line or `:`; `#:` runs become `doc`). The import
   block is Rust `use` lines (a glob, a reserved name and a missing `;` are refused; groups, `self`, `as`, `as _`
   read). Python checks expressions with `ast`; no allowed crate parses Rust, so `check_expression`/`check_statement`
@@ -125,7 +129,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   one) are joined by **composition**: the generated `<name>_nml.rs`, `include!`d as its own module (`mod button_nml`
   inside `button.rs`, re-exporting `ButtonMarkup`), declares
   `<Name>Markup` -- the declared properties, child ids, the component's `Geometry`, `TYPE_NAMES`, a `build(tree, id,
-  geometry)` that makes and binds the children under `id`, and a size-only `layout`; the hand-written `<name>.rs` owns
+  geometry)` that makes and binds the children under `id`, and implements `navml::component::Component` (Python's
+  shared base class `navml/component.py`: `SOURCE`, the `.nml` it came from, and the size-only `layout`, which does
+  not cascade into children the markup placed; `TYPE_NAMES` ends with `"Component"`, so `Component { }` matches every
+  markup-built widget and no Rust-only one). Python's base also takes declared properties as constructor keywords;
+  Rust needs no counterpart, since `insert` does not mount and a property set before `Tree::add` is in place for
+  `mounted`. A widget markup constructs needs nothing but `insert(tree, frame)` (nav's `Panel::insert` lists `.`
+  until a path is set). The hand-written `<name>.rs` owns
   `struct <Name> { markup: <Name>Markup, .. }`, `Deref`s to it, implements `Widget` (delegating `layout`, returning
   `TYPE_NAMES`), and calls `build` first, so ids are live from its next line. Markup only: the generated file also
   emits the component (`label`, an inline module in `widgets/mod.rs`). Rust only: a plain `Widget` (`spacer`). A
@@ -197,7 +207,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `38cac9a3d` "Parser specs and parser". Next: `17e30a1f7` "Parser specs and parser".
+Last ported Python commit: `17e30a1f7` "Parser specs and parser". Next: `9166797d9` "parser builder".
 
 ## Commands
 

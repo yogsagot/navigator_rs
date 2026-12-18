@@ -219,6 +219,19 @@ impl Panel {
     /// frames and knows nothing about icons.
     const ICONS: StyleProperty = StyleProperty::keyword("icons", "auto", &["auto", "none"]);
 
+    /// A panel listing `.` until its path is set: how markup will build one.
+    ///
+    /// A child block compiles to `insert(tree, frame)` and nothing else --
+    /// markup sets every property *after* construction -- so a required path
+    /// is what would keep this widget out of a document altogether.  `.` is
+    /// what Python's reactive defaults to, and the cost is one directory scan
+    /// against it before a bound `path:` arrives.  Nothing builds one this
+    /// way until the desktop is written in markup.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_with(frame, |geometry| Panel::new(PathBuf::from("."), geometry))
+    }
+
     fn new(path: PathBuf, geometry: Geometry) -> Panel {
         let path = Reactive::new(path).named("Panel.path");
         let entries = Reactive::new(Vec::<DirEntry>::new()).named("Panel.entries");

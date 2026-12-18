@@ -1543,3 +1543,29 @@ fn the_application_keeps_only_what_is_global() {
         ]
     );
 }
+
+/// A child block compiles to `insert(tree, frame)`, so that has to work.
+///
+/// It did not: the path was a required argument, which would have kept the
+/// panel out of any document and the desktop out of markup for a reason
+/// nothing had written down.  A panel built this way lists the working
+/// directory until a `path:` binding arrives.
+#[test]
+fn a_panel_can_be_built_the_way_markup_builds_one() {
+    let (_directory, root) = fixture();
+    let mut tree = Tree::new();
+    let id = Panel::insert(
+        &mut tree,
+        Frame {
+            width: 40,
+            height: 20,
+            ..Frame::default()
+        },
+    );
+    settle();
+    let built = tree.get::<Panel>(id).unwrap();
+    assert_eq!(built.path.get(), PathBuf::from("."));
+    assert_eq!(tree.geometry(id).width.get(), 40);
+    // And the ordinary spelling is untouched.
+    assert_eq!(panel(&root).0.path.get(), root);
+}

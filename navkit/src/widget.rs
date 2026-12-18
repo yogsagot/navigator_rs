@@ -159,13 +159,24 @@ pub struct Geometry {
     /// the tree's.  Normally `None`; set it with
     /// [`Geometry::set_stylesheet`] on the root of a screen that brings its
     /// own look.
-    pub own_stylesheet: Reactive<Option<Rc<Stylesheet>>>,
+    ///
+    /// Named to match [`Tree::stylesheet`], which is the same thing one layer
+    /// up: the sheet an object *brings*.  What a widget *resolves against* is
+    /// [`Geometry::effective_stylesheet`], which is derived and cannot be
+    /// assigned.  Markup assigns this one like any other reactive, rather
+    /// than through a spelling of its own.
+    pub stylesheet: Reactive<Option<Rc<Stylesheet>>>,
     /// The sheet this widget resolves against: the nearest one carried by it
     /// or a widget above it, and otherwise the tree's.  That is what lets a
     /// self-contained screen -- or a test holding one widget -- be styled
     /// without a tree around it.  Derived, so replacing any of those sheets
     /// restyles everything below it without anything walking the tree.
-    pub stylesheet: Computed<Rc<Stylesheet>>,
+    ///
+    /// Named apart from [`Geometry::stylesheet`] because they are different
+    /// questions: that one is the sheet this widget *brings*, and is
+    /// assigned; this one is the sheet it *resolves against*.  Most widgets
+    /// bring none and resolve against one.
+    pub effective_stylesheet: Computed<Rc<Stylesheet>>,
     /// The tree's sheet, shared by every widget in it.
     tree_stylesheet: Reactive<Rc<Stylesheet>>,
     /// The tree's glyph tier -- what its terminal's font can draw -- shared
@@ -290,25 +301,26 @@ impl Geometry {
         tree_glyphs: Reactive<u8>,
     ) -> Geometry {
         let parent = Reactive::new(None::<Geometry>).named("Widget.parent");
-        let own_stylesheet =
+        let brought_stylesheet =
             Reactive::with_equal(None::<Rc<Stylesheet>>, |old, new| match (old, new) {
                 (Some(old), Some(new)) => Rc::ptr_eq(old, new),
                 (old, new) => old.is_none() && new.is_none(),
             })
-            .named("Widget.own_stylesheet");
+            .named("Widget.stylesheet");
         // The nearest sheet wins: this widget's own, else whatever governs
         // its parent -- which ends at the tree's.
-        let stylesheet = Computed::with_equal(
+        let effective_stylesheet = Computed::with_equal(
             move || {
-                own_stylesheet.get().unwrap_or_else(|| {
-                    parent
-                        .get()
-                        .map_or_else(|| tree_stylesheet.get(), |parent| parent.stylesheet.get())
+                brought_stylesheet.get().unwrap_or_else(|| {
+                    parent.get().map_or_else(
+                        || tree_stylesheet.get(),
+                        |parent| parent.effective_stylesheet.get(),
+                    )
                 })
             },
             Rc::ptr_eq,
         )
-        .named("Widget.stylesheet");
+        .named("Widget.effective_stylesheet");
         let inline = if frame.style == DEFAULT_STYLE {
             Declarations::new()
         } else {
@@ -324,7 +336,7 @@ impl Geometry {
             parent,
         };
         let style_declarations = Computed::new(move || {
-            let mut resolved = stylesheet
+            let mut resolved = effective_stylesheet
                 .get()
                 .declarations_for(&target, &PartRequest::widget());
             resolved.merge(&inline_style.get());
@@ -344,7 +356,7 @@ impl Geometry {
         let part_styles = Computed::with_equal(
             move || {
                 Rc::new(PartResolver {
-                    sheet: stylesheet.get(),
+                    sheet: effective_stylesheet.get(),
                     base: style.get(),
                     target,
                     cache: RefCell::new(HashMap::new()),
@@ -366,8 +378,8 @@ impl Geometry {
             name: target.name,
             classes: target.classes,
             inline_style,
-            own_stylesheet,
-            stylesheet,
+            stylesheet: brought_stylesheet,
+            effective_stylesheet,
             tree_stylesheet,
             tree_glyphs,
             style_declarations,
@@ -582,7 +594,7 @@ impl Geometry {
     /// Govern this widget and everything under it with `sheet`, whatever
     /// the tree's says.
     pub fn set_stylesheet(&self, sheet: Stylesheet) {
-        self.own_stylesheet.set(Some(Rc::new(sheet)));
+        self.stylesheet.set(Some(Rc::new(sheet)));
     }
 
     /// Take every value out of the reactive graph.  The tree's stylesheet is
@@ -591,8 +603,8 @@ impl Geometry {
         self.part_styles.dispose();
         self.style.dispose();
         self.style_declarations.dispose();
+        self.effective_stylesheet.dispose();
         self.stylesheet.dispose();
-        self.own_stylesheet.dispose();
         for value in [self.x, self.y, self.width, self.height] {
             value.dispose();
         }

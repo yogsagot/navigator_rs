@@ -11,6 +11,8 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
+use crate::component::Component;
+
 /// The markup half, generated from `button.nml`.  Its own module, as Python's
 /// `button_nml.py` is, so the document's `use` lines -- copied into it verbatim
 /// -- cannot collide with this file's.
@@ -96,7 +98,7 @@ impl Button {
 
 impl Widget for Button {
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
-        self.markup.layout(width, height);
+        Component::layout(&self.markup, width, height);
     }
 
     fn on_key<'a>(

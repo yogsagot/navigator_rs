@@ -51,6 +51,12 @@
 //! Nothing here depends on the file manager, and nothing in navkit depends on
 //! this.
 
+// Generated code names navml by its full path, `::navml::component`, as it
+// will from any crate a document lives in; this makes that path resolve
+// inside navml itself too.
+extern crate self as navml;
+
+pub mod component;
 pub mod errors;
 pub mod parser;
 pub mod widgets;

@@ -1116,6 +1116,19 @@ fn parse_declarations(
     line: usize,
     filename: &str,
 ) -> Result<Declarations, StylesheetError> {
+    read_declarations(body, variables, line, filename, false)
+}
+
+/// What [`parse_declarations`] does, or with `defer` set, the same reading
+/// with every `$name` the variables do not hold passed over rather than
+/// refused -- see [`check_declarations`].
+fn read_declarations(
+    body: &str,
+    variables: &BTreeMap<String, String>,
+    line: usize,
+    filename: &str,
+    defer: bool,
+) -> Result<Declarations, StylesheetError> {
     let mut declarations = Declarations::new();
     for part in body.split(';') {
         if part.trim().is_empty() {
@@ -1139,10 +1152,36 @@ fn parse_declarations(
                 filename,
             ));
         }
+        if defer
+            && let Some(name) = value.trim().strip_prefix('$')
+            && !variables.contains_key(name)
+        {
+            // An unresolved reference: what it will hold is not knowable
+            // yet, so there is nothing to hold against the vocabulary.  The
+            // key was checked above, which is the half that needs no sheet.
+            continue;
+        }
         let value = parse_value(key, value, variables, line, filename)?;
         declarations.insert(key, check_value(key, value, line, filename)?);
     }
     Ok(declarations)
+}
+
+/// Read a declaration set for its grammar alone, resolving no variable.
+///
+/// What a code generator asks of a markup `style:` block before any sheet
+/// has been loaded: every property name is held against the same union
+/// [`parse`] checks -- the `Style` fields and whatever widgets have declared
+/// -- and every literal value against the same grammar and vocabulary, while
+/// a `$name` is passed over because what it will hold is not knowable yet.
+/// The error names `filename` and `line`, which is the half
+/// [`Declarations::parse`] cannot do: it is for an inline string arriving at
+/// run time and has no position to give.
+///
+/// Returns nothing.  The declarations it read would be half-resolved, and a
+/// caller that wanted them would have to know which half.
+pub fn check_declarations(text: &str, line: usize, filename: &str) -> Result<(), StylesheetError> {
+    read_declarations(text, &BTreeMap::new(), line, filename, true).map(|_| ())
 }
 
 fn parse_compound(text: &str, line: usize, filename: &str) -> Result<Compound, StylesheetError> {

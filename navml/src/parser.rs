@@ -150,40 +150,44 @@ pub struct EventDecl {
     pub doc: Vec<String>,
 }
 
-/// Everything a root block may declare about the component itself.
+/// Everything a root block may declare about the component itself.  Named
+/// for what the language calls these lines -- and apart from navkit's
+/// `Declarations`, which the code generator holds in the same breath and
+/// which is a different thing entirely: a stylesheet's property values,
+/// rather than a line in a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Declaration {
+pub enum Directive {
     Property(PropertyDecl),
     StyleProperty(StylePropertyDecl),
     Alias(AliasDecl),
     Event(EventDecl),
 }
 
-impl Declaration {
+impl Directive {
     pub fn name(&self) -> &str {
         match self {
-            Declaration::Property(declaration) => &declaration.name,
-            Declaration::StyleProperty(declaration) => &declaration.name,
-            Declaration::Alias(declaration) => &declaration.name,
-            Declaration::Event(declaration) => &declaration.name,
+            Directive::Property(declaration) => &declaration.name,
+            Directive::StyleProperty(declaration) => &declaration.name,
+            Directive::Alias(declaration) => &declaration.name,
+            Directive::Event(declaration) => &declaration.name,
         }
     }
 
     pub fn line(&self) -> usize {
         match self {
-            Declaration::Property(declaration) => declaration.line,
-            Declaration::StyleProperty(declaration) => declaration.line,
-            Declaration::Alias(declaration) => declaration.line,
-            Declaration::Event(declaration) => declaration.line,
+            Directive::Property(declaration) => declaration.line,
+            Directive::StyleProperty(declaration) => declaration.line,
+            Directive::Alias(declaration) => declaration.line,
+            Directive::Event(declaration) => declaration.line,
         }
     }
 
     pub fn doc(&self) -> &[String] {
         match self {
-            Declaration::Property(declaration) => &declaration.doc,
-            Declaration::StyleProperty(declaration) => &declaration.doc,
-            Declaration::Alias(declaration) => &declaration.doc,
-            Declaration::Event(declaration) => &declaration.doc,
+            Directive::Property(declaration) => &declaration.doc,
+            Directive::StyleProperty(declaration) => &declaration.doc,
+            Directive::Alias(declaration) => &declaration.doc,
+            Directive::Event(declaration) => &declaration.doc,
         }
     }
 }
@@ -226,7 +230,7 @@ pub struct Block {
     pub base: Option<String>,
     pub id: Option<String>,
     pub id_line: Option<usize>,
-    pub declarations: Vec<Declaration>,
+    pub declarations: Vec<Directive>,
     pub properties: Vec<Property>,
     pub handlers: Vec<Handler>,
     pub style: Option<StyleBlock>,
@@ -1020,7 +1024,7 @@ fn style_property(
 /// One non-block line.
 enum Leaf {
     Id(String),
-    Declaration(Declaration),
+    Directive(Directive),
     Handler(Handler),
     Property(Property),
 }
@@ -1067,7 +1071,7 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
                 return Err(root_only("event", line, filename));
             }
             let name = declared(words[1], "an event", at, filename)?;
-            return Ok(Leaf::Declaration(Declaration::Event(EventDecl {
+            return Ok(Leaf::Directive(Directive::Event(EventDecl {
                 name,
                 line: at,
                 doc: line.doc.clone(),
@@ -1117,7 +1121,7 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
         let declaration = match keyword {
             "property" => {
                 expression(rest, &format!("the value of '{name}'"), at, filename)?;
-                Declaration::Property(PropertyDecl {
+                Directive::Property(PropertyDecl {
                     name,
                     expression: rest.to_string(),
                     line: at,
@@ -1126,7 +1130,7 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
             }
             "style_property" => {
                 let (default, values) = style_property(&name, rest, at, filename)?;
-                Declaration::StyleProperty(StylePropertyDecl {
+                Directive::StyleProperty(StylePropertyDecl {
                     name,
                     default,
                     values,
@@ -1159,7 +1163,7 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
                         filename,
                     ));
                 }
-                Declaration::Alias(AliasDecl {
+                Directive::Alias(AliasDecl {
                     name,
                     target: target.to_string(),
                     attribute: attribute.to_string(),
@@ -1168,7 +1172,7 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
                 })
             }
         };
-        return Ok(Leaf::Declaration(declaration));
+        return Ok(Leaf::Directive(declaration));
     }
 
     if words.len() != 1 {
@@ -1390,7 +1394,7 @@ fn read_block(
                     block.id = Some(id);
                     block.id_line = Some(line.line);
                 }
-                Leaf::Declaration(declaration) => block.declarations.push(declaration),
+                Leaf::Directive(declaration) => block.declarations.push(declaration),
                 Leaf::Handler(handler) => {
                     if block.handlers.iter().any(|h| h.name == handler.name) {
                         return Err(second(&handler.name));
@@ -1433,7 +1437,7 @@ fn check_document(document: &Document) -> Result<(), MarkupError> {
         Ok(())
     };
     for declaration in &root.declarations {
-        if !matches!(declaration, Declaration::Event(_)) {
+        if !matches!(declaration, Directive::Event(_)) {
             claim(declaration.name(), declaration.line(), "a declaration")?;
         }
     }
@@ -1445,7 +1449,7 @@ fn check_document(document: &Document) -> Result<(), MarkupError> {
 
     let bound = document.bound();
     for declaration in &root.declarations {
-        if let Declaration::Event(event) = declaration
+        if let Directive::Event(event) = declaration
             && bound.contains_key(&event.name)
         {
             return Err(MarkupError::new(
@@ -1462,7 +1466,7 @@ fn check_document(document: &Document) -> Result<(), MarkupError> {
 
     let ids = document.ids();
     for declaration in &root.declarations {
-        if let Declaration::Alias(alias) = declaration
+        if let Directive::Alias(alias) = declaration
             && !ids.iter().any(|(id, _)| *id == alias.target)
         {
             return Err(MarkupError::new(

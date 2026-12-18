@@ -26,9 +26,13 @@ use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::testing::awaited;
 use navkit::{Container, Frame, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId, handled};
+use navml::component::Component;
 use navml::parser::imports_of;
+use navml::widgets::button::ButtonMarkup;
 use navml::widgets::button::ClickEvent;
-use navml::widgets::dialog::DialogEvents;
+use navml::widgets::dialog::{DialogEvents, DialogMarkup};
+use navml::widgets::framed_button::FramedButtonMarkup;
+use navml::widgets::label::LabelMarkup;
 use navml::widgets::{Button, Dialog, FramedButton, Label, Spacer};
 
 fn sized(width: i32, height: i32) -> Frame {
@@ -81,7 +85,7 @@ fn a_rust_only_component_is_not_navml_s_at_all() {
 fn the_component_answers_by_its_own_name() {
     let mut tree = Tree::new();
     let id = Button::insert(&mut tree, sized(10, 3));
-    assert_eq!(tree.geometry(id).type_names(), ["Button"]);
+    assert_eq!(tree.geometry(id).type_names(), ["Button", "Component"]);
 }
 
 /// `build` makes the tree before the hand-written half's next line runs.
@@ -120,11 +124,16 @@ fn both_halves_state_is_the_component_s() {
 
 // -- derivation -------------------------------------------------------------
 
+/// And `Component` appears once, however deep the chain gets, below the
+/// whole chain -- as C3 places Python's shared base above `Widget`.
 #[test]
 fn a_component_may_derive_from_a_component() {
     let mut tree = Tree::new();
     let id = FramedButton::insert(&mut tree, sized(10, 4));
-    assert_eq!(tree.geometry(id).type_names(), ["FramedButton", "Button"]);
+    assert_eq!(
+        tree.geometry(id).type_names(),
+        ["FramedButton", "Button", "Component"]
+    );
 }
 
 /// Each level's tree is built once, the base's first.
@@ -408,7 +417,10 @@ fn a_derived_component_keeps_the_event_its_base_emits() {
         declared.into_iter().collect::<Vec<_>>(),
         [EventType::of::<ClickEvent>()]
     );
-    assert_eq!(tree.geometry(id).type_names(), ["FramedButton", "Button"]);
+    assert_eq!(
+        tree.geometry(id).type_names(),
+        ["FramedButton", "Button", "Component"]
+    );
 }
 
 // -- a child's event reaches the hand-written half -------------------------
@@ -549,5 +561,106 @@ fn the_markup_names_every_composed_handler_the_rust_half_defines() {
             ids.contains(&stem),
             "on_{stem}_click names no id in dialog.nml"
         );
+    }
+}
+
+// -- the part every generated half shares -----------------------------------
+//
+// Python's `navml/component.py`, a base class; here `navml::component::
+// Component`, a trait every generated `<Name>Markup` implements.
+
+/// Only something generated implements it.
+fn generated<M: Component>() -> &'static str {
+    M::SOURCE
+}
+
+/// And a Rust-only component does not, which is the asymmetry: `Component`
+/// answers *built from markup*, never *is a component* -- `Spacer` is a
+/// component and is not one.  It matters outside Rust too: a type selector
+/// matches by name, so `Component { }` is a live `.nss` selector with exactly
+/// this membership.
+#[test]
+fn every_generated_component_shares_the_base() {
+    let mut tree = Tree::new();
+    for id in [
+        Label::insert(&mut tree, Frame::default()),
+        Dialog::insert(&mut tree, Frame::default()),
+        FramedButton::insert(&mut tree, Frame::default()),
+    ] {
+        let names = tree.geometry(id).type_names();
+        assert_eq!(names.last(), Some(&"Component"), "{names:?}");
+    }
+    let spacer = Spacer::insert(&mut tree, Frame::default());
+    assert!(!tree.geometry(spacer).type_names().contains(&"Component"));
+    let sheet = parse("Component { bg: blue }").unwrap();
+    tree.set_stylesheet(sheet);
+    let label = Label::insert(&mut tree, Frame::default());
+    assert_eq!(tree.geometry(label).style.get().bg, Some(BLUE));
+    assert_eq!(tree.geometry(spacer).style.get().bg, DEFAULT_STYLE.bg);
+}
+
+/// Provenance had nowhere to live until the base existed.
+#[test]
+fn the_generated_half_says_which_document_it_came_from() {
+    assert_eq!(generated::<DialogMarkup>(), "dialog.nml");
+    assert_eq!(generated::<LabelMarkup>(), "label.nml");
+    assert_eq!(generated::<ButtonMarkup>(), "button.nml");
+    assert_eq!(generated::<FramedButtonMarkup>(), "framed_button.nml");
+}
+
+/// A component's parameters are the properties it declares.  Python's base
+/// peels them out of the constructor's keywords, before `Widget.__init__`
+/// joins the tree; here `insert` does not join it, so a property set before
+/// `add` is in place before anything mounts -- and the markup's binding
+/// follows it.
+#[test]
+fn a_component_is_handed_what_it_declares_before_it_joins_the_tree() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, sized(40, 10));
+    tree.set_root(Some(root));
+    let id = Dialog::insert(&mut tree, sized(30, 6));
+    tree.get::<Dialog>(id)
+        .unwrap()
+        .prompt
+        .set("Overwrite?".to_string());
+    assert!(!tree.is_mounted(id));
+    tree.add(root, id);
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    let message = tree.get::<Label>(dialog.message).unwrap();
+    assert_eq!(message.text.get(), "Overwrite?");
+}
+
+/// The default `Widget::layout` cascades into every child whose size is not
+/// bound, which is what a hand-written widget wants and what a generated one
+/// must not have -- markup has already said where each child goes.
+#[test]
+fn the_base_sizes_only_itself() {
+    let mut tree = Tree::new();
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    Component::layout(&dialog.markup, 80, 24);
+    assert_eq!(
+        (dialog.geometry.width.get(), dialog.geometry.height.get()),
+        (80, 24)
+    );
+    let ok = tree.geometry(dialog.ok);
+    assert_eq!((ok.width.get(), ok.height.get()), (10, 1)); // its own, from markup
+    assert_eq!(tree.geometry(dialog.message).height.get(), 1);
+}
+
+/// A child block compiles to an `insert(tree, frame)` and nothing else, so a
+/// component needing more is what would keep it out of a document.
+#[test]
+fn a_widget_markup_constructs_needs_nothing_but_the_tree_and_a_frame() {
+    let mut tree = Tree::new();
+    let ids = [
+        Label::insert(&mut tree, Frame::default()),
+        Button::insert(&mut tree, Frame::default()),
+        Dialog::insert(&mut tree, Frame::default()),
+        FramedButton::insert(&mut tree, Frame::default()),
+        Spacer::insert(&mut tree, Frame::default()),
+    ];
+    for id in ids {
+        assert!(!tree.geometry(id).type_names().is_empty());
     }
 }
