@@ -38,7 +38,7 @@ use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
-use crate::events::{CustomEvent, EventType, KeyEvent, MouseEvent};
+use crate::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseEvent};
 use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
 use crate::reactive::{Computed, Effect, Reactive, effect, revision};
 use crate::screen::Surface;
@@ -672,6 +672,21 @@ pub trait Widget: Any {
         handled(false)
     }
 
+    /// Handle a double-click.  Resolve to true to stop it propagating.
+    ///
+    /// Delivered *as well as* the press that completed it, which has already
+    /// reached [`Widget::on_mouse`].  Declining -- the default -- lets it fall
+    /// outward to an ancestor, as an unhandled press does, so no widget needs
+    /// a stub.
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        handled(false)
+    }
+
     /// Where the terminal's cursor belongs, in this widget's coordinates.
     ///
     /// `None` -- the default -- means this widget does not want one, which
@@ -896,6 +911,8 @@ pub struct Tree {
     /// Modal widgets, innermost last, each with whatever held the focus when
     /// it took over.  Maintained by the mount walks.
     modals: Vec<(WidgetId, Option<WidgetId>)>,
+    /// Counts modals opened and closed; see [`Tree::modal_changes`].
+    modal_changes: u64,
     /// Set by [`Tree::exit`], for the application to act on.
     is_exit_requested: Cell<bool>,
 }
@@ -912,6 +929,7 @@ impl Default for Tree {
             unclaimed: Vec::new(),
             focused: Reactive::new(None).named("Tree.focused"),
             modals: Vec::new(),
+            modal_changes: 0,
             is_exit_requested: Cell::new(false),
         }
     }
@@ -1219,11 +1237,11 @@ impl Tree {
     }
 
     /// Await `id`'s [`Widget::on_mouse`]; false if it is busy.
-    async fn offer_mouse(&mut self, id: WidgetId, event: &MouseEvent) -> bool {
+    async fn offer_mouse<P: PointerEvent>(&mut self, id: WidgetId, event: &P) -> bool {
         let Some(mut widget) = self.lift_widget(id) else {
             return false;
         };
-        let claimed = widget.on_mouse(id, self, event).await;
+        let claimed = event.offer(widget.as_mut(), id, self).await;
         self.restore_widget(id, widget);
         claimed
     }
@@ -1454,6 +1472,7 @@ impl Tree {
         self.nodes[id].mounted = true;
         if self.nodes[id].geometry.modal.get_untracked() {
             let restore = self.focused.get_untracked();
+            self.modal_changes += 1;
             self.modals.push((id, restore));
         }
         self.with_widget(id, |widget, tree| widget.mounted(id, tree));
@@ -1539,12 +1558,24 @@ impl Tree {
         id
     }
 
+    /// How many times a modal has opened or closed.
+    ///
+    /// Something else is under the pointer each time, so a press before it
+    /// and one after it are not two clicks on one thing: the application
+    /// forgets its run of clicks when this has moved.  Python's application
+    /// resets its tracker from the modal push and pop themselves; here those
+    /// are the tree's, and the tree does not reach the application.
+    pub fn modal_changes(&self) -> u64 {
+        self.modal_changes
+    }
+
     /// Called by the unmount walk.  Hands the focus back if it was on top.
     ///
     /// A modal that is not the top one -- removed out of order, or carried
     /// off with an ancestor -- simply leaves the stack: the focus belongs to
     /// whatever is still holding the input, not to the thing behind it.
     fn pop_modal(&mut self, id: WidgetId) {
+        self.modal_changes += 1;
         let Some(index) = self.modals.iter().position(|(held, _)| *held == id) else {
             return;
         };
@@ -1746,14 +1777,18 @@ impl Tree {
     /// the widget handling it.
     ///
     /// Boxed rather than `async fn`, being recursive.
-    pub fn dispatch_mouse<'a>(&'a mut self, id: WidgetId, event: &'a MouseEvent) -> Handled<'a> {
+    pub fn dispatch_mouse<'a, P: PointerEvent>(
+        &'a mut self,
+        id: WidgetId,
+        event: &'a P,
+    ) -> Handled<'a> {
         Box::pin(async move {
             let geometry = self.nodes[id].geometry;
             let local = event.translated(-geometry.x.get(), -geometry.y.get());
             for child in self.nodes[id].children.clone().into_iter().rev() {
                 let frame = self.nodes[child].geometry.frame();
                 if frame.visible
-                    && frame.contains(local.x, local.y)
+                    && frame.contains(local.mouse().x, local.mouse().y)
                     && self.dispatch_mouse(child, &local).await
                 {
                     return true;
@@ -1761,5 +1796,69 @@ impl Tree {
             }
             self.offer_mouse(id, &local).await
         })
+    }
+}
+
+/// A mouse action routed by position: a plain [`MouseEvent`], or a
+/// refinement of one, [`DoubleClickEvent`].
+///
+/// Python's dispatch walk looks the handler up under `event.handler`, which
+/// is what makes a double-click reach `on_double_click` and nothing else; a
+/// Rust walk cannot look a method up by name, so the event says which handler
+/// it is offered to.  Everything else -- the inward shift, the hit test, the
+/// modal reroute -- is one walk for both.
+pub trait PointerEvent: 'static {
+    /// The press this is, or completes.
+    fn mouse(&self) -> &MouseEvent;
+
+    /// The same event, moved, and still of its own kind.
+    fn translated(&self, dx: i32, dy: i32) -> Self
+    where
+        Self: Sized;
+
+    /// Hand it to the widget's handler for its kind.
+    fn offer<'a>(
+        &'a self,
+        widget: &'a mut dyn Widget,
+        id: WidgetId,
+        tree: &'a mut Tree,
+    ) -> Handled<'a>;
+}
+
+impl PointerEvent for MouseEvent {
+    fn mouse(&self) -> &MouseEvent {
+        self
+    }
+
+    fn translated(&self, dx: i32, dy: i32) -> MouseEvent {
+        MouseEvent::translated(self, dx, dy)
+    }
+
+    fn offer<'a>(
+        &'a self,
+        widget: &'a mut dyn Widget,
+        id: WidgetId,
+        tree: &'a mut Tree,
+    ) -> Handled<'a> {
+        widget.on_mouse(id, tree, self)
+    }
+}
+
+impl PointerEvent for DoubleClickEvent {
+    fn mouse(&self) -> &MouseEvent {
+        &self.0
+    }
+
+    fn translated(&self, dx: i32, dy: i32) -> DoubleClickEvent {
+        DoubleClickEvent::translated(self, dx, dy)
+    }
+
+    fn offer<'a>(
+        &'a self,
+        widget: &'a mut dyn Widget,
+        id: WidgetId,
+        tree: &'a mut Tree,
+    ) -> Handled<'a> {
+        widget.on_double_click(id, tree, self)
     }
 }

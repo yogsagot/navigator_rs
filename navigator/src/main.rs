@@ -19,8 +19,8 @@ use navkit::stylesheet::{Source, StyleProperty, Stylesheet, StylesheetError, Val
 use navkit::terminal::{Terminal, encode_key, is_a_tty};
 use navkit::widget::Geometry;
 use navkit::{
-    AppContext, Application, Frame, Handled, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent,
-    Surface, Tree, Widget, WidgetId, handled,
+    AppContext, Application, DoubleClickEvent, Frame, Handled, Hooks, KeyEvent, MouseAction,
+    MouseButton, MouseEvent, Surface, Tree, Widget, WidgetId, handled,
 };
 
 /// What the screens are made of: the rules, in terms of variables it does
@@ -453,6 +453,37 @@ impl Panel {
 }
 
 impl Widget for Panel {
+    /// Open the row that was double-clicked: a directory, or `..` up.
+    ///
+    /// The original's mouse, and the panel's own rather than the
+    /// application's -- this needs nothing but the panel it lands on, so it
+    /// belongs to the panel, the way `Manager::on_key` holds the keys that
+    /// need to know which panel is active and `Console::on_key` holds the
+    /// scrollback.  Routing here is by position, so the event arrives in this
+    /// panel's coordinates and the listing row is `event.y - 1`, the 1 being
+    /// the top frame.
+    ///
+    /// It only has to enter.  navkit delivers the press that completed the
+    /// double-click *as well*, and that press has already moved the cursor
+    /// onto this row -- which is what the additive delivery is for.
+    /// [`Panel::enter`] does nothing on a file and on a row with nothing on
+    /// it, and treats `..` as the directory it is, so the guard here is only
+    /// about rows inside the listing rather than the frame.
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        if event.button != MouseButton::Left {
+            return handled(false);
+        }
+        if (0..self.rows.get()).contains(&(event.y - 1)) {
+            self.enter();
+        }
+        handled(true)
+    }
+
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         surface.draw_box(
             0,

@@ -20,6 +20,9 @@ use std::sync::Arc;
 pub enum Event {
     Key(KeyEvent),
     Mouse(MouseEvent),
+    /// Synthesised by the application from two presses and a clock; see
+    /// [`DoubleClickEvent`].
+    DoubleClick(DoubleClickEvent),
     Resize(ResizeEvent),
     Paste(PasteEvent),
     /// Internal: wakes the event loop so it can repaint or shut down.
@@ -239,6 +242,50 @@ impl MouseEvent {
                 | MouseButton::WheelLeft
                 | MouseButton::WheelRight
         )
+    }
+}
+
+/// One button pressed twice at one cell, inside the double-click window.
+///
+/// A statement about *input*, not about meaning.  navkit says the two presses
+/// happened close together in one place and never that the thing under them
+/// should open -- that is the application's, exactly as navkit says F10 was
+/// pressed and never that F10 quits.  The terminal reports no such thing
+/// itself: SGR gives press, release and move, so this is synthesised from two
+/// presses and a clock ([`crate::application::ClickTracker`]), the way a lone
+/// `ESC` becomes an escape key.
+///
+/// It carries the press it completed -- same cell, same button, same
+/// modifiers, `action` still [`MouseAction::Press`] -- and dereferences to
+/// it, so a handler filters by button the way one reading a plain press
+/// already does.
+///
+/// Delivered to [`crate::Widget::on_double_click`] and never to `on_mouse`.
+/// A widget that does not override it declines, so the event falls outward
+/// to an ancestor exactly as an unhandled press does.  Python makes it a
+/// subclass of `MouseEvent` so that routing costs nothing; here the
+/// positional walk is generic over [`crate::widget::PointerEvent`], which
+/// both implement, and [`DoubleClickEvent::translated`] keeps the type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoubleClickEvent(pub MouseEvent);
+
+impl DoubleClickEvent {
+    /// The same press, re-raised as the double-click it completed.
+    pub fn of(press: &MouseEvent) -> DoubleClickEvent {
+        DoubleClickEvent(*press)
+    }
+
+    /// The same double-click, moved: it stays one.
+    pub fn translated(&self, dx: i32, dy: i32) -> DoubleClickEvent {
+        DoubleClickEvent(self.0.translated(dx, dy))
+    }
+}
+
+impl std::ops::Deref for DoubleClickEvent {
+    type Target = MouseEvent;
+
+    fn deref(&self) -> &MouseEvent {
+        &self.0
     }
 }
 

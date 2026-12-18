@@ -480,6 +480,134 @@ fn clicking_the_other_panel_activates_it() {
     assert_eq!(manager(&app).active_panel.get(), manager(&app).right);
 }
 
+// The original entered a directory on a double-click, and until navkit grew
+// one the mouse could not enter a directory at all.  Row 3 of the left panel
+// is "alpha", which is a directory.
+
+fn double(x: i32, y: i32) -> Vec<Action> {
+    vec![
+        press(x, y, MouseButton::Left).into(),
+        press(x, y, MouseButton::Left).into(),
+    ]
+}
+
+fn left_name(app: &Application<Navigator>) -> String {
+    left(app)
+        .path
+        .get()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn selected_name(app: &Application<Navigator>) -> String {
+    left(app).selected.get().unwrap().name.to_string()
+}
+
+#[test]
+fn double_clicking_a_directory_row_enters_it() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, double(5, 3)).unwrap();
+    assert_eq!(left_name(&app), "alpha");
+}
+
+/// `..` is an entry like any other, so `enter()` needed nothing added for it
+/// -- and the cursor lands on the directory just left, which is what
+/// `return_to` is for.
+#[test]
+fn double_clicking_dotdot_goes_up_and_puts_the_cursor_back() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root.join("alpha"));
+    // Screen row 2 is the first listing line, which is always "..".
+    run_app(&mut app, double(5, 2)).unwrap();
+    assert_eq!(left(&app).path.get(), root);
+    assert_eq!(selected_name(&app), "alpha");
+}
+
+/// The handler is the panel's, so routing by position picks which one
+/// without anything having to ask.  Python also checks the application has
+/// no `on_double_click` of its own; `Navigator` simply does not implement
+/// `Hooks::on_double_click`, which nothing can check at run time.
+#[test]
+fn the_panel_under_the_pointer_is_the_one_that_opens() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, double(60, 3)).unwrap();
+    let right = app.context.tree.get::<Panel>(manager(&app).right).unwrap();
+    assert_eq!(right.path.get(), root.join("alpha"));
+    assert_eq!(left(&app).path.get(), root);
+}
+
+/// The press is delivered either way -- the double-click is *additional* --
+/// which is what lets `on_double_click` be three lines that only enter.
+#[test]
+fn one_click_only_moves_the_cursor() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![press(5, 3, MouseButton::Left).into()]).unwrap();
+    assert_eq!(selected_name(&app), "alpha");
+    assert_eq!(left(&app).path.get(), root);
+}
+
+#[test]
+fn two_clicks_on_different_rows_are_not_a_double_click() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let clicks = vec![
+        press(5, 3, MouseButton::Left).into(),
+        press(5, 4, MouseButton::Left).into(),
+    ];
+    run_app(&mut app, clicks).unwrap();
+    assert_eq!(left(&app).path.get(), root);
+}
+
+/// The window is shrunk rather than the test sleeping 0.4s: `run_app` leaves
+/// 20ms between actions, which is twenty times too slow for this one.
+#[test]
+fn a_slow_pair_is_not_a_double_click() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root).with_double_click(0.001);
+    run_app(&mut app, double(5, 3)).unwrap();
+    assert_eq!(left(&app).path.get(), root);
+}
+
+/// `enter()` does nothing on anything but a directory, so the guard in the
+/// handler is about rows that exist rather than about what is on them.
+#[test]
+fn double_clicking_a_file_row_does_nothing() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, double(5, 5)).unwrap();
+    assert_eq!(left(&app).path.get(), root);
+    assert_eq!(selected_name(&app), "one.txt");
+}
+
+/// A detent arrives as a press and is not one -- two notches in a cell is
+/// the normal way to use a wheel.
+#[test]
+fn the_wheel_never_enters_anything() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let wheel = || press(5, 3, MouseButton::WheelDown).into();
+    run_app(&mut app, vec![wheel(), wheel()]).unwrap();
+    assert_eq!(left(&app).path.get(), root);
+}
+
+#[test]
+fn the_wheel_ends_a_run_of_clicks() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let clicks = vec![
+        press(5, 3, MouseButton::Left).into(),
+        press(5, 3, MouseButton::WheelUp).into(),
+        press(5, 3, MouseButton::Left).into(),
+    ];
+    run_app(&mut app, clicks).unwrap();
+    assert_eq!(left(&app).path.get(), root);
+}
+
 #[test]
 fn the_wheel_scrolls_the_panel_under_the_pointer() {
     let (_directory, root) = many_files(30);

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::application::{AppContext, Application, Hooks};
 use crate::capabilities::{FULL, TerminalInfo};
-use crate::events::{Event, KeyEvent, MouseEvent};
+use crate::events::{DoubleClickEvent, Event, KeyEvent, MouseEvent};
 use crate::screen::Surface;
 use crate::terminal::TerminalDevice;
 use crate::widget::{Frame, Handled, Tree, Widget, WidgetId, handled};
@@ -132,6 +132,9 @@ pub struct RecordingWidget {
     pub fill: Option<char>,
     pub keys: Vec<String>,
     pub mice: Vec<(i32, i32)>,
+    /// Separate from `mice`: a double-click is delivered *as well as* the
+    /// press that completed it, so a test wants to see the two apart.
+    pub doubles: Vec<(i32, i32)>,
     pub renders: Cell<u32>,
     /// Whether it reports the events it receives as handled.
     pub handles: bool,
@@ -145,6 +148,7 @@ impl RecordingWidget {
             fill: Some(fill),
             keys: Vec::new(),
             mice: Vec::new(),
+            doubles: Vec::new(),
             renders: Cell::new(0),
             handles: true,
             invalidates: true,
@@ -187,6 +191,19 @@ impl Widget for RecordingWidget {
         event: &'a MouseEvent,
     ) -> Handled<'a> {
         self.mice.push((event.x, event.y));
+        if self.invalidates {
+            tree.invalidate();
+        }
+        handled(self.handles)
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        self.doubles.push((event.x, event.y));
         if self.invalidates {
             tree.invalidate();
         }

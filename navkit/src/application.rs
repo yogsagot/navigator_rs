@@ -48,7 +48,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
 use crate::capabilities::Palette;
-use crate::events::{CustomEvent, Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
+use crate::events::{
+    CustomEvent, DoubleClickEvent, Event, KeyEvent, MouseAction, MouseButton, MouseEvent,
+    PasteEvent, ResizeEvent,
+};
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
@@ -56,11 +59,93 @@ use crate::stylesheet::{Stylesheet, Value};
 use crate::terminal::{
     HIDE_CURSOR, Terminal, TerminalDevice, from_crossterm, move_cursor, place_cursor,
 };
-use crate::widget::{CARET, Tree, WidgetId};
+use crate::widget::{CARET, PointerEvent, Tree, WidgetId};
 
 /// How often the input thread looks up from the tty to see whether the
 /// application is shutting down.
 const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long after a press a second one at the same cell is a double-click,
+/// in seconds.  What GTK and Qt both default to.  Unlike the escape timeout
+/// (crossterm's here) the application states it
+/// ([`Application::with_double_click`]): the escape window is calibrated
+/// against a terminal's transmission, which is nobody's preference, and this
+/// one against a user's hand, which is the application's to state.
+pub const DOUBLE_CLICK_TIMEOUT: f64 = 0.4;
+
+/// Counts presses of one button at one cell into a run of clicks.
+///
+/// **Deliberately clockless**: [`ClickTracker::press`] is told the time
+/// rather than reading one.  That is what lets the whole rule be tested in a
+/// plain function with no event loop, no application and no fake clock.  The
+/// application owns the clock and passes it in.
+#[derive(Debug, Clone)]
+pub struct ClickTracker {
+    /// Seconds.  Zero disables double-click detection altogether.
+    pub timeout: f64,
+    location: Option<(i32, i32, MouseButton)>,
+    when: f64,
+    count: u32,
+}
+
+impl Default for ClickTracker {
+    fn default() -> ClickTracker {
+        ClickTracker::new(DOUBLE_CLICK_TIMEOUT)
+    }
+}
+
+impl ClickTracker {
+    pub fn new(timeout: f64) -> ClickTracker {
+        ClickTracker {
+            timeout,
+            location: None,
+            when: 0.0,
+            count: 0,
+        }
+    }
+
+    /// How many clicks `event` completes -- 1, 2, 3... -- or 0 for none, at
+    /// `now` seconds on whatever clock the caller keeps.
+    ///
+    /// **The run counts upward and never restarts inside itself**, so a
+    /// triple click reports 3 and a fourth press 4.  Only a count of exactly
+    /// two raises anything, which is how a fast triple click cannot fire a
+    /// second double-click: restarting at 1 after each pair would have
+    /// entered the same directory twice.
+    ///
+    /// A wheel detent arrives as a press and is not one -- two notches at one
+    /// cell inside the window is the *normal* way to use a wheel.  It ends
+    /// the run as well as being excluded from it, because the content under
+    /// the pointer has just moved and the cell no longer denotes what it did.
+    pub fn press(&mut self, event: &MouseEvent, now: f64) -> u32 {
+        if event.action != MouseAction::Press || event.button == MouseButton::None {
+            return 0;
+        }
+        if event.is_wheel() {
+            self.reset();
+            return 0;
+        }
+        let location = Some((event.x, event.y, event.button));
+        if self.timeout > 0.0 && location == self.location && now - self.when <= self.timeout {
+            self.count += 1;
+        } else {
+            self.count = 1;
+        }
+        self.location = location;
+        self.when = now;
+        self.count
+    }
+
+    /// Forget the run: the cell no longer denotes what it did.
+    ///
+    /// Called whenever navkit knows that much -- a wheel scrolled the content
+    /// out from under the pointer, a resize moved the layout, a modal opened
+    /// or closed over it.
+    pub fn reset(&mut self) {
+        self.location = None;
+        self.count = 0;
+    }
+}
 
 /// Something to run on the event loop, with the application's context.
 type Call = Box<dyn FnOnce(&mut AppContext) + Send>;
@@ -180,6 +265,19 @@ pub trait Hooks {
         false
     }
 
+    /// A double-click navkit synthesised, offered here before the widgets,
+    /// as [`Hooks::on_mouse`] is offered the press that completed it.
+    /// Return true to keep it from them.  Python looks the application's
+    /// hook up under the event's handler name and finds none unless the
+    /// subclass defines one; this default declines the same way.
+    async fn on_double_click(
+        &mut self,
+        context: &mut AppContext,
+        event: &DoubleClickEvent,
+    ) -> bool {
+        false
+    }
+
     async fn on_resize(&mut self, context: &mut AppContext, event: &ResizeEvent) {}
 
     async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {}
@@ -210,6 +308,12 @@ pub struct Application<H: Hooks> {
     /// What the last frame left the terminal's cursor doing, so a frame that
     /// changes nothing about it emits nothing about it either.
     cursor_shown: Option<(i32, i32, String)>,
+    /// Turns two presses and a clock into a double-click.
+    clicks: ClickTracker,
+    /// [`Tree::modal_changes`] when the last press was counted.
+    modal_changes: u64,
+    /// What the click clock counts from.
+    started: Instant,
 }
 
 impl<H: Hooks> Application<H> {
@@ -238,7 +342,18 @@ impl<H: Hooks> Application<H> {
             min_frame_interval: Duration::from_secs_f64(1.0 / 60.0),
             last_frame: None,
             cursor_shown: None,
+            clicks: ClickTracker::default(),
+            modal_changes: 0,
+            started: Instant::now(),
         }
+    }
+
+    /// How long, in seconds, after a press a second one at the same cell is a
+    /// double-click; zero turns double-clicks off.  Default
+    /// [`DOUBLE_CLICK_TIMEOUT`].
+    pub fn with_double_click(mut self, timeout: f64) -> Self {
+        self.clicks = ClickTracker::new(timeout);
+        self
     }
 
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
@@ -482,6 +597,7 @@ impl<H: Hooks> Application<H> {
     }
 
     fn resize(&mut self, width: i32, height: i32) {
+        self.clicks.reset(); // the layout moved out from under the pointer
         self.context.size = (width, height);
         let background = self.background();
         self.back.resize(width, height, background);
@@ -543,7 +659,13 @@ impl<H: Hooks> Application<H> {
         }
     }
 
-    async fn handle(&mut self, event: Event) {
+    /// Handle one event.  Boxed, because a press that completes a
+    /// double-click handles the double-click it raised, inline.
+    fn handle(&mut self, event: Event) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+        Box::pin(self.handle_event(event))
+    }
+
+    async fn handle_event(&mut self, event: Event) {
         match &event {
             Event::Wake => return,
             Event::Resize(resize) => self.resize(resize.width, resize.height),
@@ -567,8 +689,36 @@ impl<H: Hooks> Application<H> {
                 }
             }
             Event::Mouse(mouse) => {
+                // Counted from the press itself, before it is delivered and
+                // whatever claims it: whether a widget consumed a press says
+                // nothing about whether the user clicked twice.  A
+                // double-click is a conclusion *about* presses, a variant of
+                // its own, and never counted as one, which bounds the
+                // recursion below at one level.
+                let modal_changes = context.tree.modal_changes();
+                if modal_changes != self.modal_changes {
+                    // Something else is under the pointer now.
+                    self.modal_changes = modal_changes;
+                    self.clicks.reset();
+                }
+                let now = self.started.elapsed().as_secs_f64();
+                let clicks = self.clicks.press(mouse, now);
                 if !hooks.on_mouse(context, mouse).await {
                     dispatch_mouse(&mut context.tree, mouse).await;
+                }
+                if clicks == 2 {
+                    // Inline rather than posted, so cause and effect stay
+                    // adjacent: the press's own release is usually already
+                    // in the queue from the same read, and queueing would
+                    // deliver it in between.  Through `handle` so
+                    // `on_event` sees it.
+                    self.handle(Event::DoubleClick(DoubleClickEvent::of(mouse)))
+                        .await;
+                }
+            }
+            Event::DoubleClick(double) => {
+                if !hooks.on_double_click(context, double).await {
+                    dispatch_mouse(&mut context.tree, double).await;
                 }
             }
             Event::Resize(resize) => hooks.on_resize(context, resize).await,
@@ -608,7 +758,7 @@ impl<H: Hooks> Application<H> {
 /// Dismissing on an outside click is a *policy*, and belongs to whatever
 /// wants it: it can watch [`Hooks::on_mouse`], which still sees every action
 /// before any of this.
-async fn dispatch_mouse(tree: &mut Tree, event: &MouseEvent) {
+async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
     let Some(modal) = tree.modal() else {
         if let Some(root) = tree.root() {
             tree.dispatch_mouse(root, event).await;
@@ -617,7 +767,7 @@ async fn dispatch_mouse(tree: &mut Tree, event: &MouseEvent) {
     };
     let (offset_x, offset_y) = tree.offset(modal);
     let local = event.translated(-offset_x, -offset_y);
-    if tree.frame(modal).contains(local.x, local.y) {
+    if tree.frame(modal).contains(local.mouse().x, local.mouse().y) {
         tree.dispatch_mouse(modal, &local).await;
     }
 }

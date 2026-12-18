@@ -4,7 +4,7 @@
 //! that handlers receive by shared reference.
 
 use navkit::events::{CustomEvent, EventType, MouseAction, emitted, handler_name};
-use navkit::{KeyEvent, MouseButton, MouseEvent, Widget};
+use navkit::{DoubleClickEvent, Event, KeyEvent, MouseButton, MouseEvent, Widget};
 
 fn key(name: &str, ctrl: bool, alt: bool, shift: bool) -> KeyEvent {
     KeyEvent {
@@ -119,10 +119,6 @@ struct ClickEvent;
 impl CustomEvent for ClickEvent {}
 
 #[derive(Debug)]
-struct DoubleClickEvent;
-impl CustomEvent for DoubleClickEvent {}
-
-#[derive(Debug)]
 struct SelectionChanged;
 impl CustomEvent for SelectionChanged {}
 
@@ -156,10 +152,15 @@ fn a_new_event_names_its_own_handler() {
     assert_eq!(Renamed.handler(), "on_something_else");
 }
 
-/// Otherwise a widget wanting only the plain click could not say so.
+/// Otherwise a widget wanting only the plain press could not say so.  Asked
+/// of navkit's own refinement rather than a fixture: this is the case the
+/// rule was written for.  Rust's dispatch does not go by name -- each kind
+/// is offered to its own `Widget` method -- so the names are what Python's
+/// lookup would find.
 #[test]
 fn a_refining_event_does_not_take_the_handler_it_refines() {
-    assert_eq!(DoubleClickEvent.handler(), "on_double_click");
+    assert_eq!(handler_name("DoubleClickEvent"), "on_double_click");
+    assert_eq!(handler_name("MouseEvent"), "on_mouse");
 }
 
 /// `Event` alone is not stripped to nothing.
@@ -172,7 +173,7 @@ fn a_bare_event_keeps_its_name() {
 fn a_custom_event_is_told_apart_by_its_type() {
     let event: &dyn CustomEvent = &ClickEvent;
     assert!(event.is::<ClickEvent>());
-    assert!(event.downcast_ref::<DoubleClickEvent>().is_none());
+    assert!(event.downcast_ref::<SelectionChanged>().is_none());
 }
 
 // -- what a widget declares it emits ------------------------------------------
@@ -252,5 +253,56 @@ fn the_declaration_names_the_handler_each_event_reaches() {
     assert_eq!(
         EventType::with_handler::<Renamed>("on_something_else").handler,
         "on_something_else"
+    );
+}
+
+// -- the double-click navkit synthesises -----------------------------------
+
+fn press(x: i32, y: i32, button: MouseButton) -> MouseEvent {
+    MouseEvent {
+        x,
+        y,
+        button,
+        action: MouseAction::Press,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+}
+
+/// Both halves matter: it reads as the press it completed, so routing and
+/// handlers see a mouse action; and it is not *equal* to one, so a test --
+/// or a handler -- can tell them apart.
+#[test]
+fn a_double_click_is_a_mouse_event_and_is_not_equal_to_one() {
+    let press = press(3, 4, MouseButton::Left);
+    let double = DoubleClickEvent::of(&press);
+    assert_eq!(*double, press);
+    assert_ne!(Event::DoubleClick(double), Event::Mouse(press));
+    assert_eq!(
+        (double.x, double.y, double.button, double.action),
+        (3, 4, MouseButton::Left, MouseAction::Press)
+    );
+}
+
+/// Which is the whole of why modal routing needed no changes.
+#[test]
+fn translating_a_double_click_keeps_it_one() {
+    let double = DoubleClickEvent::of(&press(3, 4, MouseButton::Left));
+    let moved: DoubleClickEvent = double.translated(-1, -2);
+    assert_eq!((moved.x, moved.y), (2, 2));
+}
+
+#[test]
+fn it_carries_the_modifiers_of_the_press_it_completed() {
+    let press = MouseEvent {
+        ctrl: true,
+        shift: true,
+        ..press(1, 1, MouseButton::Right)
+    };
+    let double = DoubleClickEvent::of(&press);
+    assert_eq!(
+        (double.button, double.ctrl, double.alt, double.shift),
+        (MouseButton::Right, true, false, true)
     );
 }

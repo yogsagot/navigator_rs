@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use navkit::application::ClickTracker;
 use navkit::events::{CustomEvent, MouseAction, MouseButton, Posted};
 use navkit::reactive::{Reactive, effect};
 use navkit::style::{BLUE, DEFAULT_STYLE};
@@ -123,6 +124,7 @@ impl Hooks for Watching {
         let kind = match event {
             Event::Key(_) => "Key",
             Event::Mouse(_) => "Mouse",
+            Event::DoubleClick(_) => "DoubleClick",
             Event::Resize(_) => "Resize",
             Event::Paste(_) => "Paste",
             Event::Wake => "Wake",
@@ -888,4 +890,198 @@ fn a_handler_that_awaits_still_costs_one_frame() {
     // second render pass -- one pass, though both keys asked for one.  A
     // pass, not a written frame: nothing on screen changed.
     assert_eq!(recording(&app, root).renders.get(), 2);
+}
+
+// -- the double-click navkit synthesises -----------------------------------
+//
+// The terminal reports no such thing: SGR gives press, release and move, so
+// two presses and a clock have to produce it.  `ClickTracker` is clockless on
+// purpose -- it is *told* the time -- which is what lets the whole rule be
+// tested here with no loop and no fake clock.
+
+fn mouse(x: i32, y: i32, button: MouseButton, action: MouseAction) -> MouseEvent {
+    MouseEvent {
+        x,
+        y,
+        button,
+        action,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+}
+
+const PRESS: MouseEvent = MouseEvent {
+    x: 3,
+    y: 4,
+    button: MouseButton::Left,
+    action: MouseAction::Press,
+    ctrl: false,
+    alt: false,
+    shift: false,
+};
+
+#[test]
+fn a_second_press_at_the_same_cell_inside_the_window_is_a_double() {
+    let mut tracker = ClickTracker::new(0.4);
+    assert_eq!(tracker.press(&PRESS, 1.00), 1);
+    assert_eq!(tracker.press(&PRESS, 1.10), 2);
+}
+
+/// The run counts upward and never restarts inside itself.
+///
+/// Only a count of exactly two raises anything, so a fast triple click fires
+/// one double-click; restarting at 1 after each pair would have entered the
+/// same directory twice.
+#[test]
+fn a_third_rapid_press_is_not_a_second_double_click() {
+    let mut tracker = ClickTracker::new(0.4);
+    let counts: Vec<u32> = [1.00, 1.10, 1.15, 1.20]
+        .into_iter()
+        .map(|now| tracker.press(&PRESS, now))
+        .collect();
+    assert_eq!(counts, [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_gap_longer_than_the_window_starts_a_new_run() {
+    let mut tracker = ClickTracker::new(0.4);
+    assert_eq!(tracker.press(&PRESS, 1.0), 1);
+    assert_eq!(tracker.press(&PRESS, 1.5), 1);
+}
+
+/// The exact cell, with no tolerance: missing a double-click costs the user
+/// a repeat, inventing one on the row next door opens something nobody asked
+/// to open.
+#[test]
+fn another_cell_or_another_button_starts_a_new_run() {
+    let mut tracker = ClickTracker::new(0.4);
+    assert_eq!(tracker.press(&PRESS, 1.00), 1);
+    let below = mouse(3, 5, MouseButton::Left, MouseAction::Press);
+    assert_eq!(tracker.press(&below, 1.05), 1);
+    let right = mouse(3, 5, MouseButton::Right, MouseAction::Press);
+    assert_eq!(tracker.press(&right, 1.10), 1);
+}
+
+/// Two notches in one cell inside the window is the normal way to use a
+/// wheel -- and the content under the pointer has just moved, so the cell no
+/// longer denotes what it did.
+#[test]
+fn a_wheel_detent_is_not_a_click_and_ends_the_run() {
+    let mut tracker = ClickTracker::new(0.4);
+    let wheel = mouse(3, 4, MouseButton::WheelUp, MouseAction::Press);
+    assert_eq!(tracker.press(&PRESS, 1.00), 1);
+    assert_eq!(tracker.press(&wheel, 1.02), 0);
+    assert_eq!(tracker.press(&PRESS, 1.04), 1);
+}
+
+#[test]
+fn a_release_or_a_move_is_never_counted() {
+    let mut tracker = ClickTracker::new(0.4);
+    let release = mouse(3, 4, MouseButton::Left, MouseAction::Release);
+    let moved = mouse(3, 4, MouseButton::Left, MouseAction::Move);
+    let no_button = mouse(3, 4, MouseButton::None, MouseAction::Press);
+    assert_eq!(tracker.press(&release, 1.0), 0);
+    assert_eq!(tracker.press(&moved, 1.0), 0);
+    assert_eq!(tracker.press(&no_button, 1.0), 0);
+}
+
+#[test]
+fn a_zero_window_disables_it() {
+    let mut tracker = ClickTracker::new(0.0);
+    assert_eq!(
+        [tracker.press(&PRESS, 1.0), tracker.press(&PRESS, 1.0)],
+        [1, 1]
+    );
+}
+
+fn presses(count: usize) -> Vec<Action> {
+    (0..count)
+        .map(|_| Action::Event(Event::Mouse(PRESS)))
+        .collect()
+}
+
+/// Additive, deliberately: suppressing the second press would take input
+/// away from every `on_mouse` already written against the stream.
+#[test]
+fn a_double_click_is_delivered_as_well_as_the_press() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(&mut app, presses(2)).unwrap();
+    let widget = recording(&app, root);
+    assert_eq!(widget.mice, [(3, 4), (3, 4)]);
+    assert_eq!(widget.doubles, [(3, 4)]);
+}
+
+/// Whether anything claimed a press says nothing about whether the user
+/// clicked twice -- and Navigator's own hook claims every press in a panel,
+/// so the other choice would make the feature unreachable.
+#[test]
+fn a_press_a_widget_consumed_still_counts_toward_a_double() {
+    let terminal = FakeTerminal::default();
+    let widget = RecordingWidget {
+        handles: true,
+        ..RecordingWidget::default()
+    };
+    let (mut app, root) = application(NoHooks, widget, &terminal);
+    run_app(&mut app, presses(2)).unwrap();
+    assert_eq!(recording(&app, root).doubles, [(3, 4)]);
+}
+
+/// Shrinking the window rather than sleeping 0.4s of real time: `run_app`
+/// leaves 20ms between actions, which is twenty times too slow for this.
+#[test]
+fn a_slow_pair_is_two_presses_and_nothing_else() {
+    let terminal = FakeTerminal::default();
+    let (app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let mut app = app.with_double_click(0.001);
+    run_app(&mut app, presses(2)).unwrap();
+    let widget = recording(&app, root);
+    assert_eq!(widget.mice, [(3, 4), (3, 4)]);
+    assert!(widget.doubles.is_empty());
+}
+
+/// It re-enters `handle`, so `on_event` sees it as it sees any other.
+#[test]
+fn the_double_click_is_offered_to_on_event_like_any_other() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(Watching::default(), RecordingWidget::default(), &terminal);
+    run_app(&mut app, presses(2)).unwrap();
+    let count = |kind: &str| app.hooks.seen.iter().filter(|seen| *seen == kind).count();
+    assert_eq!(count("DoubleClick"), 1);
+    assert_eq!(count("Mouse"), 2);
+}
+
+/// What bounds the recursion at one level: four presses raise one
+/// double-click, not a cascade.
+#[test]
+fn a_double_click_is_never_counted_as_a_press() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(&mut app, presses(4)).unwrap();
+    let widget = recording(&app, root);
+    assert_eq!(widget.mice, [(3, 4); 4]);
+    assert_eq!(widget.doubles, [(3, 4)]);
+}
+
+/// The layout moved out from under the pointer, so the cell no longer
+/// denotes what it did.
+#[test]
+fn a_resize_forgets_the_run() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let resize = Action::Event(Event::Resize(ResizeEvent {
+        width: 40,
+        height: 12,
+    }));
+    run_app(
+        &mut app,
+        vec![
+            Action::Event(Event::Mouse(PRESS)),
+            resize,
+            Action::Event(Event::Mouse(PRESS)),
+        ],
+    )
+    .unwrap();
+    assert!(recording(&app, root).doubles.is_empty());
 }

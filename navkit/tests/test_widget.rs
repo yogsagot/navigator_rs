@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, MouseAction, MouseButton};
+use navkit::events::{CustomEvent, DoubleClickEvent, Event, MouseAction, MouseButton};
 use navkit::reactive::flush_effects;
 use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
@@ -1258,4 +1258,159 @@ fn overlay_refuses_when_there_is_no_root() {
     let mut tree = Tree::new();
     let widget = tree.insert(Container, Frame::default());
     tree.overlay(widget);
+}
+
+// -- dispatching a refinement of a mouse action ------------------------------
+//
+// Python's `dispatch_mouse` looks the handler up under `event.handler`, the
+// way `emit` does; here the walk is generic over `PointerEvent`, and each
+// kind is offered to its own method.  A plain `MouseEvent` reaches
+// `on_mouse`, so that path is the one it always was.
+
+/// Records mouse actions, keeping the two gestures apart.  Python assigns an
+/// `on_double_click` onto the instances that want one; here `doubles` says
+/// whether this one does, and one that does not declines, as the default
+/// handler would.
+struct Clickable {
+    name: &'static str,
+    wants_doubles: bool,
+    presses: Vec<&'static str>,
+    doubles: Vec<&'static str>,
+    seen: Vec<(i32, i32)>,
+}
+
+impl Clickable {
+    fn new(name: &'static str, wants_doubles: bool) -> Clickable {
+        Clickable {
+            name,
+            wants_doubles,
+            presses: Vec::new(),
+            doubles: Vec::new(),
+            seen: Vec::new(),
+        }
+    }
+}
+
+impl Widget for Clickable {
+    fn on_mouse<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a MouseEvent,
+    ) -> Handled<'a> {
+        self.presses.push(self.name);
+        handled(true)
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        if !self.wants_doubles {
+            return handled(false);
+        }
+        self.doubles.push(self.name);
+        self.seen.push((event.x, event.y));
+        handled(true)
+    }
+}
+
+fn clickable(tree: &Tree, id: WidgetId) -> &Clickable {
+    tree.get::<Clickable>(id).expect("a Clickable")
+}
+
+fn left_press(x: i32, y: i32) -> MouseEvent {
+    MouseEvent {
+        x,
+        y,
+        button: MouseButton::Left,
+        action: MouseAction::Press,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+}
+
+fn double(x: i32, y: i32) -> DoubleClickEvent {
+    DoubleClickEvent::of(&left_press(x, y))
+}
+
+#[test]
+fn a_double_click_reaches_on_double_click_and_not_on_mouse() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Clickable::new("root", true), frame(0, 0, 40, 10));
+    awaited(tree.dispatch_mouse(root, &double(1, 1)));
+    assert_eq!(clickable(&tree, root).doubles, ["root"]);
+    assert!(clickable(&tree, root).presses.is_empty());
+}
+
+#[test]
+fn a_plain_press_is_unaffected_by_the_handler_lookup() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Clickable::new("root", true), frame(0, 0, 40, 10));
+    awaited(tree.dispatch_mouse(root, &left_press(1, 1)));
+    assert_eq!(clickable(&tree, root).presses, ["root"]);
+    assert!(clickable(&tree, root).doubles.is_empty());
+}
+
+/// Declining is what "did not claim it" already means here, so the event
+/// reaches an ancestor exactly as an unhandled press does -- which is why no
+/// widget needs a stub.
+#[test]
+fn a_widget_with_no_double_click_handler_lets_it_fall_outward() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Clickable::new("root", true), frame(0, 0, 40, 10));
+    let inner = tree.insert_child(root, Clickable::new("inner", false), frame(2, 2, 10, 4));
+    awaited(tree.dispatch_mouse(root, &double(3, 3)));
+    assert!(clickable(&tree, inner).doubles.is_empty());
+    assert!(clickable(&tree, inner).presses.is_empty());
+    assert_eq!(clickable(&tree, root).doubles, ["root"]);
+}
+
+#[test]
+fn the_innermost_double_click_handler_wins() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Clickable::new("root", true), frame(0, 0, 40, 10));
+    let inner = tree.insert_child(root, Clickable::new("inner", true), frame(2, 2, 10, 4));
+    awaited(tree.dispatch_mouse(root, &double(3, 3)));
+    assert_eq!(clickable(&tree, inner).doubles, ["inner"]);
+    assert!(clickable(&tree, root).doubles.is_empty());
+}
+
+#[test]
+fn a_double_click_arrives_in_the_widgets_own_coordinates() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Clickable::new("root", false), frame(0, 0, 40, 10));
+    let inner = tree.insert_child(root, Clickable::new("inner", true), frame(4, 2, 10, 4));
+    awaited(tree.dispatch_mouse(root, &double(6, 3)));
+    assert_eq!(clickable(&tree, inner).seen, [(2, 1)]);
+}
+
+/// The modal reroute is the same walk for both kinds, so it reroutes one
+/// without knowing the kind exists.
+#[test]
+fn a_double_click_outside_a_modal_reaches_nothing() {
+    let terminal = FakeTerminal::default();
+    let mut app = Application::new(NoHooks).with_terminal(terminal.clone());
+    let root = app
+        .context
+        .tree
+        .insert(Clickable::new("root", true), frame(0, 0, 40, 10));
+    app.set_root(Some(root));
+    let dialog = app
+        .context
+        .tree
+        .insert(Clickable::new("dialog", true), frame(10, 4, 8, 3));
+    app.context.tree.geometry(dialog).modal.set(true);
+    app.context.tree.add(root, dialog);
+    let outside = Action::Event(Event::DoubleClick(double(1, 1)));
+    let inside = Action::Event(Event::DoubleClick(double(11, 5)));
+    run_app(&mut app, vec![outside]).unwrap();
+    let tree = &app.context.tree;
+    assert!(clickable(tree, dialog).doubles.is_empty());
+    assert!(clickable(tree, root).doubles.is_empty());
+    run_app(&mut app, vec![inside]).unwrap();
+    assert_eq!(clickable(&app.context.tree, dialog).doubles, ["dialog"]);
 }

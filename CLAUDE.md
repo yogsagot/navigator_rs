@@ -69,6 +69,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `widget::CARET`, registered from the start like `BORDER`; the restore resets DECSCUSR). `Application::background()`
   is the root's style unless `with_background` gave one. A widget that must quit calls `Tree::exit()`, which the loop
   turns into `AppContext::exit` -- Python's `self.application.exit()`.
+- Double-click: the application's `ClickTracker` (clockless, told the seconds; `DOUBLE_CLICK_TIMEOUT` 0.4,
+  `Application::with_double_click`, 0 off) counts every press before delivery, and the second raises
+  `Event::DoubleClick(DoubleClickEvent)` inline through `handle`, so `on_event` sees it. Python's `DoubleClickEvent`
+  subclasses `MouseEvent` and one walk finds its handler by name; here it is a newtype that derefs to the press, and
+  `Tree::dispatch_mouse` is generic over `PointerEvent` (both implement it), which offers each kind to its own method --
+  `Widget::on_double_click`, `Hooks::on_double_click`, declining by default. The run resets on a wheel, a resize, and
+  a modal opening or closing; the modal stack is the tree's, so the application compares `Tree::modal_changes()`
+  before counting a press rather than being called from the push and pop.
 - What the terminal supports is a `TerminalInfo` (`navkit::capabilities`), fixed when the `Terminal` is made
   (`TerminalDevice::info`; detected from `TERM`, `COLORTERM`, `NO_COLOR`, `NAVKIT_COLORS`). `render_diff(previous,
   current, Some(&info))` is the only place a colour is quantised; `None` emits what the styles say. `Terminal` gates
@@ -177,7 +185,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `471756e97` "Nested component event handlers". Next: `3e4cc517d` "double click event".
+Last ported Python commit: `3e4cc517d` "double click event". Next: `f9d0f1c1b` "on_mouse_click".
 
 ## Commands
 
