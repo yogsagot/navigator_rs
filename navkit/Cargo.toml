@@ -1,0 +1,13 @@
+[package]
+name = "navkit"
+description = "The Navigator application core: event loop, terminal, screen buffer and widget base."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crossterm.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+slotmap.workspace = true
+compact_str.workspace = true

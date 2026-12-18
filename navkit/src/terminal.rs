@@ -1,0 +1,267 @@
+//! ANSI terminal handling: raw mode, screen setup and input decoding.
+//!
+//! [`Terminal`] owns the tty -- putting it into raw mode on the way in and
+//! restoring it on the way out.  crossterm decodes the input byte stream;
+//! [`from_crossterm`] turns what it reports into [`crate::events`] values
+//! with navkit's own key names.
+
+use std::io::{self, IsTerminal, Write};
+use std::sync::Once;
+
+use crossterm::event as ct;
+
+use crate::events::{
+    Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent,
+};
+
+pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
+pub const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
+pub const HIDE_CURSOR: &str = "\x1b[?25l";
+pub const SHOW_CURSOR: &str = "\x1b[?25h";
+pub const AUTOWRAP_OFF: &str = "\x1b[?7l";
+pub const AUTOWRAP_ON: &str = "\x1b[?7h";
+// 1000: report button presses, 1002: also report drags, 1006: report them in
+// the unambiguous SGR format.
+pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+pub const PASTE_ON: &str = "\x1b[?2004h";
+pub const PASTE_OFF: &str = "\x1b[?2004l";
+pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
+
+/// Everything [`Terminal::stop`] writes, for the panic hook, which cannot
+/// reach the terminal object.
+const RESTORE_ALL: &str =
+    "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[0m\x1b[?1049l";
+
+/// The tty the application draws on.
+///
+/// [`Terminal::start`] switches to the alternate screen in raw mode;
+/// [`Terminal::stop`] puts everything back.  Both are idempotent and `Drop`
+/// calls `stop`, so an application that dies mid-frame still leaves a usable
+/// terminal behind.
+pub struct Terminal {
+    pub mouse: bool,
+    started: bool,
+    raw: bool,
+    pending: String,
+}
+
+impl Terminal {
+    pub fn new(mouse: bool) -> Terminal {
+        Terminal {
+            mouse,
+            started: false,
+            raw: false,
+            pending: String::new(),
+        }
+    }
+
+    pub fn is_tty(&self) -> bool {
+        io::stdin().is_terminal() && io::stdout().is_terminal()
+    }
+
+    /// Current `(columns, lines)`, falling back to 80x24.
+    pub fn size(&self) -> (i32, i32) {
+        match crossterm::terminal::size() {
+            Ok((columns, lines)) => (i32::from(columns).max(1), i32::from(lines).max(1)),
+            Err(_) => (80, 24),
+        }
+    }
+
+    pub fn start(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        install_panic_hook();
+        if self.is_tty() {
+            self.raw = crossterm::terminal::enable_raw_mode().is_ok();
+        }
+        self.write(&[ALT_SCREEN_ON, AUTOWRAP_OFF, HIDE_CURSOR, CLEAR_SCREEN].concat());
+        if self.mouse {
+            self.write(MOUSE_ON);
+        }
+        self.write(PASTE_ON);
+        self.flush();
+    }
+
+    pub fn stop(&mut self) {
+        if !self.started {
+            return;
+        }
+        self.started = false;
+        self.write(PASTE_OFF);
+        if self.mouse {
+            self.write(MOUSE_OFF);
+        }
+        self.write(&[AUTOWRAP_ON, SHOW_CURSOR, "\x1b[0m", ALT_SCREEN_OFF].concat());
+        self.flush();
+        if self.raw {
+            let _ = crossterm::terminal::disable_raw_mode();
+            self.raw = false;
+        }
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        self.write(&format!("\x1b]0;{title}\x07"));
+    }
+
+    /// Queue `text` for output; nothing reaches the tty until [`Terminal::flush`].
+    pub fn write(&mut self, text: &str) {
+        self.pending.push_str(text);
+    }
+
+    pub fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let data = std::mem::take(&mut self.pending);
+        let mut out = io::stdout().lock();
+        // A closed tty is not worth crashing over.
+        let _ = out.write_all(data.as_bytes()).and_then(|()| out.flush());
+    }
+}
+
+impl Default for Terminal {
+    fn default() -> Terminal {
+        Terminal::new(true)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Restore the terminal before a panic message is printed, so it is readable
+/// and not lost on the alternate screen.
+fn install_panic_hook() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = crossterm::terminal::disable_raw_mode();
+            let mut out = io::stdout().lock();
+            let _ = out
+                .write_all(RESTORE_ALL.as_bytes())
+                .and_then(|()| out.flush());
+            drop(out);
+            previous(info);
+        }));
+    });
+}
+
+/// Translate a crossterm event into a navkit one, or `None` if navkit has no
+/// use for it (focus changes, key releases).
+pub fn from_crossterm(event: ct::Event) -> Option<Event> {
+    match event {
+        ct::Event::Key(key) => key_event(key).map(Event::Key),
+        ct::Event::Mouse(mouse) => Some(Event::Mouse(mouse_event(mouse))),
+        ct::Event::Resize(width, height) => Some(Event::Resize(ResizeEvent {
+            width: i32::from(width).max(1),
+            height: i32::from(height).max(1),
+        })),
+        ct::Event::Paste(text) => Some(Event::Paste(PasteEvent { text })),
+        ct::Event::FocusGained | ct::Event::FocusLost => None,
+    }
+}
+
+fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
+    if key.kind == ct::KeyEventKind::Release {
+        return None;
+    }
+    let ctrl = key.modifiers.contains(ct::KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(ct::KeyModifiers::ALT);
+    let shift = key.modifiers.contains(ct::KeyModifiers::SHIFT);
+    let named = |name: &str, char: Option<char>| KeyEvent {
+        key: name.to_string(),
+        char,
+        ctrl,
+        alt,
+        shift,
+    };
+    let event = match key.code {
+        ct::KeyCode::Char(c) if ctrl => {
+            // crossterm reports the C0 bytes 0x1C-0x1F as Ctrl+4..7 and NUL
+            // as Ctrl+Space; navkit names them by the symbol on the key.
+            let key = match c {
+                ' ' => "space".to_string(),
+                '4' => "\\".to_string(),
+                '5' => "]".to_string(),
+                '6' => "^".to_string(),
+                '7' => "_".to_string(),
+                c => c.to_lowercase().collect(),
+            };
+            let char = (c == ' ').then_some(' ');
+            KeyEvent {
+                key,
+                char,
+                ctrl,
+                alt,
+                shift: false,
+            }
+        }
+        ct::KeyCode::Char(c) => KeyEvent {
+            key: c.to_lowercase().collect(),
+            char: Some(c),
+            ctrl,
+            alt,
+            shift: c.is_uppercase(),
+        },
+        ct::KeyCode::Enter => named("enter", Some('\n')),
+        ct::KeyCode::Tab => named("tab", Some('\t')),
+        ct::KeyCode::BackTab => KeyEvent {
+            shift: true,
+            ..named("tab", Some('\t'))
+        },
+        ct::KeyCode::Backspace => named("backspace", None),
+        ct::KeyCode::Esc => named("escape", None),
+        ct::KeyCode::Up => named("up", None),
+        ct::KeyCode::Down => named("down", None),
+        ct::KeyCode::Left => named("left", None),
+        ct::KeyCode::Right => named("right", None),
+        ct::KeyCode::Home => named("home", None),
+        ct::KeyCode::End => named("end", None),
+        ct::KeyCode::PageUp => named("pageup", None),
+        ct::KeyCode::PageDown => named("pagedown", None),
+        ct::KeyCode::Insert => named("insert", None),
+        ct::KeyCode::Delete => named("delete", None),
+        ct::KeyCode::KeypadBegin => named("center", None),
+        ct::KeyCode::Menu => named("menu", None),
+        ct::KeyCode::F(number) => named(&format!("f{number}"), None),
+        ct::KeyCode::Null => KeyEvent {
+            ctrl: true,
+            ..named("space", Some(' '))
+        },
+        _ => return None,
+    };
+    Some(event)
+}
+
+fn mouse_event(mouse: ct::MouseEvent) -> MouseEvent {
+    let button = |button: ct::MouseButton| match button {
+        ct::MouseButton::Left => MouseButton::Left,
+        ct::MouseButton::Middle => MouseButton::Middle,
+        ct::MouseButton::Right => MouseButton::Right,
+    };
+    let (button, action) = match mouse.kind {
+        ct::MouseEventKind::Down(b) => (button(b), MouseAction::Press),
+        ct::MouseEventKind::Up(b) => (button(b), MouseAction::Release),
+        ct::MouseEventKind::Drag(b) => (button(b), MouseAction::Move),
+        ct::MouseEventKind::Moved => (MouseButton::None, MouseAction::Move),
+        ct::MouseEventKind::ScrollUp => (MouseButton::WheelUp, MouseAction::Press),
+        ct::MouseEventKind::ScrollDown => (MouseButton::WheelDown, MouseAction::Press),
+        ct::MouseEventKind::ScrollLeft => (MouseButton::WheelLeft, MouseAction::Press),
+        ct::MouseEventKind::ScrollRight => (MouseButton::WheelRight, MouseAction::Press),
+    };
+    MouseEvent {
+        x: i32::from(mouse.column),
+        y: i32::from(mouse.row),
+        button,
+        action,
+        ctrl: mouse.modifiers.contains(ct::KeyModifiers::CONTROL),
+        alt: mouse.modifiers.contains(ct::KeyModifiers::ALT),
+        shift: mouse.modifiers.contains(ct::KeyModifiers::SHIFT),
+    }
+}

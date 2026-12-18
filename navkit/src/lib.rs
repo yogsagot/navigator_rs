@@ -1,0 +1,19 @@
+//! navkit -- the Navigator application core.
+//!
+//! The bottom layer of the project: an async application loop, an ANSI
+//! terminal, a screen buffer and the widget base.  It knows nothing about the
+//! markup language in navml or about the file manager built on top of both.
+
+pub mod application;
+pub mod events;
+pub mod screen;
+pub mod style;
+pub mod terminal;
+pub mod widget;
+
+pub use application::{AppContext, Application, Hooks, Waker};
+pub use events::{Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent};
+pub use screen::ScreenBuffer;
+pub use style::{Color, DEFAULT_STYLE, Style};
+pub use terminal::Terminal;
+pub use widget::{Container, Frame, Tree, Widget, WidgetId};

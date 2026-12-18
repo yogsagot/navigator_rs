@@ -1,0 +1,13 @@
+[package]
+name = "navigator"
+description = "Navigator -- a recreation of DOS Navigator for POSIX terminals."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nav"
+path = "src/main.rs"
+
+[dependencies]
+navkit.workspace = true
