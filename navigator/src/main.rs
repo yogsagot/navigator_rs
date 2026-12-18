@@ -15,14 +15,12 @@ use navkit::console::{ConsoleScreen, seed_from_host};
 use navkit::glyphs::{GLYPHS_NERD, tier_named};
 use navkit::process::PtyProcess;
 use navkit::reactive::{Computed, Reactive, effect};
-use navkit::stylesheet::{
-    Source, StyleProperty, Stylesheet, StylesheetError, Value, parse_value, read,
-};
+use navkit::stylesheet::{Source, StyleProperty, Stylesheet, StylesheetError, Value, read};
 use navkit::terminal::{Terminal, encode_key, is_a_tty};
 use navkit::widget::Geometry;
 use navkit::{
-    AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Style,
-    Surface, Tree, Widget, WidgetId,
+    AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Surface,
+    Tree, Widget, WidgetId,
 };
 
 /// What the screens are made of: the rules, in terms of variables it does
@@ -88,28 +86,6 @@ fn load_scheme(theme: &str, extra: &[Source<'_>]) -> Result<Stylesheet, String> 
 #[cfg(test)]
 fn scheme() -> Stylesheet {
     load_scheme(DEFAULT_THEME, &[]).expect("the built-in scheme parses")
-}
-
-/// What the buffer is cleared to before the tree paints over it.
-///
-/// Read out of the scheme's variables rather than resolved against a widget,
-/// because the application clears the screen before any widget exists to ask.
-fn desktop_style(scheme: &Stylesheet) -> Result<Style, StylesheetError> {
-    let color = |key: &str, variable: &str| {
-        let text = scheme
-            .variables
-            .get(variable)
-            .map_or("default", String::as_str);
-        match parse_value(key, text, &scheme.variables, 0, "<desktop>")? {
-            Value::Color(color) => Ok(color),
-            _ => unreachable!("a colour field parses to a colour"),
-        }
-    };
-    Ok(Style {
-        fg: color("fg", "desktop-fg")?,
-        bg: color("bg", "desktop-bg")?,
-        ..Style::default()
-    })
 }
 
 const MENU_ITEMS: [&str; 5] = ["Left", "Files", "Commands", "Options", "Right"];
@@ -586,6 +562,11 @@ impl Console {
             }
         })
         .named("Console.follow_size");
+        // It has the screen, so it should have the keyboard -- which is what
+        // `Navigator::on_key' always said in words.  Saying it to navkit as
+        // well is what gets the child's own cursor drawn: the application
+        // asks whichever widget the keys are going to where its caret belongs.
+        geometry.can_focus.set(true);
         Console {
             geometry,
             cwd,
@@ -713,18 +694,46 @@ impl Widget for Console {
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         self.revision.get(); // read for the dependency: this is what output moves
         surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
-        let mut screen = self.screen.borrow_mut();
-        screen.blit_into(surface, 0, 0);
-        let (column, row, is_hidden) = screen.cursor();
-        if !is_hidden && (0..frame.width).contains(&column) && (0..frame.height).contains(&row) {
-            let cell = surface.get(column, row);
-            let char = cell.text.chars().next().unwrap_or(' ');
-            let style = Style {
-                reverse: true,
-                ..cell.style
-            };
-            surface.set_cell(column, row, char, style);
+        self.screen.borrow_mut().blit_into(surface, 0, 0);
+    }
+
+    /// Where the child program put its cursor, for navkit to place ours.
+    ///
+    /// This used to be a reversed cell painted by hand, because the
+    /// terminal's own cursor was hidden for the whole run.  The real one
+    /// blinks the way the user configured it, is the shape they chose, and is
+    /// where a screen reader and the terminal's own copy-mode agree it is.
+    ///
+    /// `None` while the view is scrolled back: the rows on screen are history
+    /// then, and the live cursor's position means nothing among them.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        let screen = self.screen.borrow();
+        if screen.scrolled_back() {
+            return None;
         }
+        let (column, row, is_hidden) = screen.cursor();
+        (!is_hidden).then_some((column, row))
+    }
+
+    /// Everything typed while the console has the keyboard.
+    ///
+    /// It has the screen, so it has the keys: the two scrollback bindings are
+    /// kept back and the rest goes to the child.  **Including the keys it has
+    /// nobody to send to** -- a console with no child still swallows them
+    /// rather than letting them fall through to the desktop underneath, which
+    /// is showing nothing and would act on keys the user aimed at a shell.
+    ///
+    /// The way out is not here.  Ctrl+O and quit are the application's, and
+    /// the application sees every key before the tree does.
+    fn on_key(&mut self, _id: WidgetId, _tree: &mut Tree, event: &KeyEvent) -> bool {
+        if event.matches(&["shift+pageup"]) {
+            self.scroll_back();
+        } else if event.matches(&["shift+pagedown"]) {
+            self.scroll_forward();
+        } else {
+            self.send(event);
+        }
+        true
     }
 }
 
@@ -843,12 +852,24 @@ impl Manager {
     }
 
     /// Show or hide the console, starting its shell the first time.
+    ///
+    /// The focus moves with the flag, and **in the same call rather than
+    /// from an effect**.  An effect runs at the next flush, which is after
+    /// the whole batch of events has been dispatched -- so a Ctrl+O and the
+    /// keystroke behind it, arriving together as a paste or fast typing do,
+    /// would be routed by a focus that had not moved yet and the second key
+    /// would go to the panels.
     fn toggle_console(&self, context: &AppContext) {
         let is_showing = !self.console_visible.get();
         if is_showing && let Some(console) = context.tree.get::<Console>(self.console) {
             console.start(self.console, context, None);
         }
         self.console_visible.set(is_showing);
+        if is_showing {
+            context.tree.focus(self.console);
+        } else if context.tree.focused() == Some(self.console) {
+            context.tree.set_focused(None);
+        }
     }
 
     fn console<'a>(&self, tree: &'a Tree) -> &'a Console {
@@ -866,77 +887,28 @@ impl Widget for Manager {
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
     }
-}
 
-/// The file manager application.
-struct Navigator {
-    manager: WidgetId,
-}
-
-impl Navigator {
-    /// The application, both panels built, titled and coloured; callers may
-    /// still change its terminal.
-    fn application(
-        left: PathBuf,
-        right: PathBuf,
-        scheme: Stylesheet,
-    ) -> Result<Application<Navigator>, StylesheetError> {
-        let mut application = Application::new(Navigator {
-            manager: WidgetId::default(),
-        })
-        .with_title("Navigator")
-        .with_background(desktop_style(&scheme)?);
-        let manager = Manager::build(&mut application.context.tree, left, right, scheme);
-        application.hooks.manager = manager;
-        application.set_root(Some(manager));
-        Ok(application)
-    }
-
-    /// The desktop: a copy of its handles.
-    fn manager(&self, tree: &Tree) -> Manager {
-        *tree
-            .get::<Manager>(self.manager)
-            .expect("the root is a Manager")
-    }
-}
-
-impl Hooks for Navigator {
-    fn on_stop(&mut self, context: &mut AppContext) {
-        // The shell would otherwise outlive the terminal it was talking to.
-        self.manager(&context.tree).console(&context.tree).stop();
-    }
-
-    fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
-        let manager = self.manager(&context.tree);
-        if event.matches(&["ctrl+o"]) {
-            manager.toggle_console(context);
-            return true;
-        }
-        if manager.console_visible.get() {
-            // Everything else belongs to the program on the console -- it has
-            // the screen, so it should have the keyboard.  Only the two ways
-            // out and the scrollback are kept back.
-            let console = manager.console(&context.tree);
-            if event.matches(&["f10", "ctrl+q"]) {
-                context.exit();
-            } else if event.matches(&["shift+pageup"]) {
-                console.scroll_back();
-            } else if event.matches(&["shift+pagedown"]) {
-                console.scroll_forward();
-            } else {
-                return console.send(event);
-            }
-            return true;
-        }
-        if event.matches(&["f10", "ctrl+q", "alt+x"]) {
-            context.exit();
+    /// The desktop's own keys: moving about the panels, and Alt+X.
+    ///
+    /// Reached only when nothing nearer the keyboard claimed the key, which
+    /// while the console is showing means never -- the console holds the
+    /// focus and swallows what it does not use, so none of this needs to ask
+    /// whether it is visible.  That question used to be an `if` at the top
+    /// of `Navigator::on_key`; the focus path answers it now.
+    ///
+    /// Alt+X is here rather than with the other two ways out because it has
+    /// always been a desktop key: with the console up it is a keystroke for
+    /// the child, and the child gets it by this method never running.
+    fn on_key(&mut self, _id: WidgetId, tree: &mut Tree, event: &KeyEvent) -> bool {
+        if event.matches(&["alt+x"]) {
+            tree.exit();
             return true;
         }
         if event.matches(&["tab"]) {
-            manager.switch_panel();
+            self.switch_panel();
             return true;
         }
-        let Some(panel) = context.tree.get::<Panel>(manager.active_panel.get()) else {
+        let Some(panel) = tree.get::<Panel>(self.active_panel.get()) else {
             return false;
         };
         let page = (panel.rows.get() - 1).max(1);
@@ -961,6 +933,69 @@ impl Hooks for Navigator {
             return false;
         }
         true
+    }
+}
+
+/// The file manager application.
+struct Navigator {
+    manager: WidgetId,
+}
+
+impl Navigator {
+    /// The application, both panels built, titled and coloured; callers may
+    /// still change its terminal.
+    fn application(
+        left: PathBuf,
+        right: PathBuf,
+        scheme: Stylesheet,
+    ) -> Result<Application<Navigator>, StylesheetError> {
+        let mut application = Application::new(Navigator {
+            manager: WidgetId::default(),
+        })
+        .with_title("Navigator");
+        let manager = Manager::build(&mut application.context.tree, left, right, scheme);
+        application.hooks.manager = manager;
+        application.set_root(Some(manager));
+        Ok(application)
+    }
+
+    /// The desktop: a copy of its handles.
+    fn manager(&self, tree: &Tree) -> Manager {
+        *tree
+            .get::<Manager>(self.manager)
+            .expect("the root is a Manager")
+    }
+}
+
+impl Hooks for Navigator {
+    fn on_stop(&mut self, context: &mut AppContext) {
+        // The shell would otherwise outlive the terminal it was talking to.
+        self.manager(&context.tree).console(&context.tree).stop();
+    }
+
+    /// Only the keys that mean the same thing wherever the focus is.
+    ///
+    /// An application hook runs before the widgets, which is what makes it
+    /// the right place for exactly these and the wrong place for anything
+    /// else: whatever is kept here is kept from the console, from the panels
+    /// and from every dialog that has not been written yet.  Ctrl+O is the
+    /// way in and out of the console, and F10 and Ctrl+Q are the way out of
+    /// Navigator -- both of which have to work while a child program is
+    /// eating every other keystroke.
+    ///
+    /// Everything else went to the widget that owns it: `Console::on_key`
+    /// for the console's scrollback and the child, `Manager::on_key` for
+    /// moving about the panels and for Alt+X.
+    fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
+        if event.matches(&["ctrl+o"]) {
+            self.manager(&context.tree).toggle_console(context);
+            return true;
+        }
+        if event.matches(&["f10", "ctrl+q"]) {
+            context.exit();
+            return true;
+        }
+        false
     }
 
     fn on_mouse(&mut self, context: &mut AppContext, event: &MouseEvent) -> bool {

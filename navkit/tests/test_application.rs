@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use navkit::events::{CustomEvent, MouseAction, MouseButton, Posted};
 use navkit::reactive::{Reactive, effect};
 use navkit::style::{BLUE, DEFAULT_STYLE};
+use navkit::stylesheet::parse;
+use navkit::terminal::{HIDE_CURSOR, SHOW_CURSOR, TerminalDevice};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, key, run_app};
 use navkit::{
     AppContext, Application, Event, Frame, Hooks, KeyEvent, MouseEvent, PasteEvent, ResizeEvent,
@@ -648,4 +650,202 @@ fn an_announcement_reaches_the_application_after_the_tree() {
     assert_eq!(*root_heard.lock().unwrap(), ["ok"]);
     assert_eq!(app.hooks.heard, ["ok"]);
     assert_eq!(app.hooks.intercepted, 0);
+}
+
+// -- the terminal's own cursor ------------------------------------------------
+
+/// A widget that wants a caret, wherever it says it is.
+struct Field {
+    at: Option<(i32, i32)>,
+}
+
+impl Widget for Field {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.fill(0, 0, frame.width, frame.height, '_', frame.style);
+    }
+
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        self.at
+    }
+}
+
+/// A root filling the terminal, and a focusable field at 5, 2 in it.
+fn field_app(
+    terminal: &FakeTerminal,
+    sheet: Option<&str>,
+) -> (Application<NoHooks>, WidgetId, WidgetId) {
+    let mut app = Application::new(NoHooks).with_terminal(terminal.clone());
+    if let Some(sheet) = sheet {
+        app = app.with_stylesheet(parse(sheet).unwrap());
+    }
+    let (width, height) = terminal.size();
+    let tree = &mut app.context.tree;
+    let root = tree.insert(
+        RecordingWidget::default(),
+        Frame {
+            width,
+            height,
+            ..Frame::default()
+        },
+    );
+    let field = tree.insert(
+        Field { at: Some((0, 0)) },
+        Frame {
+            x: 5,
+            y: 2,
+            width: 10,
+            height: 1,
+            ..Frame::default()
+        },
+    );
+    tree.geometry(field).can_focus.set(true);
+    tree.add(root, field);
+    app.set_root(Some(root));
+    // Placed again: the root's layout handed it the whole screen.
+    app.context.tree.geometry(field).place(5, 2, 10, 1);
+    (app, root, field)
+}
+
+fn focus(field: WidgetId) -> Action {
+    Action::call(move |context| {
+        context.tree.focus(field);
+        context.invalidate();
+    })
+}
+
+fn painted(terminal: &FakeTerminal) -> String {
+    terminal.state().painted()
+}
+
+#[test]
+fn no_cursor_is_shown_while_nothing_asks_for_one() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, _) = field_app(&terminal, None);
+    run_app(&mut app, vec![]).unwrap();
+    assert!(!painted(&terminal).contains(SHOW_CURSOR));
+}
+
+#[test]
+fn a_focused_field_places_and_shows_the_cursor() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    run_app(&mut app, vec![focus(field)]).unwrap();
+    // The field sits at 5, 2 and wants its own 0, 0: screen 5, 2, which the
+    // escape counts from one.
+    assert!(painted(&terminal).contains(&format!("\x1b[3;6H{SHOW_CURSOR}")));
+}
+
+#[test]
+fn the_cursor_follows_the_position_the_widget_reports() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    let do_move = Action::call(move |context| {
+        context.tree.focus(field);
+        context.tree.get_mut::<Field>(field).unwrap().at = Some((4, 0));
+        context.invalidate();
+    });
+    run_app(&mut app, vec![do_move]).unwrap();
+    assert!(painted(&terminal).contains("\x1b[3;10H"));
+}
+
+fn hidden_after_shown(painted: &str) -> bool {
+    match (painted.rfind(HIDE_CURSOR), painted.rfind(SHOW_CURSOR)) {
+        (Some(hide), Some(show)) => hide > show,
+        _ => false,
+    }
+}
+
+#[test]
+fn a_widget_that_wants_no_cursor_hides_it_again() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    let drop_it = Action::call(move |context| {
+        context.tree.get_mut::<Field>(field).unwrap().at = None;
+        context.invalidate();
+    });
+    run_app(&mut app, vec![focus(field), drop_it]).unwrap();
+    assert!(hidden_after_shown(&painted(&terminal)));
+}
+
+#[test]
+fn losing_the_focus_hides_the_cursor() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    let lose = Action::call(|context| {
+        context.tree.set_focused(None);
+        context.invalidate();
+    });
+    run_app(&mut app, vec![focus(field), lose]).unwrap();
+    assert!(hidden_after_shown(&painted(&terminal)));
+}
+
+#[test]
+fn a_cursor_behind_an_invisible_ancestor_is_not_shown() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    let hide = Action::call(move |context| {
+        context.tree.focus(field);
+        context.tree.geometry(field).visible.set(false);
+        context.invalidate();
+    });
+    run_app(&mut app, vec![hide]).unwrap();
+    assert!(!painted(&terminal).contains(SHOW_CURSOR));
+}
+
+#[test]
+fn a_cursor_outside_the_widget_is_refused() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    app.context.tree.get_mut::<Field>(field).unwrap().at = Some((99, 0));
+    run_app(&mut app, vec![focus(field)]).unwrap();
+    assert!(!painted(&terminal).contains(SHOW_CURSOR));
+}
+
+#[test]
+fn the_caret_shape_comes_from_the_stylesheet() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, Some("Field { caret: bar }"));
+    run_app(&mut app, vec![focus(field)]).unwrap();
+    assert!(painted(&terminal).contains("\x1b[6 q"));
+}
+
+#[test]
+fn the_default_shape_leaves_the_terminals_own_alone() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    run_app(&mut app, vec![focus(field)]).unwrap();
+    assert!(!painted(&terminal).contains(" q"));
+}
+
+#[test]
+fn an_unchanged_cursor_is_not_reemitted() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, field) = field_app(&terminal, None);
+    run_app(&mut app, vec![focus(field), Action::call(|_| {})]).unwrap();
+    assert_eq!(painted(&terminal).matches(SHOW_CURSOR).count(), 1);
+}
+
+/// Painting moves the terminal's own cursor as a side effect, so a frame
+/// that drew anything has to place it again even though it did not move.
+#[test]
+fn a_repaint_puts_the_cursor_back_after_the_painting() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root, field) = field_app(&terminal, None);
+    let repaint = Action::call(move |context| {
+        context.tree.get_mut::<RecordingWidget>(root).unwrap().fill = Some('#');
+        context.invalidate();
+    });
+    run_app(&mut app, vec![focus(field), repaint]).unwrap();
+    let last = terminal.state().frames.last().unwrap().clone();
+    assert!(last.rfind("\x1b[3;6H").unwrap() > last.rfind('#').unwrap());
+}
+
+/// The background is the root's resolved style unless one was given.
+#[test]
+fn the_background_is_the_root_widgets_style() {
+    let terminal = FakeTerminal::default();
+    let (app, _, _) = field_app(&terminal, Some("RecordingWidget { bg: blue }"));
+    assert_eq!(app.background().bg, Some(BLUE));
+    let explicit = app.with_background(DEFAULT_STYLE);
+    assert_eq!(explicit.background(), DEFAULT_STYLE);
 }

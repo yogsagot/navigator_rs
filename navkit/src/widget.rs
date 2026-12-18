@@ -30,20 +30,21 @@
 //! or replacing the sheet -- restyles exactly the widgets it concerns.
 
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
-use crate::events::{CustomEvent, KeyEvent, MouseEvent};
+use crate::events::{CustomEvent, KeyEvent, MountEvent, MouseEvent, UnmountEvent};
 use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
-use crate::reactive::{Computed, Reactive, revision};
+use crate::reactive::{Computed, Effect, Reactive, effect, revision};
 use crate::screen::Surface;
 use crate::style::{DEFAULT_STYLE, Style};
 use crate::stylesheet::{
     Declarations, PartRequest, STYLE_FIELDS, Stylable, StyleProperty, Stylesheet, Value,
 };
+use crate::terminal::CURSOR_SHAPE_NAMES;
 
 /// Which box-drawing characters a widget frames itself with.  A widget
 /// property rather than a `Style` field because a character set produces no
@@ -52,6 +53,13 @@ use crate::stylesheet::{
 /// application because [`Geometry::box_charset`] reads it and
 /// [`crate::glyphs`] owns its vocabulary; it is registered from the start.
 pub const BORDER: StyleProperty = StyleProperty::keyword("border", DEFAULT_BOX, &BOX_CHARSET_NAMES);
+
+/// What the terminal's own cursor looks like while it sits on a widget.
+/// `default` leaves the shape the user configured alone, which is what
+/// anything that is not a text field should want.  A widget property for the
+/// same reason [`BORDER`] is one: a shape is an input to an escape sequence
+/// rather than an appearance a cell can carry.  Registered from the start.
+pub const CARET: StyleProperty = StyleProperty::keyword("caret", "default", &CURSOR_SHAPE_NAMES);
 
 new_key_type! {
     /// A handle to a widget in a [`Tree`].
@@ -120,6 +128,20 @@ pub struct Geometry {
     pub width: Reactive<i32>,
     pub height: Reactive<i32>,
     pub visible: Reactive<bool>,
+    /// Whether this widget takes the keyboard when focus is moved onto it.
+    /// False by default, so a container, a label and a frame stay out of the
+    /// tab order by saying nothing; a widget that wants keys opts in.
+    /// Reactive, so a widget can withdraw from the order while disabled, and
+    /// a binding can decide it.
+    pub can_focus: Reactive<bool>,
+    /// Whether this widget takes *all* input while it is mounted: keys go to
+    /// it or to what it contains, focus cannot leave it, and a click outside
+    /// it reaches nothing.  Read when the widget is mounted, because that is
+    /// when the tree is told -- a dialog says it before it is opened.
+    pub modal: Reactive<bool>,
+    /// Whether the tree sends keys here; see [`Geometry::is_focused`].
+    /// Written only by the tree, which moves it with the focus.
+    focused: Reactive<bool>,
     pub parent: Reactive<Option<Geometry>>,
     /// What `#name` matches.  Deliberately not a navml `id`, which is a
     /// compile-time label with no run-time existence.
@@ -173,6 +195,7 @@ pub struct StyleTarget {
     name: Reactive<String>,
     classes: Reactive<BTreeSet<String>>,
     states: Reactive<Vec<(String, Reactive<bool>)>>,
+    focused: Reactive<bool>,
     parent: Reactive<Option<Geometry>>,
 }
 
@@ -192,8 +215,13 @@ impl Stylable for StyleTarget {
     }
 
     /// Only a registered state matches, and a registered state is reactive:
-    /// so a state that matches also restyles when it flips.
+    /// so a state that matches also restyles when it flips.  `focused` is
+    /// every widget's without registering it, as Python's computed matched
+    /// through the same lookup as any other attribute.
     fn state(&self, state: &str) -> bool {
+        if state == "focused" {
+            return self.focused.get();
+        }
         let found = self.states.with(|states| {
             states
                 .iter()
@@ -290,6 +318,7 @@ impl Geometry {
             name: Reactive::new(String::new()).named("Widget.name"),
             classes: Reactive::new(BTreeSet::new()).named("Widget.classes"),
             states: Reactive::new(Vec::new()).named("Widget.states"),
+            focused: Reactive::new(false).named("Widget.focused"),
             parent,
         };
         let style_declarations = Computed::new(move || {
@@ -328,6 +357,9 @@ impl Geometry {
             width: Reactive::new(frame.width).named("Widget.width"),
             height: Reactive::new(frame.height).named("Widget.height"),
             visible: Reactive::new(frame.visible).named("Widget.visible"),
+            can_focus: Reactive::new(false).named("Widget.can_focus"),
+            modal: Reactive::new(false).named("Widget.modal"),
+            focused: target.focused,
             parent,
             name: target.name,
             classes: target.classes,
@@ -363,8 +395,16 @@ impl Geometry {
             name: self.name,
             classes: self.classes,
             states: self.states,
+            focused: self.focused,
             parent: self.parent,
         }
+    }
+
+    /// Whether this widget is the one its tree sends keys to.  Reactive, so
+    /// it is also a stylesheet state: `Panel:focused` matches it, and moving
+    /// the focus restyles both widgets without anybody asking for a repaint.
+    pub fn is_focused(&self) -> bool {
+        self.focused.get()
     }
 
     /// The geometry of the widget this one sits in.  Panics on an orphan,
@@ -555,6 +595,9 @@ impl Geometry {
             value.dispose();
         }
         self.visible.dispose();
+        self.can_focus.dispose();
+        self.modal.dispose();
+        self.focused.dispose();
         self.parent.dispose();
         self.name.dispose();
         self.classes.dispose();
@@ -608,6 +651,32 @@ pub trait Widget: Any {
         false
     }
 
+    /// Where the terminal's cursor belongs, in this widget's coordinates.
+    ///
+    /// `None` -- the default -- means this widget does not want one, which
+    /// is every widget that is not editable.  A text field returns the
+    /// column and row of its insertion point and gets a real caret: the
+    /// terminal's own, blinking the way the user configured it, in the shape
+    /// [`CARET`] asks for.  Only the widget the keys are going to is asked,
+    /// so a widget need not check whether it is focused.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// Called once this widget is part of the displayed tree.
+    ///
+    /// The place for anything that needs a size or the tree's sheet: the
+    /// geometry is settled.  It is also **where effects belong** for a widget
+    /// that can be removed and put back, registered with [`Tree::effect`],
+    /// because unmounting disposes them.
+    fn on_mount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &MountEvent) {}
+
+    /// Called before this widget leaves the displayed tree: still parented,
+    /// still sized, still reachable.  Anything outside the reactive graph --
+    /// a subprocess, an open file, a timer -- is released here; the effects
+    /// registered with [`Tree::effect`] are the tree's to dispose.
+    fn on_unmount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &UnmountEvent) {}
+
     /// Handle an announcement -- a widget's own event, travelling up from the
     /// widget that raised it; see [`Tree::announce`].  Tell event types apart
     /// with `event.downcast_ref::<ClickEvent>()`.  Return true to claim it.
@@ -632,7 +701,7 @@ pub trait Widget: Any {
     {
         let kind = TypeId::of::<E>();
         if let Some(handler) = tree.nodes[id].handlers.get(&kind).cloned() {
-            if handler(&event) {
+            if handler(tree, &event) {
                 return true;
             }
         } else if self.on_custom_event(id, tree, &event) {
@@ -664,10 +733,33 @@ struct Node {
     /// Handlers assigned onto this one widget, by event type; see
     /// [`Tree::set_handler`].
     handlers: HashMap<TypeId, Handler>,
+    /// Whether this widget is under the root of the tree; see
+    /// [`Tree::is_mounted`].  A plain flag: it changes exactly when the
+    /// mount walk sets it, and that walk already calls the hook.
+    mounted: bool,
+    /// Effects registered on this widget with [`Tree::effect`], disposed
+    /// when it is unmounted.
+    effects: Vec<Effect>,
 }
 
-/// A handler assigned onto one widget, for one [`CustomEvent`] type.
-type Handler = Rc<dyn Fn(&dyn CustomEvent) -> bool>;
+impl Node {
+    fn new(geometry: Geometry, behaviour: Option<Box<dyn Widget>>) -> Node {
+        Node {
+            parent: None,
+            children: Vec::new(),
+            geometry,
+            behaviour,
+            handlers: HashMap::new(),
+            mounted: false,
+            effects: Vec::new(),
+        }
+    }
+}
+
+/// A handler assigned onto one widget, for one [`CustomEvent`] type.  It is
+/// handed the tree, as a widget's own methods are, since a handler closes
+/// over ids rather than over the widgets themselves.
+type Handler = Rc<dyn Fn(&mut Tree, &dyn CustomEvent) -> bool>;
 
 /// The arena all widgets live in.
 pub struct Tree {
@@ -686,6 +778,14 @@ pub struct Tree {
     /// Announcements that reached the root unclaimed, waiting for the
     /// application; see [`Tree::announce`].
     unclaimed: Vec<Rc<dyn CustomEvent>>,
+    /// The widget keys are sent to, or `None` while nothing holds the
+    /// keyboard.  Observable, as Python's `Application.focused` is.
+    focused: Reactive<Option<WidgetId>>,
+    /// Modal widgets, innermost last, each with whatever held the focus when
+    /// it took over.  Maintained by the mount walks.
+    modals: Vec<(WidgetId, Option<WidgetId>)>,
+    /// Set by [`Tree::exit`], for the application to act on.
+    is_exit_requested: Cell<bool>,
 }
 
 impl Default for Tree {
@@ -698,6 +798,9 @@ impl Default for Tree {
             stylesheet: stylesheet_value(Stylesheet::default()),
             glyphs: Reactive::new(GLYPHS_UNICODE).named("Tree.glyphs"),
             unclaimed: Vec::new(),
+            focused: Reactive::new(None).named("Tree.focused"),
+            modals: Vec::new(),
+            is_exit_requested: Cell::new(false),
         }
     }
 }
@@ -745,13 +848,8 @@ impl Tree {
         let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
         let widget = make(geometry);
         geometry.set_type_names(widget.type_names());
-        self.nodes.insert(Node {
-            parent: None,
-            children: Vec::new(),
-            geometry,
-            behaviour: Some(Box::new(widget)),
-            handlers: HashMap::new(),
-        })
+        self.nodes
+            .insert(Node::new(geometry, Some(Box::new(widget))))
     }
 
     /// Put a widget into the arena that builds children of its own.
@@ -770,13 +868,7 @@ impl Tree {
         build: impl FnOnce(&mut Tree, WidgetId, Geometry) -> W,
     ) -> WidgetId {
         let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
-        let id = self.nodes.insert(Node {
-            parent: None,
-            children: Vec::new(),
-            geometry,
-            behaviour: None,
-            handlers: HashMap::new(),
-        });
+        let id = self.nodes.insert(Node::new(geometry, None));
         let widget = build(self, id, geometry);
         geometry.set_type_names(widget.type_names());
         self.nodes[id].behaviour = Some(Box::new(widget));
@@ -796,6 +888,17 @@ impl Tree {
     }
 
     /// Make `child` the last child of `parent`, detaching it from any other.
+    ///
+    /// A child added to a *mounted* widget is laid out and mounted at once.
+    /// Without the layout it stays 0x0 until the next terminal resize, so a
+    /// dialog opened at run time paints nothing at all, silently, unless
+    /// every one of its sizes carries a binding.
+    ///
+    /// A tree still being assembled is left alone, because it has no size to
+    /// cascade yet and setting the root lays the whole of it out.  That also
+    /// keeps the cascade where it was: `layout` hands the parent's size to
+    /// every child that is not bound, so laying out earlier than this would
+    /// overwrite a size the caller had just given in its frame.
     pub fn add(&mut self, parent: WidgetId, child: WidgetId) {
         if let Some(previous) = self.nodes[child].parent {
             self.remove(previous, child);
@@ -804,18 +907,64 @@ impl Tree {
         self.nodes[parent].children.push(child);
         let parent_geometry = self.nodes[parent].geometry;
         self.nodes[child].geometry.parent.set(Some(parent_geometry));
+        if self.nodes[parent].mounted {
+            let frame = parent_geometry.frame();
+            self.layout(child, frame.width, frame.height);
+            self.mount(child);
+        }
         self.invalidate();
     }
 
-    /// Detach `child` from `parent`; it stays in the arena.
+    /// Detach `child` from `parent`, unmounting it and everything under it
+    /// first; it stays in the arena.
     pub fn remove(&mut self, parent: WidgetId, child: WidgetId) {
+        if !self.nodes[parent].children.contains(&child) {
+            return;
+        }
+        // Both of these happen before the unlink, and have to.  The focused
+        // widget can still be walked back to `child` -- a focus left pointing
+        // into a detached subtree would send every key to a widget that is no
+        // longer on screen.  And an unmount handler is owed the place it is
+        // being removed from.
+        if self.holds(child, self.focused.get_untracked()) {
+            self.set_focused(None);
+        }
+        self.unmount(child);
         let children = &mut self.nodes[parent].children;
         if let Some(index) = children.iter().position(|&id| id == child) {
             children.remove(index);
-            self.nodes[child].parent = None;
-            self.nodes[child].geometry.parent.set(None);
-            self.invalidate();
         }
+        self.nodes[child].parent = None;
+        self.nodes[child].geometry.parent.set(None);
+        self.invalidate();
+    }
+
+    /// True if `other` is `id` or somewhere beneath it.
+    pub fn holds(&self, id: WidgetId, other: Option<WidgetId>) -> bool {
+        let mut current = other;
+        while let Some(widget) = current {
+            if widget == id {
+                return true;
+            }
+            current = self.nodes[widget].parent;
+        }
+        false
+    }
+
+    /// Where `id`'s parent's coordinates start, in screen ones: the sum of
+    /// every ancestor's position, the root sitting at the origin.  What
+    /// [`Tree::dispatch_mouse`] needs to be handed an event for a widget that
+    /// is not the root: it takes one in its *parent's* frame.
+    pub fn offset(&self, id: WidgetId) -> (i32, i32) {
+        let (mut x, mut y) = (0, 0);
+        let mut current = self.nodes[id].parent;
+        while let Some(node) = current {
+            let geometry = self.nodes[node].geometry;
+            x += geometry.x.get();
+            y += geometry.y.get();
+            current = self.nodes[node].parent;
+        }
+        (x, y)
     }
 
     pub fn parent(&self, id: WidgetId) -> Option<WidgetId> {
@@ -831,9 +980,47 @@ impl Tree {
         self.root
     }
 
+    /// Make `root` the widget filling the screen, mounting it and
+    /// unmounting the one it replaces.  [`crate::AppContext::set_root`] also
+    /// lays it out first, which a tree without an application has no size
+    /// for.
     pub fn set_root(&mut self, root: Option<WidgetId>) {
+        self.replace_root(root, None);
+    }
+
+    /// [`Tree::set_root`], laying the new root out to `size` before it is
+    /// mounted: a mount handler is owed a settled geometry, which is most of
+    /// why it exists.
+    pub fn replace_root(&mut self, root: Option<WidgetId>, size: Option<(i32, i32)>) {
+        if let Some(old) = self.root {
+            // Unmounted while it is still the root, so a handler sees the
+            // tree it is leaving, and before the focus into it goes stale.
+            self.unmount(old);
+            if self.focused.get_untracked().is_some() {
+                self.set_focused(None);
+            }
+        }
         self.root = root;
+        if let Some(root) = root {
+            if let Some((width, height)) = size {
+                self.layout(root, width, height);
+            }
+            self.mount(root);
+        }
         self.invalidate();
+    }
+
+    /// Ask the application owning this tree to stop after the current batch
+    /// of events.  What a widget calls where Python's says
+    /// `self.application.exit()`: a widget reaches the tree and not the
+    /// application.
+    pub fn exit(&self) {
+        self.is_exit_requested.set(true);
+    }
+
+    /// Whether [`Tree::exit`] was called since the last time this was asked.
+    pub fn take_exit_request(&self) -> bool {
+        self.is_exit_requested.replace(false)
     }
 
     // -- access -------------------------------------------------------------
@@ -1002,7 +1189,7 @@ impl Tree {
         loop {
             let handler = self.nodes[current].handlers.get(&kind).cloned();
             let claimed = match handler {
-                Some(handler) => handler(&*event),
+                Some(handler) => handler(self, &*event),
                 None => self
                     .with_widget(current, |widget, tree| {
                         widget.on_custom_event(current, tree, &*event)
@@ -1041,25 +1228,360 @@ impl Tree {
     /// What a markup handler compiles to -- Python assigns a one-argument
     /// callable onto the instance under the event's handler name.  Assigning
     /// again replaces it.
+    ///
+    /// The handler gets the tree as well as the event: Python's closes over
+    /// its widget, which reaches everything; a Rust one closes over ids,
+    /// which need the tree to mean anything.
     pub fn set_handler<E: CustomEvent>(
         &mut self,
         id: WidgetId,
-        handler: impl Fn(&E) -> bool + 'static,
+        handler: impl Fn(&mut Tree, &E) -> bool + 'static,
     ) {
-        let handler: Handler =
-            Rc::new(move |event: &dyn CustomEvent| event.downcast_ref::<E>().is_some_and(&handler));
+        let handler: Handler = Rc::new(move |tree: &mut Tree, event: &dyn CustomEvent| {
+            event
+                .downcast_ref::<E>()
+                .is_some_and(|event| handler(tree, event))
+        });
         self.nodes[id].handlers.insert(TypeId::of::<E>(), handler);
     }
 
-    /// Offer a key to the children (topmost first), then to `id` itself.
-    pub fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+    // -- mounting -----------------------------------------------------------
+
+    /// Whether `id` is part of the displayed tree: under the root, mounted by
+    /// the walk that [`Tree::set_root`], [`Tree::add`] and [`Tree::remove`]
+    /// drive.  Python's says "in a tree an application owns"; the tree with
+    /// a root is what a Rust widget has of an application.
+    pub fn is_mounted(&self, id: WidgetId) -> bool {
+        self.nodes[id].mounted
+    }
+
+    /// Mount this subtree, then let the tree settle the focus.
+    ///
+    /// Two steps rather than one because a modal only knows what it can focus
+    /// once its children are mounted, and because a mount handler that
+    /// focuses something itself should not then be overruled by a default.
+    fn mount(&mut self, id: WidgetId) {
+        if self.nodes[id].mounted {
+            return;
+        }
+        self.mount_tree(id);
+        self.claim_focus();
+    }
+
+    /// Mount `id` and then everything under it.
+    ///
+    /// Parents first, so a child's handler finds every ancestor already
+    /// mounted, and depth-first in child order so the tree is announced in
+    /// the order it is written.  A modal is registered *before* its own
+    /// handler runs, so the handler already sees it holding the input.
+    fn mount_tree(&mut self, id: WidgetId) {
+        if self.nodes[id].mounted {
+            return;
+        }
+        self.nodes[id].mounted = true;
+        if self.nodes[id].geometry.modal.get_untracked() {
+            let restore = self.focused.get_untracked();
+            self.modals.push((id, restore));
+        }
+        self.deliver(id, MountEvent, |widget, id, tree, event| {
+            widget.on_mount(id, tree, event);
+        });
+        for child in self.nodes[id].children.clone() {
+            self.mount_tree(child);
+        }
+    }
+
+    /// Unmount everything under `id` and then `id` itself.
+    ///
+    /// The mirror of mounting: children first, so a child is taken apart
+    /// while its parent is still whole, and the widget's own handler runs
+    /// before its effects are disposed rather than after.
+    fn unmount(&mut self, id: WidgetId) {
+        if !self.nodes[id].mounted {
+            return;
+        }
         for child in self.nodes[id].children.clone().into_iter().rev() {
-            if self.nodes[child].geometry.visible.get() && self.dispatch_key(child, event) {
-                return true;
+            self.unmount(child);
+        }
+        self.deliver(id, UnmountEvent, |widget, id, tree, event| {
+            widget.on_unmount(id, tree, event);
+        });
+        self.dispose_effects(id);
+        self.nodes[id].mounted = false;
+        // Last, and while the widget is still attached: releasing the input
+        // is the final thing a modal does, and the focus it hands back has to
+        // be reachable.
+        if self.nodes[id].geometry.modal.get_untracked() {
+            self.pop_modal(id);
+        }
+    }
+
+    /// Give `event` to `id`: an assigned handler for its type if there is
+    /// one, otherwise `method` on the widget itself.
+    fn deliver<E: CustomEvent>(
+        &mut self,
+        id: WidgetId,
+        event: E,
+        method: impl FnOnce(&mut dyn Widget, WidgetId, &mut Tree, &E),
+    ) {
+        if let Some(handler) = self.nodes[id].handlers.get(&TypeId::of::<E>()).cloned() {
+            handler(self, &event);
+        } else {
+            self.with_widget(id, |widget, tree| method(widget, id, tree, &event));
+        }
+    }
+
+    /// Run `reaction` now and whenever what it reads changes, for as long as
+    /// `id` stays mounted: unmounting disposes it.
+    ///
+    /// Python registers an effect on any object and `dispose_effects(obj)`
+    /// stops them; a Rust effect belongs to no object, so the tree keeps the
+    /// list per widget.  An effect is eager, so one whose expression stops
+    /// making sense -- reading the parent's width after the widget was
+    /// detached -- is queued by the very write that broke it and fails at
+    /// the next flush; disposing it on the way out is what stops that.  So a
+    /// widget that can be removed and put back registers its effects in
+    /// [`Widget::on_mount`], not where it is made.
+    pub fn effect(&mut self, id: WidgetId, reaction: impl Fn() + 'static) -> Effect {
+        let effect = effect(reaction);
+        self.nodes[id].effects.push(effect);
+        effect
+    }
+
+    /// Stop every effect registered on `id` with [`Tree::effect`], and
+    /// return how many there were.  Cleared as well, so a widget put back to
+    /// work registers a fresh set rather than accumulating dead ones.
+    pub fn dispose_effects(&mut self, id: WidgetId) -> usize {
+        let effects = std::mem::take(&mut self.nodes[id].effects);
+        for effect in &effects {
+            effect.dispose();
+        }
+        effects.len()
+    }
+
+    // -- modal and overlay --------------------------------------------------
+
+    /// The widget holding all input, or `None`.  The innermost, if nested.
+    ///
+    /// Maintained by the mount walks rather than by a caller: a widget whose
+    /// [`Geometry::modal`] is set claims the input when it is mounted and
+    /// releases it when it is unmounted, so every route out of the tree --
+    /// [`Tree::remove`], a replaced root, an ancestor going with it -- gives
+    /// the input back without anybody remembering to.
+    pub fn modal(&self) -> Option<WidgetId> {
+        self.modals.last().map(|(modal, _)| *modal)
+    }
+
+    /// Put `id` on top of everything, and return it.
+    ///
+    /// The last child of the root: rendering walks children forwards and
+    /// hit-testing backwards, so last is on top and asked first.  Closing it
+    /// is `tree.remove(root, id)`, which unmounts the subtree, disposes its
+    /// effects, releases the input if it was modal and hands the focus back
+    /// to whatever had it.  Panics without a root, as Python raises.
+    pub fn overlay(&mut self, id: WidgetId) -> WidgetId {
+        let root = self.root.expect("no root widget to put an overlay on");
+        self.add(root, id);
+        id
+    }
+
+    /// Called by the unmount walk.  Hands the focus back if it was on top.
+    ///
+    /// A modal that is not the top one -- removed out of order, or carried
+    /// off with an ancestor -- simply leaves the stack: the focus belongs to
+    /// whatever is still holding the input, not to the thing behind it.
+    fn pop_modal(&mut self, id: WidgetId) {
+        let Some(index) = self.modals.iter().position(|(held, _)| *held == id) else {
+            return;
+        };
+        let (_, restore) = self.modals.remove(index);
+        if index == self.modals.len() {
+            self.set_focused(None);
+            if let Some(restore) = restore
+                && self.nodes.get(restore).is_some_and(|node| node.mounted)
+            {
+                self.focus(restore);
             }
         }
-        self.with_widget(id, |widget, tree| widget.on_key(id, tree, event))
+    }
+
+    /// Put the focus inside the active modal, if it is not there already.
+    ///
+    /// Run once a subtree has finished mounting, so a modal is choosing from
+    /// children that exist.  A modal with nothing focusable in it takes the
+    /// focus away rather than leaving it outside, where it would keep a
+    /// widget the user can no longer reach looking like the live one.
+    fn claim_focus(&self) {
+        let Some(modal) = self.modal() else {
+            return;
+        };
+        let focused = self.focused.get_untracked();
+        if focused.is_some() && self.holds(modal, focused) {
+            return;
+        }
+        self.set_focused(self.focusable(modal).first().copied());
+    }
+
+    // -- focus --------------------------------------------------------------
+
+    /// The widget keys are sent to, or `None` while nothing holds the
+    /// keyboard.
+    pub fn focused(&self) -> Option<WidgetId> {
+        self.focused.get()
+    }
+
+    /// Point the keyboard at `id`, or at nothing.  Unpoliced, as assigning
+    /// Python's `app.focused` is: [`Tree::focus`] is the door with the
+    /// checks on it, and delivery re-checks what it needs anyway.
+    pub fn set_focused(&self, id: Option<WidgetId>) {
+        let previous = self.focused.get_untracked();
+        if previous == id {
+            return;
+        }
+        if let Some(node) = previous.and_then(|previous| self.nodes.get(previous)) {
+            node.geometry.focused.set(false);
+        }
+        if let Some(node) = id.and_then(|id| self.nodes.get(id)) {
+            node.geometry.focused.set(true);
+        }
+        self.focused.set(id);
+    }
+
+    /// Give `id` the keyboard.  False if it cannot have it.
+    ///
+    /// It must be [`Geometry::can_focus`], visible, under the root, and
+    /// inside the active modal if there is one.  Under the root rather than
+    /// mounted, as Python asks for an application rather than the flag: a
+    /// mount handler runs before its children are mounted, and may focus
+    /// one of them.  Whether it is *reachable* -- inside a
+    /// container that is itself visible -- is not asked here but at
+    /// delivery, in [`Tree::dispatch_key`], so that hiding a container does
+    /// not have to chase the focus that happens to be inside it.
+    pub fn focus(&self, id: WidgetId) -> bool {
+        let node = &self.nodes[id];
+        if !self.root.is_some_and(|root| self.holds(root, Some(id)))
+            || !node.geometry.can_focus.get_untracked()
+            || !node.geometry.visible.get_untracked()
+        {
+            return false;
+        }
+        if let Some(modal) = self.modal()
+            && !self.holds(modal, Some(id))
+        {
+            return false;
+        }
+        self.set_focused(Some(id));
+        true
+    }
+
+    /// The tab order of `id`'s subtree: visible, focusable, in tree order.
+    ///
+    /// Pre-order, so a container that can take focus itself comes before the
+    /// children it contains.  Scoped to a subtree because that is what a
+    /// modal needs -- it runs the same walk over itself and nothing outside
+    /// it is reachable.
+    pub fn focusable(&self, id: WidgetId) -> Vec<WidgetId> {
+        let mut order = Vec::new();
+        self.collect_focusable(id, &mut order);
+        order
+    }
+
+    fn collect_focusable(&self, id: WidgetId, order: &mut Vec<WidgetId>) {
+        let node = &self.nodes[id];
+        if !node.geometry.visible.get_untracked() {
+            return;
+        }
+        if node.geometry.can_focus.get_untracked() {
+            order.push(id);
+        }
+        for &child in &node.children {
+            self.collect_focusable(child, order);
+        }
+    }
+
+    /// Move the focus along the tab order, wrapping, and return the new
+    /// holder.
+    ///
+    /// The order is the root's [`Tree::focusable`], or the active modal's,
+    /// which is the whole of what makes a dialog's Tab stay inside the
+    /// dialog.  Taken fresh each time rather than kept, because the tree is
+    /// reactive and a cached order would be wrong the moment a widget is
+    /// added, hidden or disabled.  A focus no longer in the order -- the
+    /// widget was hidden, or removed -- does not stop the move: the search
+    /// starts from the end it came from.
+    pub fn focus_next(&self, reverse: bool) -> Option<WidgetId> {
+        let order = self
+            .modal()
+            .or(self.root)
+            .map(|scope| self.focusable(scope))
+            .unwrap_or_default();
+        if order.is_empty() {
+            return None;
+        }
+        let focused = self.focused.get_untracked();
+        let index = match order.iter().position(|&id| Some(id) == focused) {
+            Some(index) if reverse => index + order.len() - 1,
+            Some(index) => index + 1,
+            None if reverse => order.len() - 1,
+            None => 0,
+        };
+        let next = order[index % order.len()];
+        self.set_focused(Some(next));
+        Some(next)
+    }
+
+    /// The focused widget and its ancestors up to `scope`, innermost first.
+    ///
+    /// Empty if the focus is outside `scope` or behind something invisible,
+    /// which is the eligibility test [`Tree::dispatch_key`] makes at delivery
+    /// time rather than when the focus was set.
+    pub fn focus_path(&self, scope: WidgetId) -> Vec<WidgetId> {
+        let mut path = Vec::new();
+        let mut current = self.focused.get_untracked();
+        while let Some(id) = current {
+            let Some(node) = self.nodes.get(id) else {
+                return Vec::new();
+            };
+            if !node.geometry.visible.get_untracked() {
+                return Vec::new();
+            }
+            path.push(id);
+            if id == scope {
+                return path;
+            }
+            current = node.parent;
+        }
+        Vec::new()
+    }
+
+    /// Where `id` wants the terminal's cursor, in its own coordinates; see
+    /// [`Widget::cursor_position`].  `None` while one of its methods runs.
+    pub fn cursor_position(&self, id: WidgetId) -> Option<(i32, i32)> {
+        self.nodes[id].behaviour.as_ref()?.cursor_position()
+    }
+
+    /// Offer a key to the focused widget under `id`, then up to `id`.
+    ///
+    /// The same walk [`Tree::announce`] makes, starting where the keyboard
+    /// is rather than where the event was raised -- so an unhandled key
+    /// reaches the container that holds the focused widget, and a container
+    /// can carry the bindings its children share.
+    ///
+    /// With nothing focused, or with the focus outside `id` or behind
+    /// something invisible, `id` alone is offered the key.  That is
+    /// deliberately *not* touring every descendant until one claims it: a
+    /// key belongs to whatever holds the keyboard.
+    pub fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+        let mut path = self.focus_path(id);
+        if path.is_empty() {
+            path.push(id);
+        }
+        path.into_iter().any(|widget| {
+            self.with_widget(widget, |behaviour, tree| {
+                behaviour.on_key(widget, tree, event)
+            })
             .unwrap_or(false)
+        })
     }
 
     /// Offer a mouse action to the child under the pointer, then to `id`.

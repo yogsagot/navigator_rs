@@ -52,9 +52,11 @@ use crate::events::{CustomEvent, Event, KeyEvent, MouseEvent, PasteEvent, Resize
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
-use crate::stylesheet::Stylesheet;
-use crate::terminal::{Terminal, TerminalDevice, from_crossterm};
-use crate::widget::{Tree, WidgetId};
+use crate::stylesheet::{Stylesheet, Value};
+use crate::terminal::{
+    HIDE_CURSOR, Terminal, TerminalDevice, from_crossterm, move_cursor, place_cursor,
+};
+use crate::widget::{CARET, Tree, WidgetId};
 
 /// How often the input thread looks up from the tty to see whether the
 /// application is shutting down.
@@ -122,13 +124,11 @@ impl AppContext {
         self.size
     }
 
-    /// Make `root` the widget filling the screen, laid out to its size.
+    /// Make `root` the widget filling the screen, laid out to its size and
+    /// then mounted -- after the layout, because a mount handler is owed a
+    /// settled geometry.
     pub fn set_root(&mut self, root: Option<WidgetId>) {
-        self.tree.set_root(root);
-        if let Some(root) = root {
-            let (width, height) = self.size;
-            self.tree.layout(root, width, height);
-        }
+        self.tree.replace_root(root, Some(self.size));
     }
 
     /// Ask the event loop to stop after the current batch of events.
@@ -190,12 +190,16 @@ pub struct Application<H: Hooks> {
     pub context: AppContext,
     pub terminal: Box<dyn TerminalDevice>,
     pub title: Option<String>,
-    pub background: Style,
+    /// An explicit background; see [`Application::background`].
+    background: Option<Style>,
     receiver: UnboundedReceiver<Message>,
     back: ScreenBuffer,
     front: Option<ScreenBuffer>,
     min_frame_interval: Duration,
     last_frame: Option<Instant>,
+    /// What the last frame left the terminal's cursor doing, so a frame that
+    /// changes nothing about it emits nothing about it either.
+    cursor_shown: Option<(i32, i32, String)>,
 }
 
 impl<H: Hooks> Application<H> {
@@ -217,12 +221,13 @@ impl<H: Hooks> Application<H> {
             },
             terminal: Box::new(terminal),
             title: None,
-            background: DEFAULT_STYLE,
+            background: None,
             receiver,
             back: ScreenBuffer::new(width, height, DEFAULT_STYLE),
             front: None,
             min_frame_interval: Duration::from_secs_f64(1.0 / 60.0),
             last_frame: None,
+            cursor_shown: None,
         }
     }
 
@@ -231,9 +236,34 @@ impl<H: Hooks> Application<H> {
         self
     }
 
+    /// Paint `background` where no widget painted, whatever the root's
+    /// style says.
     pub fn with_background(mut self, background: Style) -> Self {
-        self.background = background;
+        self.background = Some(background);
         self
+    }
+
+    /// Replace the explicit background, or with `None` go back to the root's.
+    pub fn set_background(&mut self, background: Option<Style>) {
+        self.background = background;
+        self.context.tree.invalidate();
+    }
+
+    /// What a cell looks like where no widget painted.
+    ///
+    /// **Derived from the root widget's resolved style**, not stated twice:
+    /// the sheet already says what the desktop looks like, and an
+    /// application that also took the colour as an argument was reading the
+    /// same variables by a second route, from before any widget existed to
+    /// ask.  Asking the root at paint time is later, and later is when the
+    /// answer exists.  [`Application::with_background`] still overrides it,
+    /// for a root that paints only part of itself, or for no root at all.
+    pub fn background(&self) -> Style {
+        self.background.unwrap_or_else(|| {
+            self.context.tree.root().map_or(DEFAULT_STYLE, |root| {
+                self.context.tree.geometry(root).style.get()
+            })
+        })
     }
 
     /// The sheet every widget in the tree resolves against.  Replace it later
@@ -279,8 +309,11 @@ impl<H: Hooks> Application<H> {
         self.context.size = terminal.size();
         self.context.tree.set_glyphs(terminal.info().glyphs);
         self.terminal = Box::new(terminal);
+        // Laid out again to the new size, but not remounted: it is the same
+        // root in the same tree, and its mount handlers have already run.
         if let Some(root) = self.context.tree.root() {
-            self.set_root(Some(root));
+            let (width, height) = self.context.size;
+            self.context.tree.layout(root, width, height);
         }
         self
     }
@@ -341,6 +374,9 @@ impl<H: Hooks> Application<H> {
             self.resize(width, height);
             self.hooks.on_start(&mut self.context);
             self.deliver_unclaimed();
+            if self.context.tree.take_exit_request() {
+                self.context.exit();
+            }
             self.main_loop().await
         }))
         .await;
@@ -367,13 +403,31 @@ impl<H: Hooks> Application<H> {
             tokio::time::sleep_until(last_frame + self.min_frame_interval).await;
         }
 
-        self.back.clear(self.background, ' ');
+        let background = self.background();
+        self.back.clear(background, ' ');
         if let Some(root) = self.context.tree.root() {
             self.context.tree.render_tree(root, &mut self.back);
         }
 
         let info = self.terminal.info();
-        let output = render_diff(self.front.as_ref(), &self.back, Some(&info));
+        let mut output = render_diff(self.front.as_ref(), &self.back, Some(&info));
+        let cursor = self.cursor();
+        if cursor != self.cursor_shown {
+            // Emitted after the diff, always: painting moves the terminal's
+            // own cursor as a side effect, so anything placed before it would
+            // be left wherever the last cell was written.
+            match &cursor {
+                Some((x, y, shape)) => output.push_str(&place_cursor(*x, *y, shape)),
+                None => output.push_str(HIDE_CURSOR),
+            }
+            self.cursor_shown = cursor;
+        } else if !output.is_empty()
+            && let Some((x, y, _)) = cursor
+        {
+            // Unchanged, but the paint just moved it.  The position alone --
+            // it is already visible and already the right shape.
+            output.push_str(&move_cursor(x, y));
+        }
         if !output.is_empty() {
             self.terminal.write(&output);
             self.terminal.flush();
@@ -387,9 +441,40 @@ impl<H: Hooks> Application<H> {
         self.last_frame = Some(Instant::now());
     }
 
+    /// Screen position and shape of the terminal's cursor for the next
+    /// frame, or `None` for none.
+    ///
+    /// **Shown exactly where the keys go.**  The widget asked is the one at
+    /// the head of the focus path -- the same walk [`Tree::dispatch_key`]
+    /// makes, so the same modal, the same visibility test and the same answer
+    /// of "nobody" when nothing holds the keyboard.  A caret on a widget that
+    /// could not receive what is typed into it would be a lie told once per
+    /// frame.
+    pub fn cursor(&self) -> Option<(i32, i32, String)> {
+        let tree = &self.context.tree;
+        let scope = tree.modal().or(tree.root())?;
+        let widget = *tree.focus_path(scope).first()?;
+        let (x, y) = tree.cursor_position(widget)?;
+        let frame = tree.frame(widget);
+        if !(0..frame.width).contains(&x) || !(0..frame.height).contains(&y) {
+            return None;
+        }
+        let (offset_x, offset_y) = tree.offset(widget);
+        let (x, y) = (offset_x + frame.x + x, offset_y + frame.y + y);
+        if !(0..self.back.width).contains(&x) || !(0..self.back.height).contains(&y) {
+            return None;
+        }
+        let shape = match tree.geometry(widget).property(&CARET) {
+            Value::Keyword(shape) => shape,
+            _ => "default".to_string(),
+        };
+        Some((x, y, shape))
+    }
+
     fn resize(&mut self, width: i32, height: i32) {
         self.context.size = (width, height);
-        self.back.resize(width, height, self.background);
+        let background = self.background();
+        self.back.resize(width, height, background);
         self.front = None; // sizes differ -- force a full repaint
         if let Some(root) = self.context.tree.root() {
             self.context.tree.layout(root, width, height);
@@ -440,6 +525,9 @@ impl<H: Hooks> Application<H> {
             Some(Message::InputClosed) | None => self.context.exit(),
         }
         self.deliver_unclaimed();
+        if self.context.tree.take_exit_request() {
+            self.context.exit();
+        }
     }
 
     fn handle(&mut self, event: Event) {
@@ -452,20 +540,22 @@ impl<H: Hooks> Application<H> {
         if hooks.on_event(context, &event) {
             return;
         }
-        let root = context.tree.root();
         match &event {
             Event::Key(key) => {
+                // Dispatching on the modal rather than the root is the whole
+                // of keyboard exclusivity: the walk runs from the focused
+                // widget up to whatever it was called on, so it neither
+                // starts outside the modal nor bubbles past it.
+                let target = context.tree.modal().or(context.tree.root());
                 if !hooks.on_key(context, key)
-                    && let Some(root) = root
+                    && let Some(target) = target
                 {
-                    context.tree.dispatch_key(root, key);
+                    context.tree.dispatch_key(target, key);
                 }
             }
             Event::Mouse(mouse) => {
-                if !hooks.on_mouse(context, mouse)
-                    && let Some(root) = root
-                {
-                    context.tree.dispatch_mouse(root, mouse);
+                if !hooks.on_mouse(context, mouse) {
+                    dispatch_mouse(&mut context.tree, mouse);
                 }
             }
             Event::Resize(resize) => hooks.on_resize(context, resize),
@@ -490,6 +580,32 @@ impl<H: Hooks> Application<H> {
                 self.hooks.on_custom_event(&mut self.context, &*event);
             }
         }
+    }
+}
+
+/// Route a mouse action into the tree, or into the modal alone.
+///
+/// The mouse is where modality costs something, because it routes by
+/// position rather than by focus: every widget under the pointer is on the
+/// path, whether or not it is supposed to be reachable.  So the event is
+/// moved into the modal's parent's frame and offered there, and one that
+/// lands outside the modal reaches nothing at all -- not the widgets
+/// underneath, and not the modal either, whose coordinates it is not in.
+///
+/// Dismissing on an outside click is a *policy*, and belongs to whatever
+/// wants it: it can watch [`Hooks::on_mouse`], which still sees every action
+/// before any of this.
+fn dispatch_mouse(tree: &mut Tree, event: &MouseEvent) {
+    let Some(modal) = tree.modal() else {
+        if let Some(root) = tree.root() {
+            tree.dispatch_mouse(root, event);
+        }
+        return;
+    };
+    let (offset_x, offset_y) = tree.offset(modal);
+    let local = event.translated(-offset_x, -offset_y);
+    if tree.frame(modal).contains(local.x, local.y) {
+        tree.dispatch_mouse(modal, &local);
     }
 }
 

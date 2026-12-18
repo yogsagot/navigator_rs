@@ -20,8 +20,57 @@ pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
 pub const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
 pub const HIDE_CURSOR: &str = "\x1b[?25l";
 pub const SHOW_CURSOR: &str = "\x1b[?25h";
+/// Cursor shapes, as DECSCUSR (`CSI Ps SP q`) spells them.  `default` is the
+/// terminal's own configured shape, and is what navkit asks for unless a
+/// widget says otherwise -- a caret that ignored the user's setting for no
+/// reason would be the rudest thing in the library.
+pub const CURSOR_SHAPES: [(&str, u8); 7] = [
+    ("default", 0),
+    ("blink-block", 1),
+    ("block", 2),
+    ("blink-underline", 3),
+    ("underline", 4),
+    ("blink-bar", 5),
+    ("bar", 6),
+];
+/// [`CURSOR_SHAPES`]' names, the vocabulary of [`crate::widget::CARET`].
+pub const CURSOR_SHAPE_NAMES: [&str; 7] = [
+    CURSOR_SHAPES[0].0,
+    CURSOR_SHAPES[1].0,
+    CURSOR_SHAPES[2].0,
+    CURSOR_SHAPES[3].0,
+    CURSOR_SHAPES[4].0,
+    CURSOR_SHAPES[5].0,
+    CURSOR_SHAPES[6].0,
+];
+pub const CURSOR_SHAPE_RESET: &str = "\x1b[0 q";
 pub const AUTOWRAP_OFF: &str = "\x1b[?7l";
 pub const AUTOWRAP_ON: &str = "\x1b[?7h";
+
+/// Put the terminal's own cursor at `x`, `y` and show it.
+///
+/// Zero-based, like everything else in navkit; the escape is one-based.  The
+/// shape is emitted first, because a terminal that does not know DECSCUSR
+/// ignores it and one that does should have applied it before the cursor
+/// appears.  An unknown shape is the default.
+pub fn place_cursor(x: i32, y: i32, shape: &str) -> String {
+    let code = CURSOR_SHAPES
+        .iter()
+        .find(|(name, _)| *name == shape)
+        .map_or(0, |(_, code)| *code);
+    let mut out = String::new();
+    if code != 0 {
+        out.push_str(&format!("\x1b[{code} q"));
+    }
+    out.push_str(&move_cursor(x, y));
+    out.push_str(SHOW_CURSOR);
+    out
+}
+
+/// Move the terminal's cursor to `x`, `y` (zero-based) without showing it.
+pub fn move_cursor(x: i32, y: i32) -> String {
+    format!("\x1b[{};{}H", y + 1, x + 1)
+}
 // 1000: report button presses, 1002: also report drags, 1006: report them in
 // the unambiguous SGR format.
 pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
@@ -251,7 +300,10 @@ impl Terminal {
         if self.mouse {
             out.push_str(MOUSE_OFF);
         }
-        out.push_str(&[AUTOWRAP_ON, SHOW_CURSOR, "\x1b[0m"].concat());
+        // The shape reset is unconditional, like the SGR reset beside it: a
+        // widget may have changed it at any point in the run, and the flag
+        // that would say so belongs to a frame rather than to the terminal.
+        out.push_str(&[AUTOWRAP_ON, CURSOR_SHAPE_RESET, SHOW_CURSOR, "\x1b[0m"].concat());
         if self.info.alt_screen {
             out.push_str(ALT_SCREEN_OFF);
         }

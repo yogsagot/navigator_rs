@@ -35,12 +35,27 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `on_*` name from the type's name, `navkit::events::handler_name`) and walks *up* from the widget that raised it,
   stopping at the first claim. Rust cannot look a method up by name, so each widget gets every announcement in
   `Widget::on_custom_event` and tells them apart with `downcast_ref`; Python's instance-assigned handler (what markup
-  compiles to) is `Tree::set_handler::<E>(id, closure)`, which shadows `on_custom_event` for that type. A widget whose
+  compiles to) is `Tree::set_handler::<E>(id, |tree, event| ..)`, which shadows `on_custom_event` for that type (and
+  `on_mount`/`on_unmount` for `MountEvent`/`UnmountEvent`); it gets the tree, as it closes over ids. A widget whose
   own method runs is out of the tree while it does, so it announces with `Widget::announce(id, tree, event)` (itself
   first, then `Tree::announce_above`). Python's walk ends at the application; a widget here has only the tree, so an
   unclaimed announcement from the displayed root is queued and `Hooks::on_custom_event` hears it once the dispatch
   returns, before the next frame (`announce` returns the tree's answer, not the application's). Python's `else` branch
   for an unknown posted event is `Event::Custom(Posted)` reaching the same hook after `on_event`.
+- Focus, mounting and modals live on the `Tree`, where Python keeps them on the `Application`: a widget reaches only the
+  tree. `Tree::focused`/`set_focused` (unpoliced), `focus` (checked: `Geometry::can_focus`, visible, under the root,
+  inside the modal), `focusable`, `focus_next`, `focus_path`; `Geometry::is_focused` backs a built-in `:focused` state
+  that needs no `add_state`. `dispatch_key` walks the focus path, so **with nothing focused only the widget dispatched on
+  (the root, or the modal) gets a key**. Mounted means under the root: `set_root`/`add`/`remove` run the walks
+  (`Widget::on_mount`/`on_unmount`, parents first / children first); `AppContext::set_root` lays out before mounting
+  (`Tree::replace_root`), and `with_terminal` only re-lays out. Python's `effect(obj, ..)` + `dispose_effects(obj)` is
+  `Tree::effect(id, ..)`, disposed on unmount, so a removable widget registers effects in `on_mount`. `Geometry::modal`
+  pushes onto `Tree::modal()` when mounted; the application sends keys to the modal and routes the mouse into it only
+  (`Tree::offset`); `Tree::overlay` panics without a root, as Python raises. `Widget::cursor_position` places the
+  terminal's own cursor for the head of the focus path (`Application::cursor`, `place_cursor`, shape from
+  `widget::CARET`, registered from the start like `BORDER`; the restore resets DECSCUSR). `Application::background()`
+  is the root's style unless `with_background` gave one. A widget that must quit calls `Tree::exit()`, which the loop
+  turns into `AppContext::exit` -- Python's `self.application.exit()`.
 - What the terminal supports is a `TerminalInfo` (`navkit::capabilities`), fixed when the `Terminal` is made
   (`TerminalDevice::info`; detected from `TERM`, `COLORTERM`, `NO_COLOR`, `NAVKIT_COLORS`). `render_diff(previous,
   current, Some(&info))` is the only place a colour is quantised; `None` emits what the styles say. `Terminal` gates
@@ -139,7 +154,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d5681ffe9` "Event rules". Next: `e265bb13f` "Event rules".
+Last ported Python commit: `e265bb13f` "Event rules". Next: `707c74ccf` "Event rules".
 
 ## Commands
 

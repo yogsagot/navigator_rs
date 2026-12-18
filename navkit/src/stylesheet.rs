@@ -169,8 +169,9 @@ impl PropertyDefault {
 ///
 /// Python registers one when its class is defined; Rust has no such moment, so
 /// [`StyleProperty::register`] is called before a sheet that names it is
-/// parsed -- navkit's own [`crate::widget::BORDER`] is registered from the
-/// start.  [`crate::Geometry::property`] reads one: the cascade's answer, or
+/// parsed -- navkit's own [`crate::widget::BORDER`] and
+/// [`crate::widget::CARET`] are registered from the start.
+/// [`crate::Geometry::property`] reads one: the cascade's answer, or
 /// the default.  There is no way to assign one, because a stylable property
 /// is authored in a sheet or with `merge_style` and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,8 +297,10 @@ const fn const_str_equal(left: &str, right: &str) -> bool {
 /// dropped the way a CSS typo is, and holds a value against what the widget
 /// declared it may be.
 static PROPERTIES: LazyLock<Mutex<BTreeMap<String, PropertySpec>>> = LazyLock::new(|| {
-    let border = crate::widget::BORDER;
-    Mutex::new(BTreeMap::from([(border.name.to_string(), border.spec())]))
+    let own = [crate::widget::BORDER, crate::widget::CARET];
+    Mutex::new(BTreeMap::from(
+        own.map(|property| (property.name.to_string(), property.spec())),
+    ))
 });
 
 fn register_spec(name: &str, spec: PropertySpec) -> Result<(), String> {

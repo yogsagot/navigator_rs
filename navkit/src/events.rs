@@ -250,3 +250,24 @@ pub struct ResizeEvent {
 pub struct PasteEvent {
     pub text: String,
 }
+
+/// A widget joined a live tree: it and its ancestors are under the root of a
+/// tree an application displays.  Delivered to [`crate::Widget::on_mount`],
+/// or to a handler assigned with [`crate::Tree::set_handler`].
+///
+/// Carries nothing.  It exists as a value rather than as a bare `on_mount()`
+/// call because every handler markup can write takes exactly one argument --
+/// so a lifecycle hook that took none would be the one shape a `.nml`
+/// document could not spell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MountEvent;
+
+impl CustomEvent for MountEvent {}
+
+/// A widget is leaving a live tree, delivered while it still has its place:
+/// before it is unlinked and before its effects are disposed, so a handler
+/// can still read its parent, its geometry and whatever state it kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UnmountEvent;
+
+impl CustomEvent for UnmountEvent {}

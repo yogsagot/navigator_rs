@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use navkit::capabilities::FULL;
 use navkit::events::{MouseAction, MouseButton};
@@ -15,16 +16,17 @@ use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE};
 use navkit::screen::char_width;
 use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
-use navkit::terminal::encode_key;
+use navkit::terminal::{SHOW_CURSOR, encode_key};
 use navkit::testing::{Action, FakeTerminal, key, run_app, settle};
 use navkit::widget::{BORDER, Geometry};
 use navkit::{
-    Application, Frame, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget, WidgetId,
+    Application, Event, Frame, Hooks, KeyEvent, MouseEvent, ScreenBuffer, Surface, Tree, Widget,
+    WidgetId,
 };
 use tempfile::TempDir;
 
 use super::{
-    Console, DirEntry, Manager, Navigator, Panel, THEMES, USAGE, desktop_style, icons, load_scheme,
+    Console, DirEntry, Manager, Navigator, Panel, THEMES, USAGE, icons, load_scheme,
     parse_arguments, scheme, theme_names, version_banner,
 };
 
@@ -665,10 +667,15 @@ fn an_unknown_theme_is_refused_with_the_choices() {
     assert!(error.contains("default"), "{error}");
 }
 
+/// The application asks the desktop at paint time rather than being told the
+/// colours separately: `Manager { fg: $desktop-fg; bg: $desktop-bg }` is the
+/// one place that says them.
 #[test]
 fn the_desktop_is_cleared_in_the_palettes_colours() {
+    let (_directory, root) = fixture();
+    let app = navigator(&root);
     // DEFAULT.PAL entry 1 is $71: blue on light gray.
-    let style = desktop_style(&scheme()).unwrap();
+    let style = app.background();
     assert_eq!((style.fg, style.bg), (Some(BLUE), Some(LIGHT_GRAY)));
 }
 
@@ -1160,4 +1167,239 @@ fn version_is_answered_before_anything_after_it_is_read() {
 fn usage_names_the_installed_command() {
     assert!(USAGE.starts_with("usage: nav "));
     assert!(USAGE.contains("[--version]"));
+}
+
+// -- the console's cursor is the terminal's own -------------------------------
+
+/// [`quiet_navigator`] on a terminal the test keeps a handle to.
+fn quiet_navigator_on(path: &Path, terminal: &FakeTerminal) -> Application<Navigator> {
+    quiet_navigator(path).with_terminal(terminal.clone())
+}
+
+fn show_console_with(output: &'static [u8]) -> Action {
+    Action::call(move |context| {
+        let root = context.tree.root().unwrap();
+        let manager = *context.tree.get::<Manager>(root).unwrap();
+        manager.toggle_console(context);
+        let console = context.tree.get::<Console>(manager.console).unwrap();
+        console.on_output(output);
+    })
+}
+
+#[test]
+fn the_console_takes_the_keyboard_while_it_is_showing() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl("o").into(), Action::call(|_| {})]).unwrap();
+    assert_eq!(app.context.tree.focused(), Some(manager(&app).console));
+}
+
+#[test]
+fn hiding_the_console_gives_the_keyboard_back() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![ctrl("o").into(), ctrl("o").into(), Action::call(|_| {})],
+    )
+    .unwrap();
+    assert_eq!(app.context.tree.focused(), None);
+}
+
+#[test]
+fn the_console_reports_the_childs_cursor() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![show_console_with(b"hello: "), Action::call(|_| {})],
+    )
+    .unwrap();
+    // Seven characters in, on the first line of the console's own area.
+    assert_eq!(console(&app).cursor_position(), Some((7, 0)));
+    // The console starts one row down, under the menu bar.
+    assert_eq!(app.cursor(), Some((7, 1, "default".to_string())));
+}
+
+#[test]
+fn the_terminals_cursor_is_placed_where_the_child_put_it() {
+    let (_directory, root) = fixture();
+    let terminal = FakeTerminal::new(80, 24);
+    let mut app = quiet_navigator_on(&root, &terminal);
+    run_app(
+        &mut app,
+        vec![show_console_with(b"hello: "), Action::call(|_| {})],
+    )
+    .unwrap();
+    assert!(
+        terminal
+            .state()
+            .painted()
+            .contains(&format!("\x1b[2;8H{SHOW_CURSOR}"))
+    );
+}
+
+#[test]
+fn no_cursor_is_shown_while_the_panels_are_up() {
+    let (_directory, root) = fixture();
+    let terminal = FakeTerminal::new(80, 24);
+    let mut app = quiet_navigator_on(&root, &terminal);
+    run_app(&mut app, vec![]).unwrap();
+    assert!(!terminal.state().painted().contains(SHOW_CURSOR));
+}
+
+#[test]
+fn the_console_reports_no_cursor_while_it_is_scrolled_back() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let lines: &'static [u8] = Box::leak(sixty_lines().into_boxed_slice());
+    run_app(
+        &mut app,
+        vec![
+            show_console_with(lines),
+            on_console(|console| console.scroll_back()),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert!(console(&app).screen.borrow().scrolled_back());
+    // The rows on screen are history; the live cursor means nothing among
+    // them.
+    assert_eq!(console(&app).cursor_position(), None);
+    assert_eq!(app.cursor(), None);
+}
+
+#[test]
+fn a_hidden_child_cursor_is_not_drawn() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    // The child hides its own cursor.
+    run_app(
+        &mut app,
+        vec![show_console_with(b"\x1b[?25l"), Action::call(|_| {})],
+    )
+    .unwrap();
+    assert_eq!(console(&app).cursor_position(), None);
+}
+
+// -- who owns which key -------------------------------------------------------
+
+/// A paste, or fast typing: both events are dispatched before any effect
+/// runs, so a focus handover queued as an effect would still be pointing at
+/// the panels when the second key is routed.
+#[test]
+fn ctrl_o_and_the_key_behind_it_arrive_in_one_batch() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let x = KeyEvent {
+        char: Some('x'),
+        ..key("x")
+    };
+    run_app(
+        &mut app,
+        vec![
+            on_console(|console| *console.typed.borrow_mut() = Some(Vec::new())),
+            Action::Batch(vec![Event::Key(ctrl("o")), Event::Key(x)]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        console(&app).typed.borrow().clone().unwrap(),
+        [b"x".to_vec()]
+    );
+    assert_eq!(left(&app).cursor.get(), 0);
+}
+
+/// Nothing to type at, and the panels are behind it showing nothing -- a key
+/// that fell through would move a cursor the user cannot see.
+#[test]
+fn the_console_swallows_keys_it_has_no_child_for() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![ctrl("o").into(), key("down").into(), key("down").into()],
+    )
+    .unwrap();
+    assert!(console(&app).process.borrow().is_none());
+    assert_eq!(left(&app).cursor.get(), 0);
+}
+
+fn alt_x() -> KeyEvent {
+    KeyEvent {
+        char: Some('x'),
+        alt: true,
+        ..key("x")
+    }
+}
+
+#[test]
+fn alt_x_quits_from_the_panels() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let alive = Arc::new(Mutex::new(Vec::new()));
+    let seen = alive.clone();
+    run_app(
+        &mut app,
+        vec![
+            alt_x().into(),
+            Action::call(move |context| seen.lock().unwrap().push(context.is_running())),
+        ],
+    )
+    .unwrap();
+    // The loop stopped after Alt+X's batch, so the probe never ran.
+    assert!(alive.lock().unwrap().is_empty());
+    assert!(!app.is_running());
+}
+
+/// It has always been a desktop key rather than a global one: with the
+/// console up it is a keystroke like any other.
+#[test]
+fn alt_x_goes_to_the_child_from_the_console() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let alive = Arc::new(Mutex::new(Vec::new()));
+    let seen = alive.clone();
+    run_app(
+        &mut app,
+        vec![
+            ctrl("o").into(),
+            on_console(|console| *console.typed.borrow_mut() = Some(Vec::new())),
+            alt_x().into(),
+            // run_app exits the application itself once the actions are
+            // done, so "still running" has to be read while it still is.
+            Action::call(move |context| seen.lock().unwrap().push(context.is_running())),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*alive.lock().unwrap(), [true]);
+    assert_eq!(
+        console(&app).typed.borrow().clone().unwrap(),
+        [b"\x1bx".to_vec()]
+    );
+}
+
+/// Reached through the tree now, not from the application hook: nothing is
+/// focused while the panels are up, so the root widget is offered the key.
+#[test]
+fn the_desktop_owns_the_panel_keys() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![key("down").into()]).unwrap();
+    assert_eq!(left(&app).cursor.get(), 1);
+}
+
+#[test]
+fn the_application_keeps_only_what_is_global() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut handled = |event: KeyEvent| app.hooks.on_key(&mut app.context, &event);
+    let (down, tab, alt_x, ctrl_o) = (
+        handled(key("down")),
+        handled(key("tab")),
+        handled(alt_x()),
+        handled(ctrl("o")),
+    );
+    assert_eq!((down, tab, alt_x), (false, false, false));
+    assert!(ctrl_o);
 }

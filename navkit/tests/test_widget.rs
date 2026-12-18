@@ -8,8 +8,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, MouseAction, MouseButton};
+use navkit::events::{CustomEvent, MountEvent, MouseAction, MouseButton, UnmountEvent};
+use navkit::reactive::flush_effects;
 use navkit::style::{Color, DEFAULT_STYLE};
+use navkit::stylesheet::parse;
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::{
     Application, Container, Declarations, Frame, KeyEvent, MouseEvent, ScreenBuffer, Style,
@@ -150,14 +152,17 @@ fn invisible_widgets_and_their_children_are_skipped() {
 }
 
 #[test]
-fn keys_reach_the_topmost_child_first() {
+fn keys_go_to_the_focused_widget_and_not_its_siblings() {
     let mut tree = Tree::new();
     let parent = tree.insert(RecordingWidget::default(), Frame::default());
     let lower = tree.insert_child(parent, RecordingWidget::default(), Frame::default());
     let upper = tree.insert_child(parent, RecordingWidget::default(), Frame::default());
+    tree.set_root(Some(parent));
+    tree.geometry(lower).can_focus.set(true);
+    tree.focus(lower);
     assert!(tree.dispatch_key(parent, &KeyEvent::new("a")));
-    assert_eq!(recording(&tree, upper).keys, ["a"]);
-    assert!(recording(&tree, lower).keys.is_empty());
+    assert_eq!(recording(&tree, lower).keys, ["a"]);
+    assert!(recording(&tree, upper).keys.is_empty());
     assert!(recording(&tree, parent).keys.is_empty());
 }
 
@@ -166,10 +171,27 @@ fn unhandled_keys_fall_through_to_the_parent() {
     let mut tree = Tree::new();
     let parent = tree.insert(RecordingWidget::default(), Frame::default());
     let child = tree.insert_child(parent, RecordingWidget::default(), Frame::default());
+    tree.set_root(Some(parent));
+    tree.geometry(child).can_focus.set(true);
+    tree.focus(child);
     recording_mut(&mut tree, child).handles = false;
     tree.dispatch_key(parent, &KeyEvent::new("a"));
     assert_eq!(recording(&tree, child).keys, ["a"]);
     assert_eq!(recording(&tree, parent).keys, ["a"]);
+}
+
+/// Touring every descendant until one claimed the key was the old way.  A
+/// key belongs to whatever holds the keyboard, and when nothing does, only
+/// the widget it was dispatched on is asked.
+#[test]
+fn with_nothing_focused_a_key_reaches_nobody_in_the_tree() {
+    let mut tree = Tree::new();
+    let parent = tree.insert(RecordingWidget::default(), Frame::default());
+    let child = tree.insert_child(parent, RecordingWidget::default(), Frame::default());
+    tree.set_root(Some(parent));
+    assert!(tree.dispatch_key(parent, &KeyEvent::new("a")));
+    assert_eq!(recording(&tree, parent).keys, ["a"]);
+    assert!(recording(&tree, child).keys.is_empty());
 }
 
 #[test]
@@ -499,7 +521,7 @@ fn a_handler_may_be_assigned_onto_one_widget() {
     let button = tree.insert_child(root, Container, Frame::default());
     let seen = Heard::default();
     let record = seen.clone();
-    tree.set_handler::<ClickEvent>(button, move |event| {
+    tree.set_handler::<ClickEvent>(button, move |_tree, event| {
         record.borrow_mut().push(event.0);
         true
     });
@@ -553,4 +575,658 @@ fn a_mouse_press_can_be_turned_into_an_announcement_without_focus() {
     assert_eq!(heard(&button_heard), ["pressed"]);
     assert_eq!(heard(&box_heard), ["pressed"]);
     assert_eq!(heard(&root_heard), ["pressed"]);
+}
+
+// -- focus --------------------------------------------------------------------
+
+/// A mounted tree: a root and `count` plain children under it.
+fn mounted(count: usize) -> (Tree, WidgetId, Vec<WidgetId>) {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let children = (0..count)
+        .map(|_| tree.insert_child(root, Container, Frame::default()))
+        .collect();
+    tree.set_root(Some(root));
+    (tree, root, children)
+}
+
+fn focusable(tree: &Tree, ids: &[WidgetId]) {
+    for &id in ids {
+        tree.geometry(id).can_focus.set(true);
+    }
+}
+
+/// False by default: a container, a label and a frame stay out of the tab
+/// order by saying nothing at all.
+#[test]
+fn a_widget_does_not_take_focus_unless_it_says_so() {
+    let (tree, _, children) = mounted(1);
+    assert!(!tree.geometry(children[0]).can_focus.get());
+    assert!(!tree.focus(children[0]));
+    assert!(!tree.geometry(children[0]).is_focused());
+}
+
+#[test]
+fn focus_moves_the_pointer_and_the_state_with_it() {
+    let (tree, _, children) = mounted(2);
+    let (first, second) = (children[0], children[1]);
+    focusable(&tree, &children);
+    let state = |tree: &Tree| {
+        (
+            tree.focused(),
+            tree.geometry(first).is_focused(),
+            tree.geometry(second).is_focused(),
+        )
+    };
+    assert!(tree.focus(first));
+    assert_eq!(state(&tree), (Some(first), true, false));
+    assert!(tree.focus(second));
+    assert_eq!(state(&tree), (Some(second), false, true));
+}
+
+/// Every widget's without registering it -- and moving the focus restyles
+/// both widgets untold.
+#[test]
+fn focused_is_a_stylesheet_state() {
+    let (tree, _, children) = mounted(1);
+    let widget = children[0];
+    tree.set_stylesheet(parse("Widget { bold: false } Widget:focused { bold: true }").unwrap());
+    focusable(&tree, &[widget]);
+    assert!(!tree.geometry(widget).style.get().bold);
+    tree.focus(widget);
+    assert!(tree.geometry(widget).style.get().bold);
+    tree.set_focused(None);
+    assert!(!tree.geometry(widget).style.get().bold);
+}
+
+#[test]
+fn an_invisible_widget_cannot_be_focused() {
+    let (tree, _, children) = mounted(1);
+    focusable(&tree, &children);
+    tree.geometry(children[0]).visible.set(false);
+    assert!(!tree.focus(children[0]));
+}
+
+#[test]
+fn a_detached_widget_cannot_be_focused() {
+    let mut tree = Tree::new();
+    let loose = tree.insert(Container, Frame::default());
+    focusable(&tree, &[loose]);
+    assert!(!tree.focus(loose));
+    assert!(!tree.geometry(loose).is_focused());
+}
+
+#[test]
+fn the_tab_order_is_visible_focusable_widgets_in_tree_order() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let first = tree.insert_child(root, Container, Frame::default());
+    let boxed = tree.insert_child(root, Container, Frame::default());
+    let second = tree.insert_child(boxed, Container, Frame::default());
+    let third = tree.insert_child(boxed, Container, Frame::default());
+    let skipped = tree.insert_child(root, Container, Frame::default());
+    let hidden = tree.insert_child(root, Container, Frame::default());
+    focusable(&tree, &[first, second, third, hidden]);
+    tree.geometry(hidden).visible.set(false);
+    assert!(!tree.geometry(skipped).can_focus.get());
+    assert_eq!(tree.focusable(root), [first, second, third]);
+}
+
+#[test]
+fn a_container_that_takes_focus_comes_before_its_children() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let boxed = tree.insert_child(root, Container, Frame::default());
+    let inner = tree.insert_child(boxed, Container, Frame::default());
+    focusable(&tree, &[boxed, inner]);
+    assert_eq!(tree.focusable(root), [boxed, inner]);
+}
+
+/// What a modal dialog runs: the same walk over its own subtree, with
+/// nothing outside it reachable.
+#[test]
+fn a_subtree_orders_only_itself() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let outside = tree.insert_child(root, Container, Frame::default());
+    let dialog = tree.insert_child(root, Container, Frame::default());
+    let inner = tree.insert_child(dialog, Container, Frame::default());
+    focusable(&tree, &[outside, dialog, inner]);
+    assert_eq!(tree.focusable(dialog), [dialog, inner]);
+}
+
+#[test]
+fn focus_next_walks_the_order_and_wraps() {
+    let (tree, _, children) = mounted(2);
+    focusable(&tree, &children);
+    assert_eq!(tree.focus_next(false), Some(children[0]));
+    assert_eq!(tree.focus_next(false), Some(children[1]));
+    assert_eq!(tree.focus_next(false), Some(children[0]));
+}
+
+#[test]
+fn focus_next_in_reverse_starts_at_the_end() {
+    let (tree, _, children) = mounted(2);
+    focusable(&tree, &children);
+    assert_eq!(tree.focus_next(true), Some(children[1]));
+    assert_eq!(tree.focus_next(true), Some(children[0]));
+    assert_eq!(tree.focus_next(true), Some(children[1]));
+}
+
+#[test]
+fn focus_next_answers_none_when_nothing_can_be_focused() {
+    let (tree, _, _) = mounted(1);
+    assert_eq!(tree.focus_next(false), None);
+    assert_eq!(tree.focused(), None);
+}
+
+#[test]
+fn tab_out_of_a_widget_that_left_the_order_lands_on_the_first() {
+    let (tree, _, children) = mounted(2);
+    focusable(&tree, &children);
+    tree.focus(children[1]);
+    tree.geometry(children[1]).visible.set(false);
+    assert_eq!(tree.focus_next(false), Some(children[0]));
+}
+
+/// Removing the container it sits in, not the widget itself: the focus would
+/// otherwise keep pointing into a subtree that is no longer on screen.
+#[test]
+fn removing_the_focused_widget_clears_the_focus() {
+    let (mut tree, root, children) = mounted(1);
+    let boxed = children[0];
+    let inner = tree.insert_child(boxed, Container, Frame::default());
+    focusable(&tree, &[inner]);
+    tree.focus(inner);
+    tree.remove(root, boxed);
+    assert_eq!(tree.focused(), None);
+    assert!(!tree.geometry(inner).is_focused());
+}
+
+#[test]
+fn removing_an_unrelated_widget_leaves_the_focus_alone() {
+    let (mut tree, root, children) = mounted(2);
+    let (keeper, other) = (children[0], children[1]);
+    focusable(&tree, &[keeper]);
+    tree.focus(keeper);
+    tree.remove(root, other);
+    assert_eq!(tree.focused(), Some(keeper));
+}
+
+/// The focus is a pointer; whether it can be reached is decided when the key
+/// arrives, so hiding a container does not have to chase the focus inside
+/// it.  The widget the key was dispatched on is offered it instead.
+#[test]
+fn a_key_is_not_delivered_through_an_invisible_ancestor() {
+    let mut tree = Tree::new();
+    let root = tree.insert(RecordingWidget::default(), Frame::default());
+    let boxed = tree.insert_child(root, RecordingWidget::default(), Frame::default());
+    let inner = tree.insert_child(boxed, RecordingWidget::default(), Frame::default());
+    tree.set_root(Some(root));
+    focusable(&tree, &[inner]);
+    tree.focus(inner);
+    tree.geometry(boxed).visible.set(false);
+    tree.dispatch_key(root, &KeyEvent::new("a"));
+    assert!(recording(&tree, inner).keys.is_empty());
+    assert_eq!(recording(&tree, root).keys, ["a"]);
+}
+
+// -- mounting -----------------------------------------------------------------
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+/// Records its own lifecycle, in the order it is told about it.
+struct LifecycleWidget {
+    log: Log,
+    tag: &'static str,
+}
+
+impl Widget for LifecycleWidget {
+    fn on_mount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &MountEvent) {
+        self.log.borrow_mut().push(format!("mount {}", self.tag));
+    }
+
+    fn on_unmount(&mut self, _id: WidgetId, _tree: &mut Tree, _event: &UnmountEvent) {
+        self.log.borrow_mut().push(format!("unmount {}", self.tag));
+    }
+}
+
+fn lifecycle(tree: &mut Tree, log: &Log, tag: &'static str) -> WidgetId {
+    let widget = LifecycleWidget {
+        log: log.clone(),
+        tag,
+    };
+    tree.insert(widget, Frame::default())
+}
+
+fn logged(log: &Log) -> Vec<String> {
+    log.borrow().clone()
+}
+
+#[test]
+fn a_tree_is_not_mounted_until_it_has_a_root() {
+    let log = Log::default();
+    let mut tree = Tree::new();
+    let root = lifecycle(&mut tree, &log, "root");
+    let child = lifecycle(&mut tree, &log, "child");
+    tree.add(root, child);
+    assert!(logged(&log).is_empty());
+    assert!(!tree.is_mounted(root));
+
+    tree.set_root(Some(root));
+    assert_eq!(logged(&log), ["mount root", "mount child"]);
+    assert!(tree.is_mounted(root));
+}
+
+#[test]
+fn mounting_goes_parents_first_and_unmounting_children_first() {
+    let log = Log::default();
+    let mut tree = Tree::new();
+    let root = lifecycle(&mut tree, &log, "root");
+    let boxed = lifecycle(&mut tree, &log, "box");
+    let inner = lifecycle(&mut tree, &log, "inner");
+    tree.add(root, boxed);
+    tree.add(boxed, inner);
+    tree.set_root(Some(root));
+    assert_eq!(logged(&log), ["mount root", "mount box", "mount inner"]);
+
+    log.borrow_mut().clear();
+    tree.set_root(None);
+    assert_eq!(
+        logged(&log),
+        ["unmount inner", "unmount box", "unmount root"]
+    );
+}
+
+#[test]
+fn adding_to_a_mounted_widget_mounts_the_new_subtree() {
+    let log = Log::default();
+    let mut tree = Tree::new();
+    let root = lifecycle(&mut tree, &log, "root");
+    tree.set_root(Some(root));
+    log.borrow_mut().clear();
+
+    let boxed = lifecycle(&mut tree, &log, "box");
+    let inner = lifecycle(&mut tree, &log, "inner");
+    tree.add(boxed, inner);
+    tree.add(root, boxed);
+    assert_eq!(logged(&log), ["mount box", "mount inner"]);
+    assert!(tree.is_mounted(boxed));
+}
+
+/// Probes what a lifecycle handler can see.
+#[derive(Default)]
+struct Probe {
+    size: Option<(i32, i32)>,
+    parent: Option<Option<WidgetId>>,
+    was_mounted: Option<bool>,
+}
+
+impl Widget for Probe {
+    fn on_mount(&mut self, id: WidgetId, tree: &mut Tree, _event: &MountEvent) {
+        let frame = tree.frame(id);
+        self.size = Some((frame.width, frame.height));
+    }
+
+    fn on_unmount(&mut self, id: WidgetId, tree: &mut Tree, _event: &UnmountEvent) {
+        self.parent = Some(tree.parent(id));
+        self.was_mounted = Some(tree.is_mounted(id));
+    }
+}
+
+/// An application lays the root out to its terminal before mounting it.
+#[test]
+fn a_mount_handler_sees_a_settled_geometry() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 10));
+    let root = app.context.tree.insert(Container, Frame::default());
+    let probe = app
+        .context
+        .tree
+        .insert_child(root, Probe::default(), Frame::default());
+    app.set_root(Some(root));
+    let probe = app.context.tree.get::<Probe>(probe).unwrap();
+    assert_eq!(probe.size, Some((40, 10)));
+}
+
+#[test]
+fn an_unmount_handler_still_has_its_place() {
+    let (mut tree, root, _) = mounted(0);
+    let probe = tree.insert_child(root, Probe::default(), Frame::default());
+    tree.remove(root, probe);
+    let seen = tree.get::<Probe>(probe).unwrap();
+    assert_eq!(seen.parent, Some(Some(root)));
+    assert_eq!(seen.was_mounted, Some(true));
+    assert!(!tree.is_mounted(probe));
+}
+
+/// Without this it is 0x0 until the next terminal resize, and a dialog
+/// opened at run time paints nothing at all -- silently.
+#[test]
+fn a_widget_added_to_a_running_tree_is_laid_out() {
+    let (mut tree, root, _) = mounted(0);
+    tree.geometry(root).place(0, 0, 40, 10);
+    let child = tree.insert_child(root, Container, Frame::default());
+    let frame = tree.frame(child);
+    assert_eq!((frame.width, frame.height), (40, 10));
+}
+
+/// `layout` hands the parent's size to every unbound child, so laying out at
+/// `add` time would overwrite a size the caller just gave.
+#[test]
+fn adding_to_an_unattached_tree_does_not_touch_the_size() {
+    let mut tree = Tree::new();
+    let parent = tree.insert(Container, frame(0, 0, 10, 10));
+    let child = tree.insert_child(parent, Container, frame(0, 0, 2, 2));
+    let frame = tree.frame(child);
+    assert_eq!((frame.width, frame.height), (2, 2));
+}
+
+#[test]
+fn removing_a_widget_disposes_the_effects_it_registered() {
+    let (mut tree, root, children) = mounted(1);
+    let probe = children[0];
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let (record, width) = (runs.clone(), tree.geometry(probe).width);
+    tree.effect(probe, move || record.borrow_mut().push(width.get()));
+    assert_eq!(runs.borrow().len(), 1);
+
+    tree.remove(root, probe);
+    width.set(width.get() + 7);
+    flush_effects();
+    assert_eq!(runs.borrow().len(), 1);
+}
+
+/// The failure the lifecycle exists for: an effect is eager, so the very
+/// write that detaches the widget queues it, and it fails at the next flush
+/// -- which the application turns into an exit and a re-raise.
+#[test]
+fn an_effect_reading_the_parent_does_not_take_the_application_down() {
+    let (mut tree, root, children) = mounted(1);
+    let probe = children[0];
+    let widths = Rc::new(RefCell::new(Vec::new()));
+    let (record, geometry) = (widths.clone(), tree.geometry(probe));
+    tree.effect(probe, move || {
+        record.borrow_mut().push(geometry.container().width.get());
+    });
+    assert_eq!(widths.borrow().len(), 1);
+
+    tree.remove(root, probe);
+    flush_effects(); // would panic on the orphan without the disposal
+    assert_eq!(widths.borrow().len(), 1);
+}
+
+/// Registers an effect each time it is mounted, recording its width.
+struct Remounting(Rc<RefCell<Vec<i32>>>);
+
+impl Widget for Remounting {
+    fn on_mount(&mut self, id: WidgetId, tree: &mut Tree, _event: &MountEvent) {
+        let (runs, width) = (self.0.clone(), tree.geometry(id).width);
+        tree.effect(id, move || runs.borrow_mut().push(width.get()));
+    }
+}
+
+/// The contract disposal buys: a widget that can be detached declares its
+/// effects on mount, and gets a live set every time it is put back.
+#[test]
+fn effects_registered_on_mount_come_back_when_it_is_mounted_again() {
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let probe = tree.insert_child(root, Remounting(runs.clone()), Frame::default());
+    tree.set_root(Some(root));
+    assert_eq!(runs.borrow().len(), 1);
+
+    tree.remove(root, probe);
+    tree.add(root, probe);
+    assert_eq!(runs.borrow().len(), 2);
+    tree.geometry(probe).width.set(3);
+    flush_effects();
+    assert_eq!(runs.borrow().last(), Some(&3));
+    assert_eq!(tree.focused(), None);
+}
+
+/// Python calls `_mount()` a second time; the nearest public door here is
+/// setting the same root's subtree again through `add`, which is a remount
+/// only after a removal.
+#[test]
+fn mounting_twice_does_nothing_the_second_time() {
+    let log = Log::default();
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let child = lifecycle(&mut tree, &log, "child");
+    tree.add(root, child);
+    tree.set_root(Some(root));
+    // Adding it where it already is detaches and re-adds it: one unmount,
+    // one mount -- never a second mount on top of the first.
+    tree.add(root, child);
+    assert_eq!(
+        logged(&log),
+        ["mount child", "unmount child", "mount child"]
+    );
+}
+
+// -- modal and overlay --------------------------------------------------------
+
+/// A root with a focusable background widget, and a modal dialog ready to be
+/// opened, on an application whose dispatch the tests drive.
+fn modal_app() -> (Application<NoHooks>, WidgetId, WidgetId, WidgetId) {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 10));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(RecordingWidget::default(), frame(0, 0, 40, 10));
+    let behind = tree.insert_child(root, RecordingWidget::default(), frame(0, 0, 40, 10));
+    tree.geometry(behind).can_focus.set(true);
+    let dialog = tree.insert(RecordingWidget::default(), frame(10, 3, 20, 4));
+    tree.geometry(dialog).modal.set(true);
+    app.set_root(Some(root));
+    (app, root, behind, dialog)
+}
+
+/// A focusable field inside `parent`.
+fn field(tree: &mut Tree, parent: WidgetId) -> WidgetId {
+    let field = tree.insert_child(parent, RecordingWidget::default(), Frame::default());
+    tree.geometry(field).can_focus.set(true);
+    field
+}
+
+fn keys(app: &Application<NoHooks>, id: WidgetId) -> Vec<String> {
+    recording(&app.context.tree, id).keys.clone()
+}
+
+fn mice(app: &Application<NoHooks>, id: WidgetId) -> Vec<(i32, i32)> {
+    recording(&app.context.tree, id).mice.clone()
+}
+
+#[test]
+fn a_modal_takes_the_input_when_it_is_mounted() {
+    let (mut app, root, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    assert_eq!(tree.modal(), None);
+    tree.overlay(dialog);
+    assert_eq!(tree.modal(), Some(dialog));
+    tree.remove(root, dialog);
+    assert_eq!(tree.modal(), None);
+}
+
+/// Rendering walks children forwards and hit-testing backwards, so last is
+/// painted over the rest and asked about a click first.
+#[test]
+fn an_overlay_goes_on_top_of_everything() {
+    let (mut app, root, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    tree.overlay(dialog);
+    assert_eq!(tree.children(root).last(), Some(&dialog));
+}
+
+#[test]
+fn keys_do_not_reach_what_is_behind_a_modal() {
+    let (mut app, root, behind, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    tree.focus(behind);
+    let field = field(tree, dialog);
+    tree.overlay(dialog);
+    run_app(&mut app, vec![KeyEvent::new("a").into()]).unwrap();
+    assert_eq!(keys(&app, field), ["a"]);
+    assert!(keys(&app, behind).is_empty());
+    assert!(keys(&app, root).is_empty());
+}
+
+#[test]
+fn an_unhandled_key_does_not_bubble_out_of_a_modal() {
+    let (mut app, root, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let field = field(tree, dialog);
+    recording_mut(tree, field).handles = false;
+    tree.overlay(dialog);
+    run_app(&mut app, vec![KeyEvent::new("a").into()]).unwrap();
+    assert_eq!(
+        (keys(&app, field), keys(&app, dialog)),
+        (vec!["a".to_string()], vec!["a".to_string()])
+    );
+    assert!(keys(&app, root).is_empty());
+}
+
+#[test]
+fn a_modal_with_nothing_focusable_absorbs_the_keys_itself() {
+    let (mut app, _, behind, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    tree.focus(behind);
+    tree.overlay(dialog);
+    assert_eq!(tree.focused(), None);
+    run_app(&mut app, vec![KeyEvent::new("a").into()]).unwrap();
+    assert_eq!(keys(&app, dialog), ["a"]);
+    assert!(keys(&app, behind).is_empty());
+}
+
+#[test]
+fn a_click_outside_a_modal_reaches_nothing() {
+    let (mut app, root, behind, dialog) = modal_app();
+    app.context.tree.overlay(dialog);
+    run_app(&mut app, vec![click(2, 8).into()]).unwrap();
+    assert!(mice(&app, behind).is_empty());
+    assert!(mice(&app, root).is_empty());
+    assert!(mice(&app, dialog).is_empty());
+}
+
+#[test]
+fn a_click_inside_a_modal_arrives_in_its_own_coordinates() {
+    let (mut app, _, behind, dialog) = modal_app();
+    app.context.tree.overlay(dialog);
+    // The dialog sits at 10, 3; screen 12, 4 is its own 2, 1.
+    run_app(&mut app, vec![click(12, 4).into()]).unwrap();
+    assert_eq!(mice(&app, dialog), [(2, 1)]);
+    assert!(mice(&app, behind).is_empty());
+}
+
+#[test]
+fn a_click_reaches_a_modal_nested_below_the_root() {
+    let (mut app, root, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let boxed = tree.insert(RecordingWidget::default(), frame(4, 2, 30, 8));
+    tree.add(root, boxed);
+    tree.geometry(boxed).place(4, 2, 30, 8);
+    tree.add(boxed, dialog);
+    tree.geometry(dialog).place(10, 3, 20, 4);
+    assert!(tree.is_mounted(dialog) && tree.modal() == Some(dialog));
+    // The box at 4, 2 and the dialog at 10, 3 within it: screen 15, 6 is its
+    // own 1, 1.
+    run_app(&mut app, vec![click(15, 6).into()]).unwrap();
+    assert_eq!(mice(&app, dialog), [(1, 1)]);
+}
+
+#[test]
+fn focus_cannot_be_moved_outside_an_active_modal() {
+    let (mut app, _, behind, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let field = field(tree, dialog);
+    tree.overlay(dialog);
+    assert_eq!(tree.focused(), Some(field));
+    assert!(!tree.focus(behind));
+    assert_eq!(tree.focused(), Some(field));
+}
+
+#[test]
+fn tab_stays_inside_the_modal_and_wraps() {
+    let (mut app, _, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let first = field(tree, dialog);
+    let second = field(tree, dialog);
+    tree.overlay(dialog);
+    assert_eq!(tree.focused(), Some(first));
+    assert_eq!(tree.focus_next(false), Some(second));
+    assert_eq!(tree.focus_next(false), Some(first));
+}
+
+#[test]
+fn opening_a_modal_focuses_its_first_field_and_closing_gives_it_back() {
+    let (mut app, root, behind, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let field = field(tree, dialog);
+    tree.focus(behind);
+    assert_eq!(tree.focused(), Some(behind));
+    tree.overlay(dialog);
+    assert_eq!(tree.focused(), Some(field));
+    tree.remove(root, dialog);
+    assert_eq!(tree.focused(), Some(behind));
+}
+
+/// A handler assigned for the mount event, as markup would write it.
+#[test]
+fn a_mount_handler_may_choose_the_field_itself() {
+    let (mut app, _, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let _first = field(tree, dialog);
+    let second = field(tree, dialog);
+    tree.set_handler::<MountEvent>(dialog, move |tree, _event| tree.focus(second));
+    tree.overlay(dialog);
+    assert_eq!(tree.focused(), Some(second));
+}
+
+#[test]
+fn modals_nest_and_unwind_in_order() {
+    let (mut app, root, behind, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let inner = tree.insert(RecordingWidget::default(), frame(1, 1, 5, 2));
+    tree.geometry(inner).modal.set(true);
+    let outer_field = field(tree, dialog);
+    let inner_field = field(tree, inner);
+    tree.focus(behind);
+
+    tree.overlay(dialog);
+    assert_eq!(
+        (tree.modal(), tree.focused()),
+        (Some(dialog), Some(outer_field))
+    );
+    tree.add(dialog, inner);
+    assert_eq!(
+        (tree.modal(), tree.focused()),
+        (Some(inner), Some(inner_field))
+    );
+
+    tree.remove(dialog, inner);
+    assert_eq!(
+        (tree.modal(), tree.focused()),
+        (Some(dialog), Some(outer_field))
+    );
+    tree.remove(root, dialog);
+    assert_eq!((tree.modal(), tree.focused()), (None, Some(behind)));
+}
+
+#[test]
+fn a_modal_carried_off_by_an_ancestor_releases_the_input() {
+    let (mut app, root, _, dialog) = modal_app();
+    let tree = &mut app.context.tree;
+    let boxed = tree.insert_child(root, RecordingWidget::default(), frame(0, 0, 30, 8));
+    tree.add(boxed, dialog);
+    assert_eq!(tree.modal(), Some(dialog));
+    tree.remove(root, boxed);
+    assert_eq!(tree.modal(), None);
+    assert!(!tree.is_mounted(dialog));
+}
+
+#[test]
+#[should_panic(expected = "no root")]
+fn overlay_refuses_when_there_is_no_root() {
+    let mut tree = Tree::new();
+    let widget = tree.insert(Container, Frame::default());
+    tree.overlay(widget);
 }
