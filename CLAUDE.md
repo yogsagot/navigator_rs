@@ -110,6 +110,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   stay typeless in Rust, since the generated field needs a `Reactive<T>` -- the generator must infer `T` from the
   literal or the language must spell it; undecided until navml's generator is ported. Add a per-widget
   field table only if errors must point at the `.nml` line rather than the generated file.
+- The `.nml` parser is `navml::parser` (`parse(text, filename)`, `parse_file`, `imports_of`), its one error
+  `navml::MarkupError` (`file:line: message`; line 0 only when the file cannot be read). It resolves nothing a
+  document names -- every check a document can fail on its own is the parser's, every check needing what an imported
+  component is belongs to the generator -- and it uses only std and navkit's `parse_value` (for `style_property`), so a
+  `build.rs` can run it. Python's lexical rules hold (spaces only; a line continues only inside brackets, and a string
+  closes on its line; `#` is a comment before a space, an end of line or `:`; `#:` runs become `doc`). The import
+  block is Rust `use` lines (a glob, a reserved name and a missing `;` are refused; groups, `self`, `as`, `as _`
+  read). Python checks expressions with `ast`; no allowed crate parses Rust, so `check_expression`/`check_statement`
+  tokenise them and refuse what a document can get wrong alone: brackets closed by the wrong kind, an open string, a
+  dangling operator at either end, a top-level `;` (a handler is one statement), and any `//` or `/*` comment, which
+  would swallow what the generator writes after the value on its line. Anything subtler is rustc's, at the cited line.
 - navml's two halves (Python's import hook, `navml/_merge.py`, rebases the hand-written class onto the generated
   one) are joined by **composition**: the generated `<name>_nml.rs`, `include!`d as its own module (`mod button_nml`
   inside `button.rs`, re-exporting `ButtonMarkup`), declares
@@ -186,7 +197,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `8e7875cee` "No metaclass rule". Next: `38cac9a3d` "Parser specs and parser".
+Last ported Python commit: `38cac9a3d` "Parser specs and parser". Next: `17e30a1f7` "Parser specs and parser".
 
 ## Commands
 
@@ -197,7 +208,7 @@ Last ported Python commit: `8e7875cee` "No metaclass rule". Next: `38cac9a3d` "P
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
   navigator/styles/themes`; `--dump ONE.PAL` prints one palette's decoded slots instead; `--names path/to/DN.DNR` re-derives the entry table
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;
-  navigator's: `cargo test -p navigator-fm`; navml's (Python's `test_navml.py`): `cargo test -p navml`
+  navigator's: `cargo test -p navigator-fm`; navml's (Python's `test_navml.py`, `test_nml_parser.py`): `cargo test -p navml`
 
 ## Testing
 

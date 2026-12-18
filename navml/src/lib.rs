@@ -51,7 +51,11 @@
 //! Nothing here depends on the file manager, and nothing in navkit depends on
 //! this.
 
+pub mod errors;
+pub mod parser;
 pub mod widgets;
+
+pub use errors::MarkupError;
 
 pub use navkit::reactive::{Computed, Reactive, computed, effect, reactive};
 pub use navkit::{Frame, Tree, Widget, WidgetId};

@@ -26,6 +26,7 @@ use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::testing::awaited;
 use navkit::{Container, Frame, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId, handled};
+use navml::parser::imports_of;
 use navml::widgets::button::ClickEvent;
 use navml::widgets::dialog::DialogEvents;
 use navml::widgets::{Button, Dialog, FramedButton, Label, Spacer};
@@ -201,13 +202,19 @@ fn widget_file(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// The `use` statements a document opens with, which end at its root block.
-fn imports_of_markup(source: &str) -> Vec<String> {
-    source
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .take_while(|line| line.starts_with("use "))
-        .map(|line| line.trim().to_string())
+/// The `use` lines a document opens with, which end at its root block.
+///
+/// Through the parser rather than a miniature of it kept here: `imports_of`
+/// exists because a build has to order a cold build by the import graph
+/// without compiling anything, and a document's lines are what that reads.
+fn imports_of_markup(component: &str) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/widgets")
+        .join(format!("{component}.nml"));
+    imports_of(&path)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .into_iter()
+        .map(|line| line.source)
         .collect()
 }
 
@@ -227,7 +234,7 @@ fn imports_of_generated(source: &str) -> Vec<String> {
 #[test]
 fn the_markup_imports_what_its_generated_half_imports() {
     for component in MARKUP_HALVES {
-        let markup = imports_of_markup(&widget_file(&format!("{component}.nml")));
+        let markup = imports_of_markup(component);
         let generated = imports_of_generated(&widget_file(&format!("{component}_nml.rs")));
         assert_eq!(markup, generated, "{component}");
     }
