@@ -129,7 +129,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `040273091` "Import rules". Next: `8d75c0f44` "Event rules".
+Last ported Python commit: `8d75c0f44` "Event rules". Next: `bffac3b12` "Event rules".
 
 ## Commands
 
