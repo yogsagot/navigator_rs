@@ -11,47 +11,96 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use navkit::reactive::{Computed, Reactive, effect};
-use navkit::style::{BLACK, CYAN};
-use navkit::stylesheet::{Stylesheet, Value, parse_source, register_property};
+use navkit::stylesheet::{
+    Source, Stylesheet, StylesheetError, Value, parse_value, read, register_property,
+};
 use navkit::widget::Geometry;
 use navkit::{
     AppContext, Application, Frame, Hooks, KeyEvent, MouseAction, MouseButton, MouseEvent, Style,
     Surface, Tree, Widget, WidgetId,
 };
 
-/// The colour scheme.  Everything the screen looks like is in there rather
-/// than spread through the `render` methods.
-///
-/// It lives in this crate's `styles` directory, a directory rather than a
-/// single file because a theme is nothing more than another `.nss` loaded
-/// after the default one, so that is also where one would be dropped.
+/// What the screens are made of: the rules, in terms of variables it does
+/// not define.  It does not parse on its own; a palette always follows it.
 ///
 /// Compiled into the binary, so `nav` needs no file beside it at run time and
 /// an installed copy carries its scheme -- what Python needed a package and
-/// `importlib.resources` for.  A
-/// user theme joins it rather than replacing it -- `read(&[scheme, theme])`
-/// -- so a two-line file can retheme the whole application by redefining the
-/// variables the rules already use.
+/// `importlib.resources` for.
 const SCHEME: &str = include_str!("../styles/navigator.nss");
 
-/// Where [`SCHEME`] comes from, for reading it together with a theme.
-#[cfg(test)]
-const SCHEME_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/styles/navigator.nss");
+// The palettes, one per colour scheme, each defining every variable the sheet
+// above reads.  They are DOS Navigator's own `COLORS/*.PAL` files decoded by
+// `tools/palconv`, so retheming is picking one rather than writing one.
+include!(concat!(env!("OUT_DIR"), "/themes.rs"));
 
-/// The Navigator scheme, parsed.
+/// The scheme DOS Navigator itself starts in -- `DEFAULT.PAL`.
+const DEFAULT_THEME: &str = "default";
+
+/// Every theme that can be asked for by name, sorted.
+fn theme_names() -> Vec<&'static str> {
+    THEMES.iter().map(|(name, _)| *name).collect()
+}
+
+/// The rules, with `theme`'s palette merged over them, then `extra`.
+///
+/// Merged rather than concatenated: the palette is only variable
+/// definitions, and those resolve across sheets before any rule is read, so a
+/// palette needs no rules of its own and cannot accidentally out-specify one.
+/// `extra` is anything [`read`] accepts, loaded last -- a sheet of one's own.
 ///
 /// `border` is not a field of `Style` -- a box-drawing character set is an
 /// input to a drawing operation, not an appearance a cell can carry -- so the
 /// widget that reads it has to declare it before a sheet may name it.
-fn scheme() -> Stylesheet {
+fn load_scheme(theme: &str, extra: &[Source<'_>]) -> Result<Stylesheet, String> {
+    let Some((_, palette)) = THEMES.iter().find(|(name, _)| *name == theme) else {
+        return Err(format!(
+            "no theme '{theme}'; there is {}",
+            theme_names().join(", ")
+        ));
+    };
     register_property(&["border"]);
-    parse_source(SCHEME, "navigator.nss", 0).expect("the built-in scheme parses")
+    let theme_file = format!("themes/{theme}.nss");
+    let mut sources = vec![
+        Source::Text {
+            name: "navigator.nss",
+            text: SCHEME,
+        },
+        Source::Text {
+            name: &theme_file,
+            text: palette,
+        },
+    ];
+    sources.extend_from_slice(extra);
+    read(&sources).map_err(|error| error.to_string())
 }
 
-/// What the buffer is cleared to before the tree paints over it.  Kept as a
-/// value because the application clears the screen before any widget is
-/// consulted.
-const DESKTOP: Style = Style::new(CYAN, BLACK);
+/// The default scheme, as a desktop that asks for no theme gets it.
+#[cfg(test)]
+fn scheme() -> Stylesheet {
+    load_scheme(DEFAULT_THEME, &[]).expect("the built-in scheme parses")
+}
+
+/// What the buffer is cleared to before the tree paints over it.
+///
+/// Read out of the scheme's variables rather than resolved against a widget,
+/// because the application clears the screen before any widget exists to ask.
+fn desktop_style(scheme: &Stylesheet) -> Result<Style, StylesheetError> {
+    let color = |key: &str, variable: &str| {
+        let text = scheme
+            .variables
+            .get(variable)
+            .map_or("default", String::as_str);
+        match parse_value(key, text, &scheme.variables, 0, "<desktop>")? {
+            Value::Color(color) => Ok(color),
+            _ => unreachable!("a colour field parses to a colour"),
+        }
+    };
+    Ok(Style {
+        fg: color("fg", "desktop-fg")?,
+        bg: color("bg", "desktop-bg")?,
+        ..Style::default()
+    })
+}
 
 const MENU_ITEMS: [&str; 5] = ["Left", "Files", "Commands", "Options", "Right"];
 const FUNCTION_KEYS: [&str; 10] = [
@@ -470,7 +519,7 @@ struct Manager {
 
 impl Manager {
     /// Build the desktop in `tree` and return its id.
-    fn build(tree: &mut Tree, left: PathBuf, right: PathBuf) -> WidgetId {
+    fn build(tree: &mut Tree, left: PathBuf, right: PathBuf, scheme: Stylesheet) -> WidgetId {
         let menu = tree.insert_with(Frame::default(), |geometry| MenuBar { geometry });
         let left = tree.insert_with(Frame::default(), |geometry| Panel::new(left, geometry));
         let right = tree.insert_with(Frame::default(), |geometry| Panel::new(right, geometry));
@@ -491,7 +540,7 @@ impl Manager {
         let id = tree.insert(manager, Frame::default());
         // The desktop brings its own look, so the tree is styled with or
         // without an application around it.
-        tree.geometry(id).set_stylesheet(scheme());
+        tree.geometry(id).set_stylesheet(scheme);
         for child in [menu, left, right, keybar] {
             tree.add(id, child);
         }
@@ -560,16 +609,20 @@ struct Navigator {
 impl Navigator {
     /// The application, both panels built, titled and coloured; callers may
     /// still change its terminal.
-    fn application(left: PathBuf, right: PathBuf) -> Application<Navigator> {
+    fn application(
+        left: PathBuf,
+        right: PathBuf,
+        scheme: Stylesheet,
+    ) -> Result<Application<Navigator>, StylesheetError> {
         let mut application = Application::new(Navigator {
             manager: WidgetId::default(),
         })
         .with_title("Navigator")
-        .with_background(DESKTOP);
-        let manager = Manager::build(&mut application.context.tree, left, right);
+        .with_background(desktop_style(&scheme)?);
+        let manager = Manager::build(&mut application.context.tree, left, right, scheme);
         application.hooks.manager = manager;
         application.set_root(Some(manager));
-        application
+        Ok(application)
     }
 
     /// The desktop: a copy of its handles.
@@ -664,17 +717,104 @@ fn resolve(argument: &str) -> PathBuf {
         .unwrap_or(path)
 }
 
+const USAGE: &str = "usage: nav [-h] [--theme NAME] [--list-themes] [left] [right]";
+
+const HELP: &str = "\
+Navigator -- a recreation of DOS Navigator for POSIX terminals.
+
+positional arguments:
+  left           the directory the left panel opens
+  right          the directory the right panel opens
+
+options:
+  -h, --help     show this help message and exit
+  --theme NAME   a colour scheme from navigator/styles/themes (default: default)
+  --list-themes  print the theme names and exit";
+
+/// What the command line asked for.
+#[derive(Debug, Default, PartialEq)]
+struct Arguments {
+    left: Option<String>,
+    right: Option<String>,
+    theme: Option<String>,
+    list_themes: bool,
+    help: bool,
+}
+
+/// Read the command line, as Python's argparse did: options may come before,
+/// between or after the two directories, and `--theme=NAME` is `--theme NAME`.
+fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
+    let mut parsed = Arguments::default();
+    let mut positional = Vec::new();
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "-h" | "--help" => parsed.help = true,
+            "--list-themes" => parsed.list_themes = true,
+            "--theme" => match rest.next() {
+                Some(theme) => parsed.theme = Some(theme.clone()),
+                None => return Err("argument --theme: expected one argument".to_string()),
+            },
+            "--" => positional.extend(rest.by_ref().cloned()),
+            option if option.starts_with("--theme=") => {
+                parsed.theme = Some(option["--theme=".len()..].to_string());
+            }
+            option if option.starts_with('-') && option.len() > 1 => {
+                return Err(format!("unrecognized arguments: {option}"));
+            }
+            _ => positional.push(argument.clone()),
+        }
+    }
+    if positional.len() > 2 {
+        return Err(format!(
+            "unrecognized arguments: {}",
+            positional[2..].join(" ")
+        ));
+    }
+    let mut positional = positional.into_iter();
+    parsed.left = positional.next();
+    parsed.right = positional.next();
+    Ok(parsed)
+}
+
+/// Report a command-line mistake the way argparse does, with status 2.
+fn usage_error(message: &str) -> ExitCode {
+    eprintln!("{USAGE}\nnav: error: {message}");
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let left = match arguments.first() {
+    let arguments = match parse_arguments(&arguments) {
+        Ok(arguments) => arguments,
+        Err(message) => return usage_error(&message),
+    };
+    if arguments.help {
+        println!("{USAGE}\n\n{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    if arguments.list_themes {
+        println!("{}", theme_names().join("\n"));
+        return ExitCode::SUCCESS;
+    }
+    let scheme = match load_scheme(arguments.theme.as_deref().unwrap_or(DEFAULT_THEME), &[]) {
+        Ok(scheme) => scheme,
+        Err(message) => return usage_error(&message),
+    };
+
+    let left = match &arguments.left {
         Some(argument) => resolve(argument),
         None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
     };
     let right = arguments
-        .get(1)
-        .map_or_else(|| left.clone(), |argument| resolve(argument));
+        .right
+        .as_deref()
+        .map_or_else(|| left.clone(), resolve);
 
-    match Navigator::application(left, right).run() {
+    let outcome = Navigator::application(left, right, scheme)
+        .map_err(|error| error.to_string())
+        .and_then(|mut application| application.run().map_err(|error| error.to_string()));
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("nav: {error}");

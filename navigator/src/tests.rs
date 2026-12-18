@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use navkit::events::{MouseAction, MouseButton};
-use navkit::style::{DEFAULT_STYLE, LIGHT_CYAN, RED};
-use navkit::stylesheet::{Source, Value, read};
+use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
+use navkit::stylesheet::{Source, Value};
 use navkit::testing::{FakeTerminal, key, run_app, settle};
 use navkit::widget::Geometry;
 use navkit::{
@@ -18,7 +18,10 @@ use navkit::{
 };
 use tempfile::TempDir;
 
-use super::{DirEntry, Manager, Navigator, Panel, SCHEME_PATH, scheme};
+use super::{
+    DirEntry, Manager, Navigator, Panel, desktop_style, load_scheme, parse_arguments, scheme,
+    theme_names,
+};
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -96,7 +99,8 @@ fn painted(panel: &Panel, geometry: Geometry) -> ScreenBuffer {
 
 /// A Navigator on an 80x24 fake terminal, both panels showing `path`.
 fn navigator(path: &Path) -> Application<Navigator> {
-    Navigator::application(path.to_path_buf(), path.to_path_buf())
+    Navigator::application(path.to_path_buf(), path.to_path_buf(), scheme())
+        .unwrap()
         .with_terminal(FakeTerminal::new(80, 24))
 }
 
@@ -307,7 +311,7 @@ fn reload_picks_up_new_files() {
 /// A desktop on the current directory, laid out to `width` x `height`.
 fn laid_out_manager(width: i32, height: i32) -> (Tree, Manager, WidgetId) {
     let mut tree = Tree::new();
-    let id = Manager::build(&mut tree, PathBuf::from("."), PathBuf::from("."));
+    let id = Manager::build(&mut tree, PathBuf::from("."), PathBuf::from("."), scheme());
     tree.layout(id, width, height);
     let manager = *tree.get::<Manager>(id).unwrap();
     (tree, manager, id)
@@ -477,15 +481,15 @@ fn the_wheel_scrolls_the_panel_under_the_pointer() {
     assert_eq!(left(&app).cursor.get(), 3);
 }
 
-/// The scheme read from its file, with `theme` loaded after it.
+/// The default scheme, with `theme` loaded after it.
 fn with_theme(theme: &str) -> navkit::Stylesheet {
-    read(&[
-        Path::new(SCHEME_PATH).into(),
-        Source::Text {
+    load_scheme(
+        "default",
+        &[Source::Text {
             name: "theme.nss",
             text: theme,
-        },
-    ])
+        }],
+    )
     .unwrap()
 }
 
@@ -497,9 +501,12 @@ fn the_scheme_drives_the_panel_rather_than_decorating_it() {
     // a single rule.
     let (_directory, root) = fixture();
     let (panel, geometry) = panel(&root);
-    assert_eq!(geometry.style.get().fg, Some(LIGHT_CYAN)); // from $panel-fg
-    // A theme is a second sheet loaded after the first, redefining a variable
-    // its rules already use -- no rule here is repeated or overridden.
+    // $panel-fg, out of themes/default.nss: entry 85 of DEFAULT.PAL is $87,
+    // light gray on dark gray.
+    assert_eq!(geometry.style.get().fg, Some(LIGHT_GRAY));
+    // A theme is a further sheet loaded after the others, redefining a
+    // variable the rules already use -- no rule here is repeated or
+    // overridden.
     geometry.set_stylesheet(with_theme("$panel-fg: red;"));
     assert_eq!(geometry.style.get().fg, Some(RED));
     let buffer = painted(&panel, geometry);
@@ -522,4 +529,103 @@ fn the_border_comes_from_the_sheet_not_from_active() {
         Some(Value::Keyword("single".to_string()))
     );
     assert!(row(&painted(&panel, geometry), 0).starts_with('┌'));
+}
+
+// The themes are generated from DOS Navigator's `.PAL` palettes by
+// tools/palconv, and the sheet they complete defines no variable of its own.
+// So the two halves have to be checked against each other: renaming a
+// variable in navigator.nss without regenerating leaves a theme that no
+// longer parses, and the failure would otherwise surface only when someone
+// asked for it.
+
+/// A desktop on `path` in `theme`, laid out at 80x24 and painted.
+fn themed_desktop(path: &Path, theme: &str) -> (Tree, Manager) {
+    let mut tree = Tree::new();
+    let id = Manager::build(
+        &mut tree,
+        path.to_path_buf(),
+        path.to_path_buf(),
+        load_scheme(theme, &[]).unwrap_or_else(|error| panic!("{theme}: {error}")),
+    );
+    tree.layout(id, 80, 24);
+    let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+    tree.render_tree(id, &mut buffer);
+    let manager = *tree.get::<Manager>(id).unwrap();
+    (tree, manager)
+}
+
+#[test]
+fn every_theme_completes_the_scheme() {
+    // Each theme must define every variable the rules read, and paint.
+    let (_directory, root) = fixture();
+    assert!(theme_names().contains(&"default"));
+    for theme in theme_names() {
+        let (tree, manager) = themed_desktop(&root, theme);
+        let style = tree.frame(manager.left).style;
+        assert!(style.fg.is_some() && style.bg.is_some(), "{theme}");
+    }
+}
+
+#[test]
+fn no_theme_asks_for_bold() {
+    // A DOS attribute has no bold bit: intensity is which of the sixteen.
+    // Saying `bold` as well would double-brighten on terminals that render it
+    // as bright, so a theme that acquires one is a transcription mistake.
+    let (_directory, root) = fixture();
+    for theme in theme_names() {
+        let (tree, manager) = themed_desktop(&root, theme);
+        let (panel, menu, keybar) = (
+            tree.geometry(manager.left),
+            tree.geometry(manager.menu),
+            tree.geometry(manager.keybar),
+        );
+        let styles = [
+            panel.style.get(),
+            panel.part_style("title", &[], &[]),
+            panel.part_style("row", &["directory"], &[]),
+            panel.part_style("row", &[], &[("selected", true)]),
+            menu.style.get(),
+            menu.part_style("hotkey", &[], &[]),
+            keybar.part_style("number", &[], &[]),
+        ];
+        assert!(!styles.iter().any(|style| style.bold), "{theme}");
+    }
+}
+
+#[test]
+fn an_unknown_theme_is_refused_with_the_choices() {
+    let error = load_scheme("nope", &[]).expect_err("no such theme");
+    assert!(error.contains("no theme 'nope'"), "{error}");
+    assert!(error.contains("default"), "{error}");
+}
+
+#[test]
+fn the_desktop_is_cleared_in_the_palettes_colours() {
+    // DEFAULT.PAL entry 1 is $71: blue on light gray.
+    let style = desktop_style(&scheme()).unwrap();
+    assert_eq!((style.fg, style.bg), (Some(BLUE), Some(LIGHT_GRAY)));
+}
+
+#[test]
+fn the_command_line_reads_like_argparse() {
+    let arguments = |line: &[&str]| {
+        parse_arguments(&line.iter().map(|word| word.to_string()).collect::<Vec<_>>())
+    };
+    let parsed = arguments(&["/a", "--theme", "norton", "/b"]).unwrap();
+    assert_eq!(
+        (
+            parsed.left.as_deref(),
+            parsed.right.as_deref(),
+            parsed.theme.as_deref()
+        ),
+        (Some("/a"), Some("/b"), Some("norton"))
+    );
+    assert_eq!(
+        arguments(&["--theme=vax"]).unwrap().theme.as_deref(),
+        Some("vax")
+    );
+    assert!(arguments(&["--list-themes"]).unwrap().list_themes);
+    assert!(arguments(&["--theme"]).is_err());
+    assert!(arguments(&["--colour"]).is_err());
+    assert!(arguments(&["a", "b", "c"]).is_err());
 }

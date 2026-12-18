@@ -1,0 +1,9 @@
+[package]
+name = "palconv"
+description = "Convert DOS Navigator .PAL colour palettes into navkit .nss sheets."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
