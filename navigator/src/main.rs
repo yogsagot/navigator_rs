@@ -19,18 +19,22 @@ use navkit::{
     Surface, Tree, Widget, WidgetId,
 };
 
-/// The colour scheme, beside this crate's sources.  Everything the screen
-/// looks like is in there rather than spread through the `render` methods.
+/// The colour scheme.  Everything the screen looks like is in there rather
+/// than spread through the `render` methods.
+///
+/// It lives in `data/styles`, a directory rather than a single file because a
+/// theme is nothing more than another `.nss` loaded after the default one, so
+/// that is also where one would be dropped.
 ///
 /// Compiled into the binary, so `nav` needs no file beside it at run time.  A
 /// user theme joins it rather than replacing it -- `read(&[scheme, theme])`
 /// -- so a two-line file can retheme the whole application by redefining the
 /// variables the rules already use.
-const SCHEME: &str = include_str!("../navigator.nss");
+const SCHEME: &str = include_str!("../data/styles/navigator.nss");
 
 /// Where [`SCHEME`] comes from, for reading it together with a theme.
 #[cfg(test)]
-const SCHEME_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/navigator.nss");
+const SCHEME_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/styles/navigator.nss");
 
 /// The Navigator scheme, parsed.
 ///

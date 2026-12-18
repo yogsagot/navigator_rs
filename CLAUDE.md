@@ -26,7 +26,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `f72442683` "nav ported to style engine, navigator.nss file". Next: `f73e9567d` "nav ported to style engine, navigator.nss file" (moves the file).
+Last ported Python commit: `f73e9567d` "nav ported to style engine, navigator.nss file" (moved to data/styles). Next: `9e640db05` "nav ported to style engine, navigator.nss file".
 
 ## Commands
 
