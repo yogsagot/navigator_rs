@@ -11,7 +11,14 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Tree, Widget, WidgetId};
 
-include!("button_nml.rs");
+/// The markup half, generated from `button.nml`.  Its own module, as Python's
+/// `button_nml.py` is, so the document's `use` lines -- copied into it verbatim
+/// -- cannot collide with this file's.
+mod button_nml {
+    include!("button_nml.rs");
+}
+
+pub use button_nml::ButtonMarkup;
 
 /// A pressable box.
 pub struct Button {

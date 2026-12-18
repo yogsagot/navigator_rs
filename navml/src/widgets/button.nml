@@ -1,4 +1,6 @@
-Button(Widget):
+use crate::widgets::label::Label;
+
+Button:
     property text: ""
 
     Label:

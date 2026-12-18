@@ -64,7 +64,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   literal or the language must spell it; undecided until navml's generator is ported. Add a per-widget
   field table only if errors must point at the `.nml` line rather than the generated file.
 - navml's two halves (Python's import hook, `navml/_merge.py`, rebases the hand-written class onto the generated
-  one) are joined by **composition**: the generated `<name>_nml.rs`, `include!`d into the component's module, declares
+  one) are joined by **composition**: the generated `<name>_nml.rs`, `include!`d as its own module (`mod button_nml`
+  inside `button.rs`, re-exporting `ButtonMarkup`), declares
   `<Name>Markup` -- the declared properties, child ids, the component's `Geometry`, `TYPE_NAMES`, a `build(tree, id,
   geometry)` that makes and binds the children under `id`, and a size-only `layout`; the hand-written `<name>.rs` owns
   `struct <Name> { markup: <Name>Markup, .. }`, `Deref`s to it, implements `Widget` (delegating `layout`, returning
@@ -73,7 +74,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   derived component's markup part embeds the base *component* (`FramedButtonMarkup { base: Button, .. }`), so the
   base's tree is built first and `TYPE_NAMES` lists both; inherited behaviour is called through `base` explicitly.
   Components are made with `Tree::insert_building` (the node exists, widget-less, while `build` runs). Every component
-  offers `insert(tree, frame)`. Python's guards and loader have no counterpart -- each failure is a compile error --
+  offers `insert(tree, frame)`. A document opens with Rust `use` lines (`use crate::widgets::label::Label;`), copied
+  into the generated module verbatim -- its own module, so they cannot collide with the hand-written half's -- and
+  writes a bare `Button:` to extend `Widget`; the generator binds no names of its own (full `::navkit::` paths, where
+  Python underscores `_bind`, `_Widget`), so there is no reserved word. Tests check the two halves' imports agree and
+  every `// x.nml:N` reference lands on a real line. Python's lazy re-exports have no counterpart. Python's guards
+  and loader have no counterpart -- each failure is a compile error --
   and a component cannot change shape without its hand-written half changing. Generated code spells paths in full so
   it cannot collide with the including module's `use`s; `parent` in a child block resolves statically to the
   component. The `*_nml.rs` are hand-written stand-ins until the generator exists; a test checks each ships beside its
@@ -123,7 +129,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `67f67eba9` "Import rules". Next: `040273091` "Import rules".
+Last ported Python commit: `040273091` "Import rules". Next: `8d75c0f44` "Event rules".
 
 ## Commands
 

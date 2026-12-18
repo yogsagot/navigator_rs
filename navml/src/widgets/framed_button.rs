@@ -11,7 +11,13 @@ use navkit::{Frame, Tree, Widget, WidgetId};
 
 use crate::widgets::Button;
 
-include!("framed_button_nml.rs");
+/// The markup half, generated from `framed_button.nml`, in its own module;
+/// see `button.rs`.
+mod framed_button_nml {
+    include!("framed_button_nml.rs");
+}
+
+pub use framed_button_nml::FramedButtonMarkup;
 
 /// A button that draws a frame around itself.
 pub struct FramedButton {

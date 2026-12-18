@@ -4,7 +4,11 @@
 // rebuild.
 //
 // (Written by hand until the parser and the code generator exist, as a
-// stand-in for what build.rs will emit.)
+// stand-in for what build.rs will emit.)  The document's `use` lines are
+// copied verbatim; see `button_nml.rs`.
+
+use crate::widgets::button::Button; // framed_button.nml:1
+use crate::widgets::label::Label; // framed_button.nml:2
 
 /// What `framed_button.nml` declares, on top of the [`Button`] it derives
 /// from.
@@ -12,15 +16,15 @@
 /// The base is itself a component with two halves, so it is embedded whole
 /// and built first: the deref chain runs to `Button` and on to `ButtonMarkup`.
 pub struct FramedButtonMarkup {
-    pub base: crate::widgets::Button,
-    pub hint_text: ::navkit::reactive::Reactive<String>, // framed_button.nml:2
-    pub hint: ::navkit::WidgetId, // framed_button.nml:4
+    pub base: Button,
+    pub hint_text: ::navkit::reactive::Reactive<String>, // framed_button.nml:5
+    pub hint: ::navkit::WidgetId, // framed_button.nml:7
 }
 
 impl ::std::ops::Deref for FramedButtonMarkup {
-    type Target = crate::widgets::Button;
+    type Target = Button;
 
-    fn deref(&self) -> &crate::widgets::Button {
+    fn deref(&self) -> &Button {
         &self.base
     }
 }
@@ -35,22 +39,22 @@ impl FramedButtonMarkup {
     pub fn build(
         tree: &mut ::navkit::Tree,
         id: ::navkit::WidgetId,
-        base: crate::widgets::Button,
+        base: Button,
     ) -> FramedButtonMarkup {
         let geometry = base.geometry;
         let hint_text =
-            ::navkit::reactive::Reactive::new("[enter]".to_string()).named("FramedButton.hint_text"); // framed_button.nml:2
+            ::navkit::reactive::Reactive::new("[enter]".to_string()).named("FramedButton.hint_text"); // framed_button.nml:5
 
-        let hint = crate::widgets::Label::insert(tree, ::navkit::Frame::default()); // framed_button.nml:4
+        let hint = Label::insert(tree, ::navkit::Frame::default()); // framed_button.nml:7
         tree.add(id, hint);
         let hint_geometry = tree.geometry(hint);
-        let hint_widget = tree.get::<crate::widgets::Label>(hint).expect("a Label");
-        hint_geometry.x.set(1); // framed_button.nml:6
-        hint_geometry.y.set(1); // framed_button.nml:7
-        hint_geometry.width.bind(move || (geometry.width.get() - 2).max(0)); // framed_button.nml:8
-        hint_geometry.height.set(1); // framed_button.nml:9
-        hint_widget.text.bind(move || hint_text.get()); // framed_button.nml:10
-        hint_widget.align.set("right".to_string()); // framed_button.nml:11
+        let hint_widget = tree.get::<Label>(hint).expect("a Label");
+        hint_geometry.x.set(1); // framed_button.nml:9
+        hint_geometry.y.set(1); // framed_button.nml:10
+        hint_geometry.width.bind(move || (geometry.width.get() - 2).max(0)); // framed_button.nml:11
+        hint_geometry.height.set(1); // framed_button.nml:12
+        hint_widget.text.bind(move || hint_text.get()); // framed_button.nml:13
+        hint_widget.align.set("right".to_string()); // framed_button.nml:14
 
         FramedButtonMarkup {
             base,

@@ -4,8 +4,9 @@
 //
 // (Until the parser and the code generator exist this file is written by hand,
 // as a stand-in for what build.rs will emit.  Its *shape* is the contract.)
-// Paths are spelled in full because the file is `include!`d into a module
-// whose own `use` lines it must not collide with.
+// Everything the generator needs for itself is spelled as a full `::navkit::`
+// path, so it binds no name a document's own `use` lines could collide with:
+// there is no reserved word.
 
 /// What `label.nml` declares.
 pub struct LabelMarkup {

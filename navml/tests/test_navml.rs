@@ -7,6 +7,10 @@
 //! does not have: there each of those failures is a compile error.  What
 //! remains is what the join has to produce, and that is pinned here.
 //!
+//! Python's tests that the package re-exports lazily have no counterpart: a
+//! `pub use` costs nothing at run time and nothing loads a component but the
+//! code that uses it.
+//!
 //! The four components under `navml::widgets` are one per shape: `Spacer` is
 //! Rust alone, `Label` is markup alone, `Button` is both, and `FramedButton`
 //! is both *and* derived from a component that is itself both.
@@ -175,6 +179,92 @@ fn a_framed_button_paints_its_frame_under_both_levels_children() {
             "└──────────────────┘",
         ]
     );
+}
+
+// -- what a document imports, and what the generator supplies ---------------
+
+const MARKUP_HALVES: [&str; 3] = ["label", "button", "framed_button"];
+
+fn widget_file(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/widgets")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The `use` statements a document opens with, which end at its root block.
+fn imports_of_markup(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take_while(|line| line.starts_with("use "))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+/// Every `use` statement of a generated half, its trailing `// x.nml:N`
+/// reference dropped.
+fn imports_of_generated(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter(|line| line.starts_with("use "))
+        .map(|line| line.split(" //").next().unwrap().trim().to_string())
+        .collect()
+}
+
+/// The two halves must not drift while the generator is a stand-in: a
+/// document's `use` lines are copied into the generated half verbatim, and
+/// those are all the generated half has.
+#[test]
+fn the_markup_imports_what_its_generated_half_imports() {
+    for component in MARKUP_HALVES {
+        let markup = imports_of_markup(&widget_file(&format!("{component}.nml")));
+        let generated = imports_of_generated(&widget_file(&format!("{component}_nml.rs")));
+        assert_eq!(markup, generated, "{component}");
+    }
+}
+
+/// So that a document may import any name at all -- there is no reserved
+/// word.  Python underscores what its generator imports for itself; here the
+/// generator imports nothing, spelling `::navkit::` paths in full, and a bare
+/// `Label:` head is what asks for `Widget` -- markup never names it.
+#[test]
+fn the_generator_s_machinery_binds_no_names() {
+    for component in MARKUP_HALVES {
+        let generated = widget_file(&format!("{component}_nml.rs"));
+        assert!(generated.contains("::navkit::"), "{component}");
+        for line in imports_of_generated(&generated) {
+            assert!(!line.contains("navkit"), "{component}: {line}");
+        }
+    }
+}
+
+/// The trailing `// button.nml:12` is how a reader gets back to the markup.
+/// It is also the thing an edit to the markup silently invalidates, which is
+/// why it is checked rather than trusted.
+#[test]
+fn every_markup_line_reference_points_at_a_real_line() {
+    for component in MARKUP_HALVES {
+        let markup = widget_file(&format!("{component}.nml"));
+        let lines: Vec<&str> = markup.lines().collect();
+        let generated = widget_file(&format!("{component}_nml.rs"));
+        let marker = format!("// {component}.nml:");
+        let mut found = 0;
+        for reference in generated.split(&marker).skip(1) {
+            let digits: String = reference.chars().take_while(char::is_ascii_digit).collect();
+            let number: usize = digits.parse().unwrap();
+            assert!(
+                (1..=lines.len()).contains(&number),
+                "{component}.nml:{number} does not exist"
+            );
+            assert!(
+                !lines[number - 1].trim().is_empty(),
+                "{component}.nml:{number} is blank"
+            );
+            found += 1;
+        }
+        assert!(found > 0, "{component}: no markup references at all");
+    }
 }
 
 // -- shipping ---------------------------------------------------------------

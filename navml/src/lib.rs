@@ -12,8 +12,15 @@
 //! | markup only | `label.nml`, `label_nml.rs`             | generated whole: `LabelMarkup` and `Label`       |
 //! | both        | `button.nml`, `button_nml.rs`, `button.rs` | `button.rs`'s `Button`, embedding `ButtonMarkup` |
 //!
-//! The generated half is `include!`d into the module it belongs to, so both
-//! halves are one module.  It declares `<Name>Markup`: the properties the
+//! A document says where its types come from with `use` lines above its root
+//! block, copied into the generated half verbatim, and writes a bare
+//! `Button:` to extend `Widget` -- `FramedButton(Button):` names a type it
+//! imported.  The generated half is its own module (`button_nml`, inside
+//! `button.rs`, as Python's `button_nml.py` is), so those lines cannot collide
+//! with the hand-written half's; and what the generator needs for itself is
+//! spelled as full `::navkit::` paths, so it binds no name at all and a
+//! document may import anything -- Python's underscored `_bind`, `_Widget`.
+//! The generated half declares `<Name>Markup`: the properties the
 //! document declares, the ids of the children it builds, the component's own
 //! [`navkit::widget::Geometry`], a `build` that makes the children, and a
 //! `layout` that sizes only the component.  The hand-written half owns the
