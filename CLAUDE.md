@@ -94,8 +94,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `a1f4ef949` "release: the packages job needs contents: write". Next: `5bc2b140a`
-"property design".
+Last ported Python commit: `5bc2b140a` "property design". Next: `cf534b044` "property typedef".
 
 ## Commands
 
