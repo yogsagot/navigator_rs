@@ -31,6 +31,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   moment, so `StyleProperty::register` runs before a sheet naming it is parsed (`load_scheme` registers
   `Panel::ICONS`), and navkit's own `widget::BORDER` is registered from the start. `register_property` is the bare
   form, for a key nothing declares.
+- Signals (`Tree::announce`): a widget's own event is a `CustomEvent` (`Any + Debug`; `handler()` derives Python's
+  `on_*` name from the type's name, `navkit::events::handler_name`) and walks *up* from the widget that raised it,
+  stopping at the first claim. Rust cannot look a method up by name, so each widget gets every announcement in
+  `Widget::on_custom_event` and tells them apart with `downcast_ref`; Python's instance-assigned handler (what markup
+  compiles to) is `Tree::set_handler::<E>(id, closure)`, which shadows `on_custom_event` for that type. A widget whose
+  own method runs is out of the tree while it does, so it announces with `Widget::announce(id, tree, event)` (itself
+  first, then `Tree::announce_above`). Python's walk ends at the application; a widget here has only the tree, so an
+  unclaimed announcement from the displayed root is queued and `Hooks::on_custom_event` hears it once the dispatch
+  returns, before the next frame (`announce` returns the tree's answer, not the application's). Python's `else` branch
+  for an unknown posted event is `Event::Custom(Posted)` reaching the same hook after `on_event`.
 - What the terminal supports is a `TerminalInfo` (`navkit::capabilities`), fixed when the `Terminal` is made
   (`TerminalDevice::info`; detected from `TERM`, `COLORTERM`, `NO_COLOR`, `NAVKIT_COLORS`). `render_diff(previous,
   current, Some(&info))` is the only place a colour is quantised; `None` emits what the styles say. `Terminal` gates
@@ -129,7 +139,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `bffac3b12` "Event rules". Next: `d5681ffe9` "Event rules".
+Last ported Python commit: `d5681ffe9` "Event rules". Next: `e265bb13f` "Event rules".
 
 ## Commands
 

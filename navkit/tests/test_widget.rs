@@ -1,11 +1,14 @@
-//! The widget tree: parenting, geometry and event dispatch.
+//! The widget tree: parenting, geometry, event dispatch and announcements.
 //!
 //! Python's `test_application_is_none_outside_a_running_app` has no
 //! counterpart: a widget reaches nothing but the tree it lives in, and
 //! invalidating a tree outside an application only sets its flag (checked
 //! below).
 
-use navkit::events::{MouseAction, MouseButton};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use navkit::events::{CustomEvent, MouseAction, MouseButton};
 use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, run_app};
 use navkit::{
@@ -375,4 +378,179 @@ fn a_mouse_position_is_relative_to_the_widget_that_handles_it() {
     let leaf = tree.insert_child(middle, RecordingWidget::default(), frame(2, 1, 2, 2));
     tree.dispatch_mouse(root, &click(6, 3));
     assert_eq!(recording(&tree, leaf).mice, [(1, 1)]); // 6 - 3 - 2 across, 3 - 1 - 1 down
+}
+
+// -- announcing ---------------------------------------------------------------
+
+/// A widget's own event, of the kind a button would raise.
+#[derive(Debug)]
+struct ClickEvent(&'static str);
+
+impl CustomEvent for ClickEvent {}
+
+/// Records the clicks it is offered, and claims them on request.
+struct Listener {
+    heard: Rc<RefCell<Vec<&'static str>>>,
+    claims: bool,
+    /// Turns a mouse press on itself into a click, as a button would.
+    is_button: bool,
+}
+
+impl Widget for Listener {
+    fn on_custom_event(
+        &mut self,
+        _id: WidgetId,
+        _tree: &mut Tree,
+        event: &dyn CustomEvent,
+    ) -> bool {
+        let Some(click) = event.downcast_ref::<ClickEvent>() else {
+            return false;
+        };
+        self.heard.borrow_mut().push(click.0);
+        self.claims
+    }
+
+    /// A press turns into an announcement: the whole of a mouse-driven
+    /// button, with no focus notion in navkit.
+    fn on_mouse(&mut self, id: WidgetId, tree: &mut Tree, event: &MouseEvent) -> bool {
+        if self.is_button && event.action == MouseAction::Press {
+            return self.announce(id, tree, ClickEvent("pressed"));
+        }
+        false
+    }
+}
+
+type Heard = Rc<RefCell<Vec<&'static str>>>;
+
+fn listener(
+    tree: &mut Tree,
+    parent: Option<WidgetId>,
+    claims: bool,
+    frame: Frame,
+) -> (WidgetId, Heard) {
+    insert_listener(tree, parent, claims, false, frame)
+}
+
+fn insert_listener(
+    tree: &mut Tree,
+    parent: Option<WidgetId>,
+    claims: bool,
+    is_button: bool,
+    frame: Frame,
+) -> (WidgetId, Heard) {
+    let heard = Heard::default();
+    let widget = Listener {
+        heard: heard.clone(),
+        claims,
+        is_button,
+    };
+    let id = tree.insert(widget, frame);
+    if let Some(parent) = parent {
+        tree.add(parent, id);
+    }
+    (id, heard)
+}
+
+fn heard(heard: &Heard) -> Vec<&'static str> {
+    heard.borrow().clone()
+}
+
+#[test]
+fn an_announcement_starts_at_the_widget_that_made_it() {
+    let mut tree = Tree::new();
+    let (root, root_heard) = listener(&mut tree, None, false, Frame::default());
+    let (boxed, box_heard) = listener(&mut tree, Some(root), false, Frame::default());
+    let (button, button_heard) = listener(&mut tree, Some(boxed), false, Frame::default());
+    assert!(!tree.announce(button, ClickEvent("ok")));
+    assert_eq!(
+        (heard(&button_heard), heard(&box_heard), heard(&root_heard)),
+        (vec!["ok"], vec!["ok"], vec!["ok"])
+    );
+}
+
+#[test]
+fn a_claimed_announcement_stops_where_it_was_claimed() {
+    let mut tree = Tree::new();
+    let (root, root_heard) = listener(&mut tree, None, false, Frame::default());
+    let (boxed, box_heard) = listener(&mut tree, Some(root), true, Frame::default());
+    let (button, button_heard) = listener(&mut tree, Some(boxed), false, Frame::default());
+    assert!(tree.announce(button, ClickEvent("ok")));
+    assert_eq!(heard(&button_heard), ["ok"]);
+    assert_eq!(heard(&box_heard), ["ok"]);
+    assert!(heard(&root_heard).is_empty());
+}
+
+/// What markup compiles to: the handler sits on the block that raises it.
+#[test]
+fn the_widget_that_announces_gets_first_refusal() {
+    let mut tree = Tree::new();
+    let (root, root_heard) = listener(&mut tree, None, false, Frame::default());
+    let (button, _) = listener(&mut tree, Some(root), true, Frame::default());
+    tree.announce(button, ClickEvent("ok"));
+    assert!(heard(&root_heard).is_empty());
+}
+
+/// The shape navml's generated code emits: a handler on one widget, under
+/// the event's type, shadowing whatever the widget's own method does.
+#[test]
+fn a_handler_may_be_assigned_onto_one_widget() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let button = tree.insert_child(root, Container, Frame::default());
+    let seen = Heard::default();
+    let record = seen.clone();
+    tree.set_handler::<ClickEvent>(button, move |event| {
+        record.borrow_mut().push(event.0);
+        true
+    });
+    assert!(tree.announce(button, ClickEvent("ok")));
+    assert_eq!(heard(&seen), ["ok"]);
+}
+
+/// A new event type needs no stub on `Widget`, or anywhere else.
+#[test]
+fn a_widget_declaring_no_handler_is_skipped() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let middle = tree.insert_child(root, Container, Frame::default());
+    let (button, button_heard) = listener(&mut tree, Some(middle), false, Frame::default());
+    assert!(!tree.announce(button, ClickEvent("ok")));
+    assert_eq!(heard(&button_heard), ["ok"]);
+}
+
+/// Nothing above it, and not the displayed root: nothing is queued for an
+/// application either.
+#[test]
+fn a_detached_widget_announces_into_nothing() {
+    let mut tree = Tree::new();
+    let (loose, loose_heard) = listener(&mut tree, None, false, Frame::default());
+    assert!(!tree.announce(loose, ClickEvent("ok")));
+    assert_eq!(heard(&loose_heard), ["ok"]);
+    assert!(tree.take_unclaimed().is_empty());
+}
+
+#[test]
+fn an_unclaimed_announcement_from_the_displayed_tree_is_queued_for_the_application() {
+    let mut tree = Tree::new();
+    let (root, _) = listener(&mut tree, None, false, Frame::default());
+    let (button, _) = listener(&mut tree, Some(root), false, Frame::default());
+    tree.set_root(Some(root));
+    tree.announce(button, ClickEvent("ok"));
+    let unclaimed = tree.take_unclaimed();
+    assert_eq!(unclaimed.len(), 1);
+    assert_eq!(unclaimed[0].downcast_ref::<ClickEvent>().unwrap().0, "ok");
+}
+
+/// Routed by position, announced from there: the announcing widget offers
+/// itself first even though its own method is the one running.
+#[test]
+fn a_mouse_press_can_be_turned_into_an_announcement_without_focus() {
+    let mut tree = Tree::new();
+    let (root, root_heard) = listener(&mut tree, None, false, frame(0, 0, 40, 10));
+    let (boxed, box_heard) = listener(&mut tree, Some(root), false, frame(4, 2, 20, 4));
+    let (_, button_heard) = insert_listener(&mut tree, Some(boxed), false, true, frame(1, 1, 8, 1));
+    tree.dispatch_mouse(root, &click(5, 3));
+    assert_eq!(heard(&button_heard), ["pressed"]);
+    assert_eq!(heard(&box_heard), ["pressed"]);
+    assert_eq!(heard(&root_heard), ["pressed"]);
 }

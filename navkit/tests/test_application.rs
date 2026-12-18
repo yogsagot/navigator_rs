@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use navkit::events::{MouseAction, MouseButton};
+use navkit::events::{CustomEvent, MouseAction, MouseButton, Posted};
 use navkit::reactive::{Reactive, effect};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, key, run_app};
@@ -124,6 +124,7 @@ impl Hooks for Watching {
             Event::Resize(_) => "Resize",
             Event::Paste(_) => "Paste",
             Event::Wake => "Wake",
+            Event::Custom(_) => "Custom",
         };
         self.seen.push(kind.to_string());
         matches!(event, Event::Key(key) if key.key == "swallowed")
@@ -493,4 +494,158 @@ fn an_effect_scheduled_while_the_loop_is_idle_wakes_it() {
     // notice.  The driver sleeps long enough for the loop to flush first.
     run_app(&mut app, vec![Action::now(move || n.set(7))]).unwrap();
     assert_eq!(*seen.borrow(), [0, 7]);
+}
+
+// -- events the loop does not know about --------------------------------------
+
+/// An event with no sender in the tree: posted, never announced.
+#[derive(Debug)]
+struct TickEvent(u32);
+
+impl CustomEvent for TickEvent {}
+
+fn tick(number: u32) -> Action {
+    Action::Event(Event::Custom(Posted::new(TickEvent(number))))
+}
+
+#[derive(Default)]
+struct Ticking {
+    ticks: Vec<u32>,
+    intercepts: bool,
+    offered: usize,
+}
+
+impl Hooks for Ticking {
+    fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
+        if matches!(event, Event::Custom(_)) {
+            self.offered += 1;
+        }
+        self.intercepts && matches!(event, Event::Custom(_))
+    }
+
+    fn on_custom_event(&mut self, _context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+        match event.downcast_ref::<TickEvent>() {
+            Some(tick) => {
+                self.ticks.push(tick.0);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+#[test]
+fn a_posted_event_reaches_the_custom_event_hook() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(Ticking::default(), RecordingWidget::default(), &terminal);
+    run_app(&mut app, vec![tick(1), tick(2)]).unwrap();
+    assert_eq!(app.hooks.ticks, [1, 2]);
+}
+
+#[test]
+fn a_posted_event_with_no_hook_is_dropped_quietly() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(&mut app, vec![tick(1)]).unwrap();
+    assert!(!app.context.is_running());
+}
+
+#[test]
+fn on_event_still_intercepts_a_custom_event() {
+    let terminal = FakeTerminal::default();
+    let hooks = Ticking {
+        intercepts: true,
+        ..Ticking::default()
+    };
+    let (mut app, _) = application(hooks, RecordingWidget::default(), &terminal);
+    run_app(&mut app, vec![tick(1)]).unwrap();
+    assert!(app.hooks.ticks.is_empty());
+}
+
+#[test]
+fn a_posted_event_is_offered_to_on_event_once() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(Ticking::default(), RecordingWidget::default(), &terminal);
+    run_app(&mut app, vec![tick(1)]).unwrap();
+    assert_eq!(app.hooks.offered, 1);
+}
+
+// -- announcements reaching the application -------------------------------------
+
+/// A widget's own event, announced from inside the tree.
+#[derive(Debug)]
+struct ClickEvent(&'static str);
+
+impl CustomEvent for ClickEvent {}
+
+/// Hears clicks without claiming them.
+struct Listener(Arc<Mutex<Vec<&'static str>>>);
+
+impl Widget for Listener {
+    fn on_custom_event(
+        &mut self,
+        _id: WidgetId,
+        _tree: &mut Tree,
+        event: &dyn CustomEvent,
+    ) -> bool {
+        if let Some(click) = event.downcast_ref::<ClickEvent>() {
+            self.0.lock().unwrap().push(click.0);
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct HearingClicks {
+    heard: Vec<&'static str>,
+    intercepted: usize,
+}
+
+impl Hooks for HearingClicks {
+    fn on_event(&mut self, _context: &mut AppContext, event: &Event) -> bool {
+        if matches!(event, Event::Custom(_)) {
+            self.intercepted += 1;
+        }
+        false
+    }
+
+    fn on_custom_event(&mut self, _context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+        match event.downcast_ref::<ClickEvent>() {
+            Some(click) => {
+                self.heard.push(click.0);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The application hears an announcement after every widget has, and is not
+/// offered it through `on_event`, which exists to intercept an event *before*
+/// the widgets.  Python's `announce` returns the application's answer too;
+/// here it is the tree's, the application's coming once the dispatch returns.
+#[test]
+fn an_announcement_reaches_the_application_after_the_tree() {
+    let terminal = FakeTerminal::default();
+    let mut app = Application::new(HearingClicks::default()).with_terminal(terminal.clone());
+    let root_heard = Arc::new(Mutex::new(Vec::new()));
+    let root = app
+        .context
+        .tree
+        .insert(Listener(root_heard.clone()), Frame::default());
+    let button = app
+        .context
+        .tree
+        .insert_child(root, Listener(Arc::default()), Frame::default());
+    app.set_root(Some(root));
+    let claimed_by_tree = Arc::new(Mutex::new(None));
+    let claimed = claimed_by_tree.clone();
+    let announce = Action::call(move |context| {
+        *claimed.lock().unwrap() = Some(context.tree.announce(button, ClickEvent("ok")));
+    });
+    run_app(&mut app, vec![announce]).unwrap();
+    assert_eq!(*claimed_by_tree.lock().unwrap(), Some(false));
+    assert_eq!(*root_heard.lock().unwrap(), ["ok"]);
+    assert_eq!(app.hooks.heard, ["ok"]);
+    assert_eq!(app.hooks.intercepted, 0);
 }

@@ -21,7 +21,10 @@ pub mod widget;
 
 pub use application::{AppContext, Application, Hooks, Waker};
 pub use capabilities::TerminalInfo;
-pub use events::{Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, ResizeEvent};
+pub use events::{
+    CustomEvent, Event, KeyEvent, MouseAction, MouseButton, MouseEvent, PasteEvent, Posted,
+    ResizeEvent,
+};
 pub use screen::{Cell, Region, ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};
 pub use stylesheet::{Declarations, Stylesheet, StylesheetError};

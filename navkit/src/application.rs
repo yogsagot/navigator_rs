@@ -48,7 +48,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
 use crate::capabilities::Palette;
-use crate::events::{Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
+use crate::events::{CustomEvent, Event, KeyEvent, MouseEvent, PasteEvent, ResizeEvent};
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
 use crate::style::{DEFAULT_STYLE, Style};
@@ -172,6 +172,16 @@ pub trait Hooks {
     fn on_resize(&mut self, context: &mut AppContext, event: &ResizeEvent) {}
 
     fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {}
+
+    /// Handle a [`CustomEvent`]: one posted as [`Event::Custom`], after
+    /// [`Hooks::on_event`] has declined it, or a widget's announcement that
+    /// no widget claimed -- see [`crate::Tree::announce`] -- which
+    /// `on_event` is not offered, since it has already passed every widget
+    /// that could have.  Return true to claim it; one nobody claims is
+    /// dropped quietly.
+    fn on_custom_event(&mut self, context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+        false
+    }
 }
 
 /// Owns the event loop, the terminal and the widget tree.
@@ -330,6 +340,7 @@ impl<H: Hooks> Application<H> {
             let (width, height) = self.terminal.size();
             self.resize(width, height);
             self.hooks.on_start(&mut self.context);
+            self.deliver_unclaimed();
             self.main_loop().await
         }))
         .await;
@@ -428,6 +439,7 @@ impl<H: Hooks> Application<H> {
             Some(Message::Call(call)) => call(&mut self.context),
             Some(Message::InputClosed) | None => self.context.exit(),
         }
+        self.deliver_unclaimed();
     }
 
     fn handle(&mut self, event: Event) {
@@ -458,7 +470,25 @@ impl<H: Hooks> Application<H> {
             }
             Event::Resize(resize) => hooks.on_resize(context, resize),
             Event::Paste(paste) => hooks.on_paste(context, paste),
+            Event::Custom(posted) => {
+                hooks.on_custom_event(context, &*posted.0);
+            }
             Event::Wake => {}
+        }
+    }
+
+    /// Offer the application what the tree's widgets left unclaimed, in the
+    /// order it was announced -- including whatever the hook itself
+    /// announces meanwhile.
+    fn deliver_unclaimed(&mut self) {
+        loop {
+            let unclaimed = self.context.tree.take_unclaimed();
+            if unclaimed.is_empty() {
+                return;
+            }
+            for event in unclaimed {
+                self.hooks.on_custom_event(&mut self.context, &*event);
+            }
         }
     }
 }

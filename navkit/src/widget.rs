@@ -29,14 +29,14 @@
 //! and inline declarations are observable as well, so changing any of them --
 //! or replacing the sheet -- restyles exactly the widgets it concerns.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
-use crate::events::{KeyEvent, MouseEvent};
+use crate::events::{CustomEvent, KeyEvent, MouseEvent};
 use crate::glyphs::{BOX_CHARSET_NAMES, BoxCharset, DEFAULT_BOX, GLYPHS_UNICODE, charset};
 use crate::reactive::{Computed, Reactive, revision};
 use crate::screen::Surface;
@@ -608,6 +608,39 @@ pub trait Widget: Any {
         false
     }
 
+    /// Handle an announcement -- a widget's own event, travelling up from the
+    /// widget that raised it; see [`Tree::announce`].  Tell event types apart
+    /// with `event.downcast_ref::<ClickEvent>()`.  Return true to claim it.
+    fn on_custom_event(
+        &mut self,
+        _id: WidgetId,
+        _tree: &mut Tree,
+        _event: &dyn CustomEvent,
+    ) -> bool {
+        false
+    }
+
+    /// Announce `event` from inside one of this widget's own methods: offer it
+    /// to this widget first -- an assigned handler, then
+    /// [`Widget::on_custom_event`] -- and then up the tree, as
+    /// [`Tree::announce`] does.  Python's `self.announce(event)`; a widget
+    /// calling `tree.announce(id, ..)` from its own method would be skipped,
+    /// being busy.
+    fn announce<E: CustomEvent>(&mut self, id: WidgetId, tree: &mut Tree, event: E) -> bool
+    where
+        Self: Sized,
+    {
+        let kind = TypeId::of::<E>();
+        if let Some(handler) = tree.nodes[id].handlers.get(&kind).cloned() {
+            if handler(&event) {
+                return true;
+            }
+        } else if self.on_custom_event(id, tree, &event) {
+            return true;
+        }
+        tree.announce_above(id, event)
+    }
+
     /// The names a stylesheet type selector matches this widget by, most
     /// specific first.  The default is the type's own name; a widget standing
     /// in for a subclass of another adds that one's name after its own, as
@@ -628,7 +661,13 @@ struct Node {
     geometry: Geometry,
     /// `None` only while one of its methods runs with the tree borrowed.
     behaviour: Option<Box<dyn Widget>>,
+    /// Handlers assigned onto this one widget, by event type; see
+    /// [`Tree::set_handler`].
+    handlers: HashMap<TypeId, Handler>,
 }
+
+/// A handler assigned onto one widget, for one [`CustomEvent`] type.
+type Handler = Rc<dyn Fn(&dyn CustomEvent) -> bool>;
 
 /// The arena all widgets live in.
 pub struct Tree {
@@ -644,6 +683,9 @@ pub struct Tree {
     /// What the tree's terminal can draw, as a `GLYPHS_*` tier.  Set by the
     /// application from its terminal; Unicode until then.
     glyphs: Reactive<u8>,
+    /// Announcements that reached the root unclaimed, waiting for the
+    /// application; see [`Tree::announce`].
+    unclaimed: Vec<Rc<dyn CustomEvent>>,
 }
 
 impl Default for Tree {
@@ -655,6 +697,7 @@ impl Default for Tree {
             clean_revision: 0,
             stylesheet: stylesheet_value(Stylesheet::default()),
             glyphs: Reactive::new(GLYPHS_UNICODE).named("Tree.glyphs"),
+            unclaimed: Vec::new(),
         }
     }
 }
@@ -707,6 +750,7 @@ impl Tree {
             children: Vec::new(),
             geometry,
             behaviour: Some(Box::new(widget)),
+            handlers: HashMap::new(),
         })
     }
 
@@ -731,6 +775,7 @@ impl Tree {
             children: Vec::new(),
             geometry,
             behaviour: None,
+            handlers: HashMap::new(),
         });
         let widget = build(self, id, geometry);
         geometry.set_type_names(widget.type_names());
@@ -908,6 +953,103 @@ impl Tree {
     }
 
     // -- events -------------------------------------------------------------
+
+    // -- announcing ---------------------------------------------------------
+
+    /// Offer `event` to `id`, then its ancestors, then the application.
+    ///
+    /// The other direction from [`Tree::dispatch_key`]: input arrives from
+    /// outside and travels *down* to where the user pointed, while a widget's
+    /// own event travels *up*, because it knows its sender and not its
+    /// audience.  The walk stops at the first handler returning true, so the
+    /// innermost claim wins -- the widget that raised it gets first refusal.
+    ///
+    /// At each widget a handler assigned with [`Tree::set_handler`] for this
+    /// event's type is offered it, and otherwise
+    /// [`Widget::on_custom_event`]; one declaring neither declines, so a new
+    /// event type needs no stub anywhere.  A widget whose own method is
+    /// running -- the one announcing, usually -- is busy, and offers only an
+    /// assigned handler: [`Widget::announce`] is how it offers itself first.
+    ///
+    /// Python's walk ends at the application and its answer is part of the
+    /// return value.  A widget's methods have the tree but not the
+    /// application, so here the answer is the tree's: an announcement that
+    /// reaches the root unclaimed is queued, and the application offers it to
+    /// [`crate::Hooks::on_custom_event`] as soon as the current dispatch
+    /// returns, before the next frame.  One from a widget outside the
+    /// displayed tree announces into nothing, as Python's detached widget
+    /// does.
+    pub fn announce(&mut self, id: WidgetId, event: impl CustomEvent) -> bool {
+        self.announce_shared(id, Rc::new(event))
+    }
+
+    /// [`Tree::announce`] starting at `id`'s parent: what a widget calls once
+    /// it has declined its own event; see [`Widget::announce`].
+    pub fn announce_above(&mut self, id: WidgetId, event: impl CustomEvent) -> bool {
+        let event: Rc<dyn CustomEvent> = Rc::new(event);
+        match self.nodes[id].parent {
+            Some(parent) => self.announce_shared(parent, event),
+            None => {
+                self.queue_if_displayed(id, event);
+                false
+            }
+        }
+    }
+
+    fn announce_shared(&mut self, id: WidgetId, event: Rc<dyn CustomEvent>) -> bool {
+        let kind = (&*event as &dyn Any).type_id();
+        let mut current = id;
+        loop {
+            let handler = self.nodes[current].handlers.get(&kind).cloned();
+            let claimed = match handler {
+                Some(handler) => handler(&*event),
+                None => self
+                    .with_widget(current, |widget, tree| {
+                        widget.on_custom_event(current, tree, &*event)
+                    })
+                    .unwrap_or(false),
+            };
+            if claimed {
+                return true;
+            }
+            match self.nodes[current].parent {
+                Some(parent) => current = parent,
+                None => break,
+            }
+        }
+        self.queue_if_displayed(current, event);
+        false
+    }
+
+    /// Queue `event` for the application if `top` -- where a walk ended --
+    /// is the root the application displays.
+    fn queue_if_displayed(&mut self, top: WidgetId, event: Rc<dyn CustomEvent>) {
+        if self.root == Some(top) {
+            self.unclaimed.push(event);
+        }
+    }
+
+    /// The announcements no widget claimed, oldest first, for the
+    /// application.
+    pub fn take_unclaimed(&mut self) -> Vec<Rc<dyn CustomEvent>> {
+        std::mem::take(&mut self.unclaimed)
+    }
+
+    /// Give `id` a handler of its own for `E`, shadowing its
+    /// [`Widget::on_custom_event`] for that type.
+    ///
+    /// What a markup handler compiles to -- Python assigns a one-argument
+    /// callable onto the instance under the event's handler name.  Assigning
+    /// again replaces it.
+    pub fn set_handler<E: CustomEvent>(
+        &mut self,
+        id: WidgetId,
+        handler: impl Fn(&E) -> bool + 'static,
+    ) {
+        let handler: Handler =
+            Rc::new(move |event: &dyn CustomEvent| event.downcast_ref::<E>().is_some_and(&handler));
+        self.nodes[id].handlers.insert(TypeId::of::<E>(), handler);
+    }
 
     /// Offer a key to the children (topmost first), then to `id` itself.
     pub fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
