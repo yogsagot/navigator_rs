@@ -771,6 +771,9 @@ through `cargo run`, where Python's activates the venv; it passes no arguments, 
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
 screenshot tool and its docs.) Next: `b8188b33b` "Edit window".
+Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
+key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
+`an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
 
 ## Commands
 

@@ -173,7 +173,10 @@ pub struct Connection {
 }
 
 /// bash: its own rc files, then a `PROMPT_COMMAND` hook.  `NONCE` and `{MARK}`
-/// are filled in by [`filled`].
+/// are filled in by [`filled`].  `__nav_keys` says, once, whether the user's
+/// Up and Ctrl+R are atuin's, from `bind -X`: bash 5.3 prints a binding
+/// `"\e[A" "command"`, without the colon earlier ones put after the key, so
+/// the colon form is rewritten into it first (Python's `dae43e3f3`).
 const BASH_RC: &str = r#"[ -r /etc/bash.bashrc ] && . /etc/bash.bashrc
 [ -r ~/.bashrc ] && . ~/.bashrc
 __nav_prompt() {
@@ -256,8 +259,9 @@ __nav_atuin() {
 __nav_keys() {
     local keys up= search=
     keys=$(bind -X 2>/dev/null)
-    [[ $keys == *'"\e[A": "__atuin_history'* ]] && up=atuin
-    [[ $keys == *'"\C-r": "__atuin_history'* ]] && search=atuin
+    keys=${keys//'": "'/'" "'}
+    [[ $keys == *'"\e[A" "__atuin_history'* ]] && up=atuin
+    [[ $keys == *'"\C-r" "__atuin_history'* ]] && search=atuin
     printf '\033]{MARK};NONCE;U;%s;%s\007' "$up" "$search"
 }
 __nav_keys
