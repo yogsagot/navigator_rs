@@ -33,6 +33,7 @@ pub mod radio_buttons;
 pub mod scroll_bar;
 pub mod spacer;
 pub mod static_text;
+pub mod timer;
 pub mod window;
 
 pub use button::Button;
@@ -50,6 +51,7 @@ pub use radio_buttons::RadioButtons;
 pub use scroll_bar::ScrollBar;
 pub use spacer::Spacer;
 pub use static_text::StaticText;
+pub use timer::Timer;
 pub use window::Window;
 
 /// Register every style property the library declares.

@@ -6,16 +6,21 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use navkit::application::ClickTracker;
+use navkit::application::is_dispatching;
 use navkit::events::{CustomEvent, MouseAction, MouseButton, Posted};
 use navkit::reactive::{Reactive, effect};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::terminal::{HIDE_CURSOR, SHOW_CURSOR, TerminalDevice};
-use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, awaited, key, run_app};
+use navkit::testing::{
+    Action, FakeTerminal, NoHooks, RecordingWidget, awaited, key, run_app, run_app_settling,
+};
+use navkit::timers::TickFuture;
 use navkit::{
     AppContext, Application, Event, Frame, Handled, Hooks, KeyEvent, MouseClickEvent, PasteEvent,
     ResizeEvent, Style, Surface, Tree, Widget, WidgetId, handled,
 };
+use std::time::Duration;
 
 /// An application on `terminal` whose root is `root`.
 fn application<H: Hooks>(
@@ -1084,4 +1089,141 @@ fn a_resize_forgets_the_run() {
     )
     .unwrap();
     assert!(recording(&app, root).doubles.is_empty());
+}
+
+// -- call_every: a timer delivered through the queue -------------------------
+
+const TEN_MILLISECONDS: Duration = Duration::from_millis(10);
+
+/// The callback shape [`Tree::call_every`] takes, for a closure that needs
+/// no tree.
+fn ticking(call: impl Fn() + 'static) -> impl for<'a> Fn(&'a mut Tree) -> TickFuture<'a> {
+    move |_tree| {
+        call();
+        Box::pin(async {})
+    }
+}
+
+#[test]
+fn call_every_registered_before_the_loop_starts_with_it() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let ticks = Rc::new(RefCell::new(Vec::new()));
+    let seen = ticks.clone();
+    app.context.tree.call_every(
+        TEN_MILLISECONDS,
+        ticking(move || seen.borrow_mut().push(is_dispatching())),
+    );
+    run_app_settling(&mut app, Vec::new(), Duration::from_millis(100)).unwrap();
+    // Ran several times, and every time inside a dispatch like a handler.
+    let ticks = ticks.borrow();
+    assert!(ticks.len() >= 3, "{ticks:?}");
+    assert!(ticks.iter().all(|&dispatching| dispatching));
+}
+
+/// Paints its count.
+struct Counter {
+    count: Reactive<i32>,
+}
+
+impl Widget for Counter {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        surface.draw_text(0, 0, &self.count.get().to_string(), frame.style, None);
+    }
+}
+
+#[test]
+fn a_tick_that_changes_something_is_painted() {
+    let terminal = FakeTerminal::default();
+    let mut app = Application::new(NoHooks).with_terminal(terminal.clone());
+    let count = Reactive::new(0);
+    let root = app.context.tree.insert(Counter { count }, Frame::default());
+    app.set_root(Some(root));
+    app.context.tree.call_every(TEN_MILLISECONDS, move |tree| {
+        let count = tree.get::<Counter>(root).unwrap().count;
+        count.set(count.get() + 1);
+        Box::pin(async {})
+    });
+    run_app_settling(&mut app, Vec::new(), Duration::from_millis(100)).unwrap();
+    assert!(count.get() >= 3);
+    assert!(terminal.state().frames.len() >= 3);
+}
+
+#[test]
+fn cancel_stops_it_and_is_idempotent() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let ticks = Rc::new(Cell::new(0));
+    let seen = ticks.clone();
+    let repeat = app
+        .context
+        .tree
+        .call_every(TEN_MILLISECONDS, ticking(move || seen.set(seen.get() + 1)));
+    let cancelled = repeat.clone();
+    let cleared = ticks.clone();
+    let cancel = Action::now(move || {
+        cancelled.cancel();
+        cancelled.cancel();
+        cleared.set(0);
+    });
+    run_app_settling(&mut app, vec![cancel], Duration::from_millis(80)).unwrap();
+    assert_eq!(ticks.get(), 0);
+    assert!(repeat.is_cancelled());
+}
+
+#[test]
+fn a_tick_already_queued_when_cancelled_is_dropped() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let ticks = Rc::new(Cell::new(0));
+    let seen = ticks.clone();
+    let repeat = app.context.tree.call_every(
+        Duration::from_secs(1000),
+        ticking(move || seen.set(seen.get() + 1)),
+    );
+    let waker = app.waker();
+    let cancel = Action::now(move || {
+        repeat.fire(&waker); // a tick lands in the queue
+        repeat.cancel(); // ...and its owner lets go before it is dispatched
+    });
+    run_app(&mut app, vec![cancel]).unwrap();
+    assert_eq!(ticks.get(), 0);
+}
+
+#[test]
+fn stopping_the_application_cancels_every_repeat() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let repeat = app
+        .context
+        .tree
+        .call_every(TEN_MILLISECONDS, ticking(|| {}));
+    run_app(&mut app, Vec::new()).unwrap();
+    assert!(repeat.is_cancelled());
+    assert!(app.context.tree.repeats().is_empty());
+}
+
+#[test]
+fn a_failing_tick_stops_the_application() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    app.context
+        .tree
+        .call_every(TEN_MILLISECONDS, ticking(|| panic!("tick")));
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        run_app_settling(&mut app, Vec::new(), Duration::from_millis(100))
+    }));
+    let panic = outcome.expect_err("the failure was swallowed");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"tick"));
+    assert!(!app.is_running());
+    assert!(terminal.state().stopped);
+}
+
+/// A synchronous callback is refused by its type: see the `compile_fail`
+/// example on `Repeats::call_every`.
+#[test]
+#[should_panic(expected = "call_every needs a positive interval")]
+fn call_every_refuses_a_zero_interval() {
+    let tree = Tree::new();
+    tree.call_every(Duration::ZERO, ticking(|| {}));
 }

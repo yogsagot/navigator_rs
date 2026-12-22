@@ -1,9 +1,11 @@
+use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
 use crate::widgets::keybar::KeyBar;
 use crate::widgets::menubar::MenuBar;
 use navml::widgets::desktop::Desktop;
 
-#: The Navigator screen: menu bar, the console, the desktop over it, key bar.
+#: The Navigator screen: menu bar and clock, the console, the desktop over it,
+#: key bar.
 #:
 #: The band between the two bars holds two layers, and the order of the
 #: children is the whole of how they stack.  The console is the bottom one and
@@ -24,6 +26,12 @@ Shell:
         y: 0
         width: parent.width
         height: 1
+
+    #: Over the menu bar's right end, which is why it comes after it.
+    Clock:
+        id: clock
+        x: (parent.width - self.width).max(0)
+        y: 0
 
     Console:
         id: console

@@ -270,6 +270,7 @@ fn the_application_s_components_build() {
     assert_eq!(
         written,
         [
+            "widgets/clock/clock_nml.rs",
             "widgets/manager/manager_nml.rs",
             "widgets/mkdir_dialog/mkdir_dialog_nml.rs",
             "widgets/shell/shell_nml.rs",

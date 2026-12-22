@@ -18,6 +18,7 @@ pub mod tasks;
 pub mod terminal;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod timers;
 pub mod widget;
 
 pub use application::{AppContext, Application, Hooks, Waker};

@@ -338,6 +338,22 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline everything while a modal is up. Alt+X is the
   hooks' too (it was `Manager`'s, so closing the file manager took it along), but quits only unless the console is
   showing over a window (`console_over_windows`): then it is the child's Meta+X.
+- Clock (Python's `4b537c9a4` + `f8b88db47`): navkit's **`Tree::call_every(period, callback)`** (Python's
+  `Application.call_every`; `navkit::timers`) returns a `Repeat` (`cancel`, `is_cancelled`); the registry is the
+  tree's (`Tree::repeats()`, a shared `Repeats` handle an effect can hold), since a widget reaches only the tree. A
+  repeat registered before the loop is armed when it starts, inside the `LocalSet`: a `spawn_local` task on a tokio
+  `interval_at` with `MissedTickBehavior::Skip` (Python's skip rule exactly) that queues `Message::Tick(key)`, which
+  the loop runs as a handler (`is_dispatching`, a panic stops the application) unless the repeat was cancelled since.
+  Stopping cancels every one. The callback is `for<'a> Fn(&'a mut Tree) -> TickFuture<'a>` (a sync one is refused
+  by the type, a `compile_fail` example); a zero period panics where Python raises `ValueError`. `Repeat::fire`
+  (behind `testing`) queues a tick, for Python's test calling `_fire`. navml's **`Timer`** is Rust only (Python's
+  is Python only): `interval: Reactive<i32>` ms, armed by a mounted effect, stopped in `unmounting`,
+  `is_ticking()`, emits `TimerEvent` (`on_timer`). nav's **`Clock`** (markup + Rust, `widgets/clock/`) sits in the
+  Shell after the menu bar; its time is `Clock::now: fn() -> (u32, u32)`, `wall_clock` by default (libc
+  `localtime_r`: std has no local time, and this is the UI edge), which the golden test pins to `12:34` where Python
+  monkeypatches its module's `now`. Python's test at `f8b88db47` still asserts the old 1000 ms interval; ours
+  asserts 500. On the pty, the clock's five cells and a hidden cursor's position (the last cell written, often the
+  clock's) differ by timing, so a comparison masks both.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -349,9 +365,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `47ce0a4bb` "Tab fix". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs
-pytest from the repository root, and `cargo test` always runs a package's tests from that package's directory.)
-Next: `4b537c9a4` "Clock"
+Last ported Python commit: `f8b88db47` "Clock" (ported together with `4b537c9a4`, same subject; the second only
+halves the blink interval). (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
+root, and `cargo test` always runs a package's tests from that package's directory.) Next: `84d32c8b4` "Scrollbar".
 
 ## Commands
 
@@ -380,6 +396,7 @@ own tests by depending on itself; navigator in its dev-dependencies):
 - `FakeTerminal` implements `TerminalDevice` and records one `frames` entry per flush; clones share the record, so a
   test keeps one to inspect after the run. `frames.len()` counts repaints that wrote output, a `RecordingWidget`'s
   `renders` counts render passes: an unchanged frame renders but writes nothing.
+- `run_app_settling(&mut app, actions, settle)` is Python's `settle=` keyword: a timer test lets the loop run a while.
 - `run_app(&mut app, actions)` runs the app on a current-thread runtime, applying each `Action` (an event, a batch of
   events posted together, or a closure run on the loop with `&mut AppContext`) with a 20ms pause after each, then
   exits; a 5s timeout fails a stuck loop. Closures must be `Send` (they go through the loop's queue): share state

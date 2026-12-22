@@ -24,10 +24,12 @@ use navkit::{
     Widget, WidgetId,
 };
 use navml::widgets::input_line::InputLine;
+use navml::widgets::timer::{Timer, TimerEvent};
 use tempfile::TempDir;
 
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
+use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
 use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
@@ -1912,7 +1914,9 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// It has changed once, deliberately: when the file manager became a window
 /// on a desktop, the fixture gained exactly its two icons -- `[■]` on the
 /// left panel's top edge and `[↕]` on the right's -- and not one other cell,
-/// which is what the conversion was checked against.
+/// which is what the conversion was checked against.  And once more when
+/// the clock arrived: the last five cells of the menu bar, pinned to `12:34`
+/// so the fixture does not depend on when it runs.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -1946,6 +1950,8 @@ fn the_desktop_painted_in_the_current_directory() {
     let mut app = Navigator::application(PathBuf::from("."), PathBuf::from("."), default_scheme())
         .unwrap()
         .with_terminal(FakeTerminal::new(80, 24));
+    let clock = shell(&app).clock;
+    app.context.tree.get_mut::<Clock>(clock).unwrap().now = || (12, 34);
     let dump = Arc::new(Mutex::new(String::new()));
     let into = dump.clone();
     let actions = (0..7)
@@ -2177,4 +2183,62 @@ fn dragging_the_restored_file_manager_moves_both_panels() {
     // The console shows around the window now, and the panels moved with it.
     let row: Vec<char> = row_of(&buffer, 1 + y + 2).chars().collect();
     assert!("╔┌".contains(row[(x + 3) as usize]), "{row:?}");
+}
+
+// -- the clock ---------------------------------------------------------------
+
+#[test]
+fn the_clock_sits_in_the_top_right_corner() {
+    let (_directory, root) = fixture();
+    let app = navigator(&root);
+    let clock = shell(&app).clock;
+    assert!(app.context.tree.get::<Clock>(clock).is_some());
+    let frame = app.context.tree.frame(clock);
+    assert_eq!((frame.x, frame.y, frame.width, frame.height), (75, 0, 5, 1));
+}
+
+#[test]
+fn the_clock_shows_24_hour_time_and_blinks_its_colon() {
+    let mut tree = Tree::new();
+    let id = Clock::insert(&mut tree, Frame::default());
+    let clock = tree.get_mut::<Clock>(id).unwrap();
+    clock.now = || (17, 5);
+    assert_eq!(clock.text(), "17:05");
+    clock.blink.set(false);
+    assert_eq!(clock.text(), "17 05");
+}
+
+/// On for half a second and off for the other half (Python's second
+/// `f8b88db47` "Clock" halved the interval and left its test asserting the
+/// old one).
+#[test]
+fn the_clock_blinks_once_a_second() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let clock = shell(&app).clock;
+    let (tick, blink) = {
+        let on = app.context.tree.get::<Clock>(clock).unwrap();
+        (on.tick, on.blink)
+    };
+    assert_eq!(
+        app.context.tree.get::<Timer>(tick).unwrap().interval.get(),
+        500
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let on = context.tree.get::<Clock>(clock).unwrap();
+            into.lock().unwrap().push(on.blink.get());
+        })],
+    )
+    .unwrap();
+    // One tick of its timer flips it, and the next flips it back.
+    let mut seen = seen.lock().unwrap().clone();
+    for _ in 0..2 {
+        awaited(app.context.tree.emit(tick, TimerEvent));
+        seen.push(blink.get());
+    }
+    assert_eq!(seen, [true, false, true]);
 }

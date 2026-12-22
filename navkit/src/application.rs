@@ -181,6 +181,10 @@ enum Message {
     Call(Call),
     /// The tty went away: there is nothing left to do.
     InputClosed,
+    /// One period of a [`crate::timers::Repeat`] elapsed.  Never offered to
+    /// `on_event`: it is how a timer gets into a batch, not something the
+    /// terminal said.
+    Tick(u64),
 }
 
 /// Wakes the event loop from outside it -- another task or thread -- so it
@@ -205,6 +209,11 @@ impl Waker {
     /// of the current batch.
     pub fn call(&self, call: impl FnOnce(&mut AppContext) + Send + 'static) {
         let _ = self.0.send(Message::Call(Box::new(call)));
+    }
+
+    /// Queue one tick of the repeat `key`.
+    pub(crate) fn tick(&self, key: u64) {
+        let _ = self.0.send(Message::Tick(key));
     }
 
     /// Report that the input went away, as the tty does when it closes: the
@@ -543,6 +552,9 @@ impl<H: Hooks> Application<H> {
         self.context.tree.tasks().start(waker);
         let outcome = tasks
             .run_until(CatchUnwind(Box::pin(async {
+                // Armed in here: a repeat counts in a task beside the loop.
+                let waker = self.context.waker();
+                self.context.tree.repeats().start(waker);
                 let (width, height) = self.terminal.size();
                 self.resize(width, height);
                 self.hooks.on_start(&mut self.context).await;
@@ -560,6 +572,7 @@ impl<H: Hooks> Application<H> {
         // dropped with its set, so a dialog left open at exit tears itself
         // down -- its guards run -- before `on_stop`.
         self.context.tree.tasks().stop();
+        self.context.tree.repeats().stop();
         drop(tasks);
         stop.store(true, Ordering::Relaxed);
         if let Some(input) = input {
@@ -714,6 +727,17 @@ impl<H: Hooks> Application<H> {
                 DISPATCHING.set(outer);
             }
             Some(Message::Call(call)) => call(&mut self.context),
+            Some(Message::Tick(key)) => {
+                // Run as a handler: inside a dispatch, and a panic stops the
+                // application.  A cancelled repeat is skipped here as well as
+                // at the timer, because its tick may already have been queued
+                // when its owner let go of it.
+                if let Some(callback) = self.context.tree.repeats().callback(key) {
+                    let outer = DISPATCHING.replace(true);
+                    callback(&mut self.context.tree).await;
+                    DISPATCHING.set(outer);
+                }
+            }
             Some(Message::InputClosed) | None => self.context.exit(),
         }
         self.deliver_unclaimed().await;

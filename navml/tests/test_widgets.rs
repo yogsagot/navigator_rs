@@ -11,12 +11,13 @@
 //! holds it to the directories, which is the same guarantee.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
 use navkit::glyphs::GLYPHS_ASCII;
 use navkit::style::{DEFAULT_STYLE, YELLOW};
 use navkit::stylesheet::parse;
-use navkit::testing::{Action, FakeTerminal, awaited, key, run_app};
+use navkit::testing::{Action, FakeTerminal, NoHooks, awaited, key, run_app, run_app_settling};
 use navkit::{
     Application, Container, Frame, Handled, Hooks, KeyEvent, ScreenBuffer, Surface, Tree, Widget,
     WidgetId,
@@ -24,15 +25,16 @@ use navkit::{
 use navml::widgets::control::parse_shortcut;
 use navml::widgets::dialog::Answer;
 use navml::widgets::static_text::wrapped;
+use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
     Button, CheckBoxes, Cluster, Control, Dialog, Field, InputLine, Label, ListViewer, Modal,
-    RadioButtons, ScrollBar, Spacer, StaticText, Window,
+    RadioButtons, ScrollBar, Spacer, StaticText, Timer, Window,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has.
-const WIDGETS: [(&str, Insert); 16] = [
+const WIDGETS: [(&str, Insert); 17] = [
     ("button", Button::insert),
     ("check_boxes", CheckBoxes::insert),
     ("cluster", Cluster::insert),
@@ -49,6 +51,7 @@ const WIDGETS: [(&str, Insert); 16] = [
     ("scroll_bar", ScrollBar::insert),
     ("spacer", Spacer::insert),
     ("static_text", StaticText::insert),
+    ("timer", Timer::insert),
     ("window", Window::insert),
 ];
 
@@ -508,4 +511,84 @@ fn a_hidden_button_is_out_of_the_tab_order_and_the_shortcut_walk() {
     let cancel = dialog.cancel;
     assert!(!tree.focusable(id).contains(&cancel));
     assert!(!Modal::controls(&tree, id).contains(&cancel));
+}
+
+// -- Timer --------------------------------------------------------------------
+
+/// Counts the `TimerEvent`s its children raise.
+#[derive(Default)]
+struct Listener {
+    ticks: u32,
+}
+
+impl Widget for Listener {
+    fn on_custom_event<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a dyn navkit::events::CustomEvent,
+    ) -> Handled<'a> {
+        let is_tick = event.downcast_ref::<TimerEvent>().is_some();
+        if is_tick {
+            self.ticks += 1;
+        }
+        navkit::handled(is_tick)
+    }
+}
+
+/// A [`Listener`] root with one timer under it, set to `interval`.
+fn listening(interval: i32) -> (Application<NoHooks>, WidgetId, WidgetId) {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::default());
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Listener::default(), Frame::default());
+    let timer = Timer::insert(tree, Frame::default());
+    tree.add(root, timer);
+    tree.get::<Timer>(timer).unwrap().interval.set(interval);
+    app.set_root(Some(root));
+    (app, root, timer)
+}
+
+fn ticks(tree: &Tree, root: WidgetId) -> u32 {
+    tree.get::<Listener>(root).unwrap().ticks
+}
+
+#[test]
+fn a_timer_emits_every_interval_to_whoever_handles_it() {
+    let (mut app, root, _) = listening(10);
+    run_app_settling(&mut app, Vec::new(), Duration::from_millis(100)).unwrap();
+    assert!(ticks(&app.context.tree, root) >= 3);
+}
+
+#[test]
+fn a_removed_timer_stops_and_a_zero_interval_never_starts() {
+    let (mut app, root, timer) = listening(10);
+    let idle = Timer::insert(&mut app.context.tree, Frame::default());
+    app.context.tree.get::<Timer>(idle).unwrap().interval.set(0);
+    app.context.tree.add(root, idle);
+    assert!(!app.context.tree.get::<Timer>(idle).unwrap().is_ticking());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = seen.clone();
+    let remove = Action::call(move |context| {
+        context.tree.remove(root, timer);
+        into.lock().unwrap().push(ticks(&context.tree, root));
+    });
+    run_app_settling(&mut app, vec![remove], Duration::from_millis(80)).unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0] >= 1);
+    assert_eq!(ticks(&app.context.tree, root), seen[0]);
+    assert!(!app.context.tree.get::<Timer>(timer).unwrap().is_ticking());
+}
+
+#[test]
+fn changing_the_interval_rearms_the_timer() {
+    let (mut app, root, timer) = listening(0);
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let into = counts.clone();
+    let start = Action::call(move |context| {
+        into.lock().unwrap().push(ticks(&context.tree, root));
+        context.tree.get::<Timer>(timer).unwrap().interval.set(10);
+    });
+    run_app_settling(&mut app, vec![start], Duration::from_millis(100)).unwrap();
+    assert_eq!(*counts.lock().unwrap(), [0]);
+    assert!(ticks(&app.context.tree, root) >= 3);
 }

@@ -280,12 +280,22 @@ pub const SETTLE: Duration = Duration::from_millis(20);
 /// action unless it already stopped on its own.  Everything runs under a
 /// timeout, so a stuck loop fails the test instead of hanging it.
 pub fn run_app<H: Hooks>(app: &mut Application<H>, actions: Vec<Action>) -> io::Result<()> {
+    run_app_settling(app, actions, SETTLE)
+}
+
+/// [`run_app`] with another pause than [`SETTLE`] -- Python's `settle=`
+/// keyword: a test of a timer lets the loop run a while.
+pub fn run_app_settling<H: Hooks>(
+    app: &mut Application<H>,
+    actions: Vec<Action>,
+    settle: Duration,
+) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let waker = app.waker();
     let drive = async move {
-        tokio::time::sleep(SETTLE).await;
+        tokio::time::sleep(settle).await;
         for action in actions {
             match action {
                 Action::Event(event) => waker.post(event),
@@ -293,7 +303,7 @@ pub fn run_app<H: Hooks>(app: &mut Application<H>, actions: Vec<Action>) -> io::
                 Action::Call(call) => waker.call(call),
                 Action::Now(call) => call(),
             }
-            tokio::time::sleep(SETTLE).await;
+            tokio::time::sleep(settle).await;
         }
         waker.call(|context| context.exit());
     };

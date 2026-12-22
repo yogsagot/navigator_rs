@@ -53,6 +53,7 @@ use crate::stylesheet::{
 };
 use crate::tasks::{SpawnError, Tasks};
 use crate::terminal::CURSOR_SHAPE_NAMES;
+use crate::timers::{Repeat, Repeats, TickFuture};
 
 /// Which box-drawing characters a widget frames itself with.  A widget
 /// property rather than a `Style` field because a character set produces no
@@ -1154,6 +1155,7 @@ pub struct Tree {
     focus_cell: Computed<Option<WidgetId>>,
     /// The work [`Tree::spawn`] started.
     tasks: Tasks,
+    repeats: Repeats,
 }
 
 impl Default for Tree {
@@ -1175,6 +1177,7 @@ impl Default for Tree {
             is_exit_requested: Cell::new(false),
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
+            repeats: Repeats::default(),
         }
     }
 }
@@ -2094,6 +2097,22 @@ impl Tree {
     /// application's way to start and stop accepting it.
     pub fn tasks(&mut self) -> &mut Tasks {
         &mut self.tasks
+    }
+
+    /// Every callback [`Tree::call_every`] runs: a shared handle, so an
+    /// effect can hold it without the tree.
+    pub fn repeats(&self) -> Repeats {
+        self.repeats.clone()
+    }
+
+    /// Await `callback` every `period`, inside a batch, until the returned
+    /// [`Repeat`] is cancelled or the application stops; see
+    /// [`Repeats::call_every`].
+    pub fn call_every<F>(&self, period: std::time::Duration, callback: F) -> Repeat
+    where
+        F: for<'a> Fn(&'a mut Tree) -> TickFuture<'a> + 'static,
+    {
+        self.repeats.call_every(period, callback)
     }
 
     /// How spawned work reaches the tree while the application runs; see
