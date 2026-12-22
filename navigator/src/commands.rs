@@ -39,6 +39,39 @@ commands! {
     About => "About";
     UserMenu => "User";
     View => "View";
+    /// File > View > As Text: `cmViewText`, the viewer opened in text mode.
+    ViewAsText => "";
+    /// File > View > As Hex: `cmViewHex`, the viewer opened in hex mode.
+    ViewAsHex => "";
+
+    // -- the file viewer ------------------------------------------------------
+    //
+    // `StatusDef hcView`: bound in `file_window.nml`, captioned as DN captioned
+    // them there, so the key bar is the viewer's while a viewer has the
+    // keyboard.
+
+    /// F2, `cmUnWrap`: wrap long lines, or stop.
+    Unwrap => "(Un)Wrap";
+    /// F4, `cmHexMode`: text, hex, dump, and round again.
+    HexMode => "Hex/ASCII/Dump";
+    /// F5, `cmGotoCell`: go to a hex address.  Hex and dump only, as in DN.
+    GotoAddress => "Goto";
+    /// F6, `cmAddFilter`: no filter, `{ASCII}`, `{32-255}`.
+    AddFilter => "Filter";
+    /// F7, `cmSearchFor`: the *Find* dialog.
+    SearchFor => "Search";
+    /// Ctrl+F7, `cmReverseSearch`: the last search again, the other way.
+    ReverseSearch => "Reverse Search";
+    /// Shift+F7, `cmContinueSearch`: the last search again.
+    ContinueSearch => "Continue Search";
+    /// Ctrl+L: `cmContinueSearch` again, bound with no caption as DN bound it.
+    SearchAgain => "";
+    /// F3 in a viewer: close it, as Midnight Commander's F3 does.
+    ///
+    /// Not DOS Navigator's -- its `hcView` bound nothing to F3 -- and so bound
+    /// with no caption: the key that opened the viewer closes it again, and
+    /// the status line stays DN's.
+    CloseViewer => "";
     Edit => "Edit";
     Copy => "Copy";
     RenameMove => "Ren";

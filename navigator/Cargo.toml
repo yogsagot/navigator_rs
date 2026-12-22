@@ -24,6 +24,9 @@ navkit.workspace = true
 navml.workspace = true
 # The clock's local time: std has none.
 libc.workspace = true
+# The viewer's search runs on a thread, and its task waits on it with a
+# timeout before putting up the progress box.
+tokio.workspace = true
 
 [build-dependencies]
 navml-build.workspace = true
@@ -31,5 +34,3 @@ navml-build.workspace = true
 [dev-dependencies]
 navkit = { workspace = true, features = ["testing"] }
 tempfile = "3"
-# The subshell tests run a bare application for longer than `run_app` allows.
-tokio.workspace = true

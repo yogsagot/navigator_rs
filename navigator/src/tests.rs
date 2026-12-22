@@ -45,6 +45,9 @@ use crate::widgets::completion_list::CompletionList;
 use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
+
+/// Python's `tests/test_viewer.py`.
+mod viewer;
 use crate::commands::OpenTreeWindow;
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
@@ -55,11 +58,14 @@ use crate::widgets::command_line::CommandLine;
 use crate::widgets::console::Console;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::{count_files, files_line};
+use crate::widgets::file_viewer::ViewMode;
+use crate::widgets::file_window::FileWindow;
 use crate::widgets::keybar::KeyBar;
 use crate::widgets::main_menu::MainMenu;
 use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
+use crate::widgets::quick_viewer::QuickViewer;
 use crate::widgets::shell::ShellMarkup;
 use crate::widgets::tree_window::TreeWindow;
 use crate::widgets::{Manager, Panel, Shell};
@@ -610,13 +616,25 @@ fn every_part_the_sheet_names_is_one_a_widget_paints() {
     let mut tree = Tree::new();
     let id = Shell::screen(&mut tree, PathBuf::from("."), PathBuf::from("."), None);
     let (shell, manager) = (shell_of(&tree, id), manager_of(&tree, id));
-    let painted: Vec<(Vec<&str>, Vec<&str>)> = [
-        id,
+    let quick = tree
+        .get::<QuickViewer>(manager.quick)
+        .expect("a QuickViewer")
+        .viewer;
+    let (menu, manager_id, left, console, keybar, quick_view) = (
         shell.menu,
         shell.manager,
         manager.left,
         shell.console,
         shell.keybar,
+        manager.quick,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("f");
+    std::fs::write(&file, "text").unwrap();
+    let window = FileWindow::insert_for(&mut tree, Frame::default(), &file, ViewMode::Text)
+        .expect("a viewer");
+    let painted: Vec<(Vec<&str>, Vec<&str>)> = [
+        id, menu, manager_id, left, console, keybar, quick_view, quick, window,
     ]
     .into_iter()
     .map(|widget| {
@@ -2148,7 +2166,9 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// captions, with every one whose command has no handler yet in the status
 /// line's *Disabled* colour -- the bottom row's styles, and nothing else.
 /// That is also why this runs under `Navigator`: F1, F9 and F10 are the
-/// application's keys.
+/// application's keys.  And once more when F3 got its viewer: *View* left
+/// the *Disabled* colour, and the key bar's styles are the only thing that
+/// moved.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -2591,7 +2611,8 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
     let mut app = navigator(&root);
     let seen = Arc::new(Mutex::new(Vec::new()));
     run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
-    // MkDir and the menu work; the rest are file operations still to come.
+    // View, MkDir and the menu work; the rest are file operations still to
+    // come.
     let enabled: Vec<String> = seen
         .lock()
         .unwrap()
@@ -2599,7 +2620,7 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
         .filter(|(_, on)| *on)
         .map(|(title, _)| title.clone())
         .collect();
-    assert_eq!(enabled, ["MkDir", "Menu"]);
+    assert_eq!(enabled, ["View", "MkDir", "Menu"]);
 }
 
 #[test]
@@ -2734,7 +2755,7 @@ fn the_ctrl_row_greys_what_is_not_written_and_not_what_is() {
     .unwrap();
     let enabled = enabled.lock().unwrap();
     assert!(!enabled.contains(&"Print".to_string()));
-    assert_eq!(*enabled, ["New Manager", "Close", "Tree"]);
+    assert_eq!(*enabled, ["New Manager", "Close", "Tree", "Preview"]);
 }
 
 #[test]

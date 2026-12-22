@@ -514,4 +514,5 @@ mod scheme;
 mod subshell;
 #[cfg(test)]
 mod tests;
+mod viewer;
 mod widgets;

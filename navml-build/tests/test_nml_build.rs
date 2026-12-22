@@ -329,11 +329,16 @@ fn the_application_s_components_build() {
             "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/change_dir_dialog/change_dir_dialog_nml.rs",
             "widgets/clock/clock_nml.rs",
+            "widgets/file_window/file_window_nml.rs",
+            "widgets/goto_dialog/goto_dialog_nml.rs",
             "widgets/main_menu/main_menu_nml.rs",
             "widgets/manager/manager_nml.rs",
             "widgets/mkdir_dialog/mkdir_dialog_nml.rs",
+            "widgets/quick_viewer/quick_viewer_nml.rs",
+            "widgets/search_progress/search_progress_nml.rs",
             "widgets/shell/shell_nml.rs",
             "widgets/tree_window/tree_window_nml.rs",
+            "widgets/viewer_find_dialog/viewer_find_dialog_nml.rs",
         ]
     );
 }

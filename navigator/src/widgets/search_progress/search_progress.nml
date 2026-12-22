@@ -1,0 +1,42 @@
+use crate::widgets::search_progress::search_progress::{gauge_text, percent};
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::static_text::StaticText;
+
+#: A search that is taking a while: DOS Navigator's `TWhileView`, the box
+#: `SearchFileStr` put up once its timer ran out.
+#:
+#: `TWhileView` is a double frame with the title on the top edge, centred
+#: lines, and one *Stop* button (`dlStop`) that Esc and Enter press too.
+#: The first line is `StrGrd`'s thirty-column gauge, `█` done and `▒` to
+#: go; the second is the percentage.  DN opened it 29 wide and let the gauge
+#: widen it to 34, which is where this one starts.
+SearchProgress(Dialog):
+    modal_width: 34
+    modal_height: 8
+    title: "Search Progress"
+    buttons: "ok"
+    #: `TWhileView` drew its own frame, with no close icon in it.
+    closable: false
+
+    #: Where the search has got to, and how far it can go.  The position is
+    #: the offset being read, backwards or forwards, as `StrGrd(L, I)` was.
+    property position: 0i64
+    property total: 0i64
+
+    StaticText:
+        id: gauge_row
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: gauge_text(root.position, root.total)
+
+    StaticText:
+        id: percent_row
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: format!("{}%", percent(root.position, root.total))

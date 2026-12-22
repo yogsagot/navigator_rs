@@ -21,14 +21,22 @@ use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::list_viewer::Item;
 use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
+use tokio::sync::oneshot;
 
-use crate::commands::{ChangeDirectory, MakeDirectory, Rescan, SwitchPanel, ToggleTree};
+use crate::commands::{
+    ChangeDirectory, MakeDirectory, QuickView, Rescan, SwitchPanel, ToggleTree, View, ViewAsHex,
+    ViewAsText,
+};
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::show_path;
+use crate::widgets::file_viewer::{FileViewer, ViewMode};
+use crate::widgets::file_window::FileWindow;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::panel::error_text;
 use crate::widgets::panel::{DirEntry, Panel};
+use crate::widgets::quick_viewer::QuickViewer;
+use crate::widgets::quick_viewer::quick_viewer::show_in;
 
 /// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
 /// module so the document's `use` lines cannot collide with this file's.
@@ -65,13 +73,21 @@ pub struct Manager {
     /// tree running its own key or click -- Enter on an executable runs it in
     /// that directory, a Ctrl+double click types the entry's name.
     panel_cells: [PanelCells; 2],
+    /// The quick view's `FileViewer`: what Tab gives the keyboard to.
+    quick_viewer: WidgetId,
     /// The panel that last held the keyboard: what `active_panel` answers
     /// while neither does.  Kept by an effect registered in `mounted`.
     last_panel: Reactive<Option<WidgetId>>,
+    /// The panel something else stands in for -- the directory tree
+    /// (Ctrl+T) or the quick view (Ctrl+Q) -- and that something, or `None`
+    /// for both while the two panels are showing.  DOS Navigator's
+    /// `LType`/`RType`: one side at a time is ever not a panel.  Reactive, so
+    /// `active_panel` and the follow effects move with them.
+    pub replaced: Reactive<Option<WidgetId>>,
+    pub replacement: Reactive<Option<WidgetId>>,
     /// The panel the directory tree stands in for, or `None` while there is
-    /// no tree.  Reactive, so `active_panel` and the follow effects move with
-    /// it.
-    pub tree_replaces: Reactive<Option<WidgetId>>,
+    /// none.
+    pub tree_replaces: Computed<Option<WidgetId>>,
     /// How long the tree's cursor has to rest before the panel follows it:
     /// [`Manager::LOCATE_DELAY`] unless a test shortens it, as Python's
     /// monkeypatches the class attribute.
@@ -123,9 +139,19 @@ impl Manager {
         let markup = ManagerMarkup::build(tree, id, base);
         let (left, right) = (markup.left, markup.right);
         let (left_geometry, right_geometry) = (tree.geometry(left), tree.geometry(right));
-        let tree_replaces = Reactive::new(None).named("Manager.tree_replaces");
+        let replaced = Reactive::new(None).named("Manager.replaced");
+        let replacement = Reactive::new(None).named("Manager.replacement");
+        let directory = markup.directory_tree;
+        let tree_replaces = Computed::new(move || {
+            if replacement.get() == Some(directory) {
+                replaced.get()
+            } else {
+                None
+            }
+        })
+        .named("Manager.tree_replaces");
         let last_panel = Reactive::new(None).named("Manager.last_panel");
-        let active_panel = Computed::new(move || match tree_replaces.get() {
+        let active_panel = Computed::new(move || match replaced.get() {
             Some(replaced) if replaced == left => right,
             Some(_) => left,
             None if right_geometry.is_focused() => right,
@@ -134,20 +160,28 @@ impl Manager {
         })
         .named("Manager.active_panel");
         tree.geometry(markup.directory_tree).visible.set(false);
+        tree.geometry(markup.quick).visible.set(false);
         let cells = |panel: WidgetId| {
             let panel = tree.get::<Panel>(panel).expect("a Panel");
             (panel.path, panel.selected)
         };
         let panel_cells = [cells(left), cells(right)];
+        let quick_viewer = tree
+            .get::<QuickViewer>(markup.quick)
+            .expect("a QuickViewer")
+            .viewer;
         let mut markup = markup;
         markup.base.set_list_name(move |tree, id| {
-            Manager::list_name(tree, id, left, right, tree_replaces, active_panel)
+            Manager::list_name(tree, id, left, right, replaced, active_panel)
         });
         Manager {
             markup,
             active_panel,
             last_panel,
             panel_cells,
+            quick_viewer,
+            replaced,
+            replacement,
             tree_replaces,
             locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
         }
@@ -165,7 +199,7 @@ impl Manager {
         id: WidgetId,
         left: WidgetId,
         right: WidgetId,
-        tree_replaces: Reactive<Option<WidgetId>>,
+        replaced: Reactive<Option<WidgetId>>,
         active_panel: Computed<WidgetId>,
     ) -> String {
         let saved = Window::desktop_of(tree, id)
@@ -173,7 +207,7 @@ impl Manager {
             .and_then(|desktop| desktop.saved_focus(id));
         let panel = match saved {
             Some(saved)
-                if tree_replaces.get_untracked().is_none()
+                if replaced.get_untracked().is_none()
                     && !tree.holds(id, tree.focused())
                     && (saved == left || saved == right) =>
             {
@@ -187,7 +221,6 @@ impl Manager {
             .to_string()
     }
 
-    /// The path cell of panel `panel`.
     /// The directory the active panel shows: read through the panel's cell,
     /// so it answers while the panel itself is out of the tree.
     pub fn active_path(&self) -> PathBuf {
@@ -211,17 +244,19 @@ impl Manager {
         }
     }
 
+    /// The path cell of panel `panel`.
     fn path_of(tree: &Tree, panel: WidgetId) -> Reactive<PathBuf> {
         tree.get::<Panel>(panel).expect("a Panel").path
     }
 
-    /// Move the keyboard to the other panel, or between panel and tree.
+    /// Move the keyboard to the other panel, or between the panel and what
+    /// stands in for the other one.
     pub fn switch_panel(&self, tree: &Tree) {
-        if self.tree_replaces.get_untracked().is_some() {
-            let target = if tree.geometry(self.directory_tree).is_focused() {
+        if let Some(replacement) = self.replacement.get_untracked() {
+            let target = if tree.geometry(replacement).focus_within.get_untracked() {
                 self.active_panel.get_untracked()
             } else {
-                self.directory_tree
+                self.focus_target(replacement)
             };
             tree.focus(target);
             return;
@@ -241,7 +276,7 @@ impl Manager {
     // is the application's.
 
     /// Run one of the panel commands; false for anything else.
-    fn command(&self, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
+    fn command(&self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
         let panel = self.active_panel.get();
         if event.downcast_ref::<SwitchPanel>().is_some() {
             self.switch_panel(tree);
@@ -255,6 +290,14 @@ impl Manager {
             }
         } else if event.downcast_ref::<ToggleTree>().is_some() {
             self.toggle_tree(tree);
+        } else if event.downcast_ref::<QuickView>().is_some() {
+            self.toggle_quick_view(tree);
+        } else if event.downcast_ref::<View>().is_some()
+            || event.downcast_ref::<ViewAsText>().is_some()
+        {
+            self.view(id, tree, ViewMode::Text);
+        } else if event.downcast_ref::<ViewAsHex>().is_some() {
+            self.view(id, tree, ViewMode::Hex);
         } else if event.downcast_ref::<ChangeDirectory>().is_some() {
             // Started, not awaited, for the reason `MakeDirectory` gives.
             if let Some(waker) = tree.waker() {
@@ -283,47 +326,139 @@ impl Manager {
     // -- the directory tree -------------------------------------------------
 
     /// Ctrl+T: `SwitchView(dtTree)`.
-    ///
-    /// The **passive** panel gives way to the tree, in its place, and the
-    /// keyboard stays with the active one.  The second Ctrl+T puts the panel
-    /// back -- and gives it the keyboard if the tree had it, as the original
-    /// re-selected the panel it restored.
     pub fn toggle_tree(&self, tree: &mut Tree) {
-        let directory = self.directory_tree;
-        match self.tree_replaces.get_untracked() {
-            None => {
-                let active = self.active_panel.get_untracked();
-                let passive = if active == self.left {
-                    self.right
-                } else {
-                    self.left
-                };
-                let index = tree
-                    .children(self.panels)
-                    .iter()
-                    .filter(|&&child| child != directory)
-                    .position(|&child| child == passive)
-                    .expect("the passive panel is in the row");
-                tree.place_child(self.panels, directory, index);
-                let path = Manager::path_of(tree, active).get_untracked();
-                if let Some(view) = tree.get::<DirectoryTree>(directory) {
-                    view.show(&path);
-                }
-                tree.geometry(passive).visible.set(false);
-                tree.geometry(directory).visible.set(true);
-                self.tree_replaces.set(Some(passive));
-            }
-            Some(replaced) => {
-                let had_keys = tree.geometry(directory).is_focused();
-                tree.geometry(directory).visible.set(false);
+        self.switch_view(tree, self.directory_tree);
+    }
+
+    /// Ctrl+Q: `SwitchView(dtView)`, and the view loads the file under the
+    /// cursor.
+    pub fn toggle_quick_view(&self, tree: &mut Tree) {
+        self.switch_view(tree, self.quick);
+    }
+
+    /// What takes the keyboard when Tab goes to `replacement`: the quick
+    /// view's viewer, or the tree itself.
+    fn focus_target(&self, replacement: WidgetId) -> WidgetId {
+        if replacement == self.quick {
+            self.quick_viewer
+        } else {
+            replacement
+        }
+    }
+
+    /// DOS Navigator's `SwitchView`: `view` in the passive panel's place, or
+    /// out of it.
+    ///
+    /// The **passive** panel gives way to `view`, in its place, and the
+    /// keyboard stays with the active one.  Asking again for the view that is
+    /// showing puts the panel back -- and gives it the keyboard if the view
+    /// had it, as the original re-selected the panel it restored.  Asking for
+    /// the *other* view swaps it in where the first one stood, and the
+    /// keyboard goes back to the active panel, as `SwitchView` selected it.
+    pub fn switch_view(&self, tree: &mut Tree, view: WidgetId) {
+        let (current, replaced) = (
+            self.replacement.get_untracked(),
+            self.replaced.get_untracked(),
+        );
+        if current == Some(view) {
+            let had_keys = tree.geometry(view).focus_within.get_untracked();
+            tree.geometry(view).visible.set(false);
+            if let Some(replaced) = replaced {
                 tree.geometry(replaced).visible.set(true);
-                self.tree_replaces.set(None);
-                if had_keys {
-                    tree.focus(replaced);
-                }
+            }
+            self.replacement.set(None);
+            self.replaced.set(None);
+            if had_keys && let Some(replaced) = replaced {
+                tree.focus(replaced);
+            }
+            tree.invalidate();
+            return;
+        }
+        let active = self.active_panel.get_untracked();
+        let mut had_keys = false;
+        let passive = match (current, replaced) {
+            (Some(current), Some(replaced)) => {
+                had_keys = tree.geometry(current).focus_within.get_untracked();
+                tree.geometry(current).visible.set(false);
+                replaced
+            }
+            _ if active == self.left => self.right,
+            _ => self.left,
+        };
+        let index = tree
+            .children(self.panels)
+            .iter()
+            .filter(|&&child| child != view)
+            .position(|&child| child == passive)
+            .expect("the passive panel is in the row");
+        tree.place_child(self.panels, view, index);
+        if view == self.directory_tree {
+            let path = Manager::path_of(tree, active).get_untracked();
+            if let Some(directory) = tree.get::<DirectoryTree>(view) {
+                directory.show(&path);
             }
         }
+        tree.geometry(passive).visible.set(false);
+        tree.geometry(view).visible.set(true);
+        self.replaced.set(Some(passive));
+        self.replacement.set(Some(view));
+        if had_keys {
+            tree.focus(active);
+        }
         tree.invalidate();
+    }
+
+    /// The quick view shows whatever the active panel's cursor is on:
+    /// `SendLocated`, as an effect.
+    fn quick_view_follows_panel(&self, id: WidgetId, tree: &mut Tree) {
+        let (replacement, quick, active, left) =
+            (self.replacement, self.quick, self.active_panel, self.left);
+        let [left_cells, right_cells] = self.panel_cells;
+        let viewer = tree
+            .get::<FileViewer>(self.quick_viewer)
+            .expect("a FileViewer")
+            .clone();
+        tree.effect(id, move || {
+            if replacement.get() != Some(quick) {
+                return;
+            }
+            let (path, selected) = if active.get() == left {
+                left_cells
+            } else {
+                right_cells
+            };
+            let entry = selected
+                .get()
+                .and_then(|item| item.get::<DirEntry>().cloned());
+            let directory = path.get();
+            let shown = entry
+                .filter(|entry| !entry.is_dir)
+                .map(|entry| directory.join(entry.name));
+            untracked(|| show_in(&viewer, shown.as_deref()));
+        })
+        .named("Manager.quick_view_follows_panel");
+    }
+
+    /// F3: `cmFileView`, the selected file in a viewer window on this
+    /// window's desktop.
+    ///
+    /// A directory is passed over: DN counted its size (`CountLen`), which
+    /// is not written yet, and `..` has nothing to show.  A file that will
+    /// not open is said so, as a directory that will not be made is.
+    /// Started, not awaited, for that dialog's sake.
+    fn view(&self, id: WidgetId, tree: &mut Tree, mode: ViewMode) {
+        let Some((directory, entry)) = self.active_entry() else {
+            return;
+        };
+        let Some(desktop) = Window::desktop_of(tree, id) else {
+            return;
+        };
+        if entry.is_dir {
+            return;
+        }
+        if let Some(waker) = tree.waker() {
+            let _ = tree.spawn(view_file(waker, desktop, directory, entry.name, mode));
+        }
     }
 
     /// The tree's two follow rules, as effects: Python's `_tree_follows_panel`
@@ -405,6 +540,41 @@ impl Manager {
         })
         .named("Manager.panel_follows_tree");
     }
+}
+
+/// Open `name` in `directory` in a viewer on `desktop`, or say why not.
+async fn view_file(
+    waker: Waker,
+    desktop: WidgetId,
+    directory: PathBuf,
+    name: String,
+    mode: ViewMode,
+) {
+    let (sender, receiver) = oneshot::channel();
+    let path = directory.join(&name);
+    waker.call(move |context| {
+        let tree = &mut context.tree;
+        let refused = match FileWindow::insert_for(tree, Frame::default(), &path, mode) {
+            Ok(window) => {
+                Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+                None
+            }
+            Err(error) => Some(error_text(&error)),
+        };
+        let _ = sender.send(refused);
+    });
+    let Ok(Some(reason)) = receiver.await else {
+        return;
+    };
+    let _ = Dialog::execute(&waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Cannot view file".to_string());
+        dialog.prompt.set(format!("{name}: {reason}"));
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
 }
 
 impl ManagerEvents for Manager {
@@ -506,6 +676,7 @@ impl Widget for Manager {
         self.markup.base.mounted(id, tree);
         self.remember_panel(id, tree);
         self.follow_effects(id, tree);
+        self.quick_view_follows_panel(id, tree);
     }
 
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
@@ -577,6 +748,10 @@ impl Widget for Manager {
             EventType::of::<MakeDirectory>(),
             EventType::of::<ToggleTree>(),
             EventType::of::<ChangeDirectory>(),
+            EventType::of::<QuickView>(),
+            EventType::of::<View>(),
+            EventType::of::<ViewAsText>(),
+            EventType::of::<ViewAsHex>(),
         ]
     }
 
@@ -586,7 +761,7 @@ impl Widget for Manager {
         tree: &'a mut Tree,
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
-        if self.command(tree, event) {
+        if self.command(id, tree, event) {
             return handled(true);
         }
         self.markup.base.on_custom_event(id, tree, event)

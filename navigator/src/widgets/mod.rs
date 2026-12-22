@@ -18,13 +18,19 @@ pub mod command_line;
 pub mod completion_list;
 pub mod console;
 pub mod directory_tree;
+pub mod file_viewer;
+pub mod file_window;
+pub mod goto_dialog;
 pub mod keybar;
 pub mod main_menu;
 pub mod manager;
 pub mod mkdir_dialog;
 pub mod panel;
+pub mod quick_viewer;
+pub mod search_progress;
 pub mod shell;
 pub mod tree_window;
+pub mod viewer_find_dialog;
 
 pub use manager::Manager;
 #[cfg_attr(not(test), allow(unused_imports))]

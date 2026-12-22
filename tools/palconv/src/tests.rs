@@ -150,6 +150,25 @@ $panel-bg: $dn-blue;"),
     );
 }
 
+/// Python's `DEPARTURES`: a slot drawn otherwise than the palette says keeps
+/// its departure on regeneration, and says so beside it.
+#[test]
+fn a_departure_is_applied_and_marked() {
+    // DEFAULT.PAL's `$87`: light grey on dark grey.
+    let palette = decode(&stored(0x87, Some(STANDARD_DAC), Some(0))).unwrap();
+    let sheet = to_nss(&palette, "default", "DEFAULT.PAL", "Default");
+    assert!(
+        sheet.contains("$viewer-normal-text-fg: #d8d8d8;      /*  [117] Normal text -- Navigator: lighter text, for contrast; the .PAL has light_gray on dark_gray */
+$viewer-normal-text-bg: dark_gray;"),
+        "{sheet}"
+    );
+    let other = to_nss(&palette, "other", "OTHER.PAL", "Other");
+    assert!(
+        other.contains("$viewer-normal-text-fg: light_gray;"),
+        "{other}"
+    );
+}
+
 #[test]
 fn a_standard_adapter_names_the_colours() {
     let palette = decode(&stored(0x14, Some(STANDARD_DAC), Some(0))).unwrap();

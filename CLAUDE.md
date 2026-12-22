@@ -720,6 +720,40 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (clearing the prompt event before asking) has no counterpart: the Rust helper already takes an answer and a
   prompt arriving in one read. On the pty, Ctrl+Enter is sent as a kitty terminal sends it, with the modifier's
   press and the releases: a bare `CSI 13;5u` holds Ctrl in Python and not in Rust (legacy input never holds).
+- View window (Python's `71a8cdd81`): **F3 is DOS Navigator's internal viewer** (`FVIEWER.PAS`). nav's
+  **`crate::viewer`** is the model (`ViewSource`: `FileExt::read_at` into cached chunks, never mapped, so a truncated
+  log cannot `SIGBUS`; byte offsets as `i64`, nothing counts lines; `&self` methods over cells, since a widget paints
+  from `&self`). UTF-8, and an undecodable byte or a control is its CP437 glyph (`cp437`, Python's codec as a table);
+  a zero-width character is dropped unless it is a C1 control (Python asks `unicodedata`, which no allowed crate
+  has). **The search is matched by hand** (`SearchPattern`: per character the sorted encodings of its case variants
+  -- `CASEFOLD` holds the 21 single-character folds `lower` misses -- and an optional word boundary at each end;
+  UTF-8 is prefix-free, so nothing backtracks; `find_iter` is non-overlapping, as `re.finditer`). It runs on a
+  `std::thread` through a `Send` **`Finder`** (path, size, or the bytes of a file that reported none), and
+  **`SearchJob`** is two atomics. Python's module `last_search` is the thread's (`last_search`/`set_last_search`),
+  as `history::shared` is. Rust-only **`FileViewer`** (`widgets/file_viewer/`: `ViewMode`, reactive
+  `path`/`size`/`mode`/`wrap`/`filter`/`top`/`x_delta`/`cursor`/`hit`, computed `info_text`; `Clone`, every field a
+  handle, so the quick view's effect steers it; `open`, `show(source)`, `close_file`, `seek`, `scroll_rows`,
+  `cycle_mode`, `toggle_wrap`, `show_hit`, `key(name)`); markup+Rust **`FileWindow(Window)`** (`insert_for(tree,
+  frame, path, mode) -> io::Result`, which opens the file before building anything; `keys:` Esc closes, F3
+  `CloseViewer` uncaptioned, F2/F4/F5/F6/F7, Ctrl+F7, Shift+F7, Ctrl+L; `enables` greys Goto in text, Unwrap
+  outside it, the repeats with no last search). **A scroll bar's value is an `i32`**, so `bar_units`/`bar_offset`
+  count a file past 2 GiB in larger units. Goto and the searches are spawned tasks reaching the viewer through
+  `Waker::call`; a search waits `PROGRESS_DELAY` with `tokio::time::timeout` (tokio is now a normal dependency of
+  nav), then `tokio::select!`s the work against markup+Rust **`SearchProgress(Dialog)`**, which **reads the job on
+  a repeat it registers in `mounted`** (a repeat holds tree handles that cannot cross to the task, where Python's
+  watcher owns it); Stop answers a cancel. Markup+Rust **`GotoDialog`** (`parse_address`: hex, `$` or `0x`) and
+  **`ViewerFindDialog`** (`insert_with(tree, frame, last)`; the caption's link to the field's line is set by the
+  hand-written half, since markup cannot reach a child's child). **Ctrl+Q** is markup+Rust **`QuickViewer`** (a
+  framed `FileViewer`; the bar's `visible` is bound in `build` to the viewer's focus, which is no markup property;
+  `show_in(viewer, path)`). The `Manager`'s `tree_replaces` became `replaced`/`replacement` (reactive) and a
+  computed `tree_replaces`; **`Manager::switch_view`** is DN's `SwitchView`, shared by Ctrl+T and Ctrl+Q, Tab
+  moves between a panel and the replacement (`focus_target`), and the quick view follows the active panel through
+  an effect over the kept panel cells. F3, File > View > As Text / As Hex (`ViewAsText`, `ViewAsHex`) spawn
+  `view_file` on the window's desktop, or *Cannot view file*. `palconv` gained Python's **`DEPARTURES`** (`default`
+  [117] is `#d8d8d8`, marked in the theme's comment); every theme still matches Python's byte for byte. Tests:
+  `navigator/src/tests/viewer.rs` (Python's `test_viewer.py`, a child of `tests.rs` to share its helpers);
+  Python's monkeypatched slow `_find` is `viewer::slow_searches`, a thread-local hook a `Finder` takes when made.
+  Read-only, as Python's is.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -731,12 +765,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `e08390f06` "Enter to run executable". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `71a8cdd81` "View window". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `71a8cdd81` "View window".
+screenshot tool and its docs.) Next: `b8188b33b` "Edit window".
 
 ## Commands
 

@@ -6,6 +6,7 @@ use crate::commands::{PhoneBook, PrintFile, QuickView, Reanimate, SortBy, SplitC
 use crate::commands::{InsertName, InsertPath, ToggleDescriptions, ToggleShowMode};
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::panel::Panel;
+use crate::widgets::quick_viewer::QuickViewer;
 use navml::widgets::layout::horizontal_layout::HorizontalLayout;
 use navml::widgets::window::Window;
 
@@ -98,3 +99,9 @@ Manager(Window):
         #: id is `tree`, which every generated `build` takes for the tree.
         DirectoryTree:
             id: directory_tree
+
+        #: The quick view Ctrl+Q puts there instead, placed the same way.
+        #: Its title keeps clear of the window icons, as a panel's does.
+        QuickViewer:
+            id: quick
+            title_margin: 5

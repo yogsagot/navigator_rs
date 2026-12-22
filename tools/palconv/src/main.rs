@@ -465,6 +465,44 @@ const HAND_NAMED: [(usize, &str); 23] = [
 
 const LIVE: [usize; 8] = [1, 2, 4, 85, 88, 90, 91, 172];
 
+/// One colour of a departure: a DOS colour index, or a `#rrggbb` a VGA
+/// never had.
+#[derive(Debug, Clone, Copy)]
+enum Shade {
+    #[allow(dead_code)]
+    Index(usize),
+    Hex(&'static str),
+}
+
+/// A slot Navigator deliberately draws otherwise than the palette says:
+/// theme name, slot index, foreground and background (`None` keeps the
+/// palette's), and why.
+type Departure = (
+    &'static str,
+    usize,
+    Option<Shade>,
+    Option<Shade>,
+    &'static str,
+);
+
+/// Where Navigator deliberately draws a slot other than as the palette says.
+/// Applied when the theme is written, and marked in its comment, so a
+/// regeneration keeps the departure and a reader of the theme sees it was
+/// one.
+///
+/// * `default` \[117\], the viewer's *Normal text*: `$87` in DEFAULT.PAL,
+///   light grey on dark grey -- #AAAAAA on #555555, a contrast of 2.6:1 that
+///   is barely legible on a modern screen.  #D8D8D8 is between light grey
+///   and white, keeps the ground DN chose, and is the dimmest grey that a
+///   sixteen-colour terminal rounds to white rather than back to light grey.
+const DEPARTURES: [Departure; 1] = [(
+    "default",
+    117,
+    Some(Shade::Hex("#d8d8d8")),
+    None,
+    "lighter text, for contrast",
+)];
+
 const CHAINS: [(usize, &str); 23] = [
     (1, "CBackground[1]"),
     (2, "CMenuView, CStatusLine[1]"),
@@ -704,16 +742,24 @@ fn group_rule(group: &str, width: usize) -> String {
 /// rule reads yet can be carried along at no cost.
 fn to_nss(palette: &Palette, name: &str, source: &str, description: &str) -> String {
     let custom = palette.has_custom_dac();
+    let departure = |index: usize| {
+        DEPARTURES
+            .iter()
+            .find(|departure| departure.0 == name && departure.1 == index)
+    };
+    let spell = |shade: Shade| match shade {
+        Shade::Hex(text) => text.to_string(),
+        Shade::Index(index) if custom => format!("$dn-{}", DOS_COLORS[index]),
+        Shade::Index(index) => DOS_COLORS[index].to_string(),
+    };
     let color = |index: usize| {
         let (fg, bg) = palette.split(index);
-        if custom {
-            (
-                format!("$dn-{}", DOS_COLORS[fg]),
-                format!("$dn-{}", DOS_COLORS[bg]),
-            )
-        } else {
-            (DOS_COLORS[fg].to_string(), DOS_COLORS[bg].to_string())
+        let (mut fg, mut bg) = (Shade::Index(fg), Shade::Index(bg));
+        if let Some(&(_, _, new_fg, new_bg, _)) = departure(index) {
+            fg = new_fg.unwrap_or(fg);
+            bg = new_bg.unwrap_or(bg);
         }
+        (spell(fg), spell(bg))
     };
 
     let mut out: Vec<String> = [
@@ -774,7 +820,15 @@ fn to_nss(palette: &Palette, name: &str, source: &str, description: &str) -> Str
         }
         let (fg, bg) = color(slot.index);
         let definition = format!("${}-fg: {fg};", slot.name);
-        out.push(format!("{definition:<38}/*{} */", slot.comment()));
+        let mut comment = slot.comment();
+        if let Some(&(_, _, _, _, why)) = departure(slot.index) {
+            let (was_fg, was_bg) = palette.split(slot.index);
+            comment += &format!(
+                " -- Navigator: {why}; the .PAL has {} on {}",
+                DOS_COLORS[was_fg], DOS_COLORS[was_bg]
+            );
+        }
+        out.push(format!("{definition:<38}/*{comment} */"));
         out.push(format!("${}-bg: {bg};", slot.name));
     }
 
