@@ -1701,8 +1701,38 @@ fn alt_x_quits_from_the_panels() {
     assert!(!app.is_running());
 }
 
-/// It has always been a desktop key rather than a global one: with the
-/// console up it is a keystroke like any other.
+/// It used to be `Manager`'s, so closing the window took the key with it.
+#[test]
+fn alt_x_quits_once_the_file_manager_is_closed() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let alt_f3 = KeyEvent {
+        alt: true,
+        ..key("f3")
+    };
+    let alive = Arc::new(Mutex::new(Vec::new()));
+    let seen = alive.clone();
+    run_app(
+        &mut app,
+        vec![
+            alt_f3.into(),
+            Action::call(|_| {}),
+            alt_x().into(),
+            Action::call(move |context| seen.lock().unwrap().push(context.is_running())),
+        ],
+    )
+    .unwrap();
+    let manager = shell(&app).manager;
+    assert_eq!(app.context.tree.parent(manager), None);
+    // The loop stopped after Alt+X's batch, so the probe never ran: run_app
+    // exits by itself once the actions are done, so `is_running` alone
+    // would pass without the key doing anything.
+    assert!(alive.lock().unwrap().is_empty());
+    assert!(!app.is_running());
+}
+
+/// It is a desktop key rather than a global one: with the console up over
+/// the windows it is a keystroke like any other.
 #[test]
 fn alt_x_goes_to_the_child_from_the_console() {
     let (_directory, root) = fixture();
@@ -1759,7 +1789,7 @@ fn the_application_keeps_only_what_is_global() {
         [
             ("down", false),
             ("tab", false),
-            ("alt+x", false),
+            ("alt+x", true),
             ("ctrl+o", true)
         ]
     );

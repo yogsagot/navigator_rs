@@ -108,29 +108,26 @@ impl Manager {
         tree.focus(other);
     }
 
-    /// The file manager's own keys: switching panels, rescanning, F7 and
-    /// Alt+X.
+    /// The window's own keys: switching panels, rescanning and Mkdir.
     ///
     /// The keys that move *within* a panel are no longer here: up, down, the
     /// pages, home, end and Enter belong to the list and are `ListViewer`'s,
     /// reached along the focus path.  What is left is what genuinely needs
-    /// the window -- which panel, and the ways out.
+    /// the window -- which panel, and what to do in it.
     ///
     /// Reached only when nothing nearer the keyboard claimed the key, which
     /// while the console is showing means never -- the console holds the
     /// focus and the desktop this window is on is hidden, so none of this
-    /// needs to ask whether it is visible.  Alt+X is here rather than with
-    /// the other two ways out because it has always been a desktop key: with
-    /// the console up it is a keystroke for the child, and the child gets it
-    /// by this method never running.
+    /// needs to ask whether it is visible.
+    ///
+    /// Alt+X is not here: a way out of Navigator cannot live on a window the
+    /// user can close, so it is `Navigator::on_key`'s.
     ///
     /// Window's own keys (the keyboard move mode) are not passed on, as
     /// Python's `on_key` does not call its base's.
     fn manager_key(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
         let panel = self.active_panel.get();
-        if event.matches(&["alt+x"]) {
-            tree.exit();
-        } else if event.matches(&["tab"]) {
+        if event.matches(&["tab"]) {
             self.switch_panel(tree);
         } else if event.matches(&["f7"]) {
             // **Started, not awaited.**  A handler that waits for a dialog

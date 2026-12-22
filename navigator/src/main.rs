@@ -22,6 +22,7 @@ use navkit::{
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::widgets::console::Console;
 use crate::widgets::{Manager, Shell};
+use navml::widgets::Desktop;
 
 /// The file manager application.
 struct Navigator {
@@ -51,6 +52,15 @@ impl Navigator {
         tree.get::<Shell>(self.shell).expect("the root is a Shell")
     }
 
+    /// Whether Ctrl+O has put windows away to show the console.
+    fn console_over_windows(&self, tree: &Tree) -> bool {
+        let shell = self.shell(tree);
+        shell.console_visible.get()
+            && tree
+                .get::<Desktop>(shell.desktop)
+                .is_some_and(|desktop| desktop.active_window.get().is_some())
+    }
+
     /// The file manager window, whether or not it is still open.
     #[cfg_attr(not(test), allow(dead_code))]
     fn manager<'a>(&self, tree: &'a Tree) -> &'a Manager {
@@ -78,10 +88,16 @@ impl Hooks for Navigator {
     /// Navigator -- both of which have to work while a child program is
     /// eating every other keystroke.
     ///
+    /// **Alt+X is the third way out, and it is here because a window can be
+    /// closed.**  It lived on `Manager` once, and closing the file manager
+    /// took the key with it.  It is still a desktop key rather than a global
+    /// one: while Ctrl+O has put the windows away it is a keystroke for the
+    /// child -- Meta+X in a shell or an editor -- and is left alone.  With no
+    /// window left the console *is* the desktop, and Alt+X quits from it.
+    ///
     /// Everything else went to the widget that owns it: `Console::on_key`
     /// for the console's scrollback and the child, `Manager::on_key` for
-    /// moving about the panels and for Alt+X, `Desktop::on_key` for the
-    /// window keys.
+    /// moving about the panels, `Desktop::on_key` for the window keys.
     ///
     /// **Nothing here reaches past a modal.**  An application hook runs
     /// before navkit routes a key to the modal, so without the first line
@@ -97,6 +113,10 @@ impl Hooks for Navigator {
             return true;
         }
         if event.matches(&["f10", "ctrl+q"]) {
+            context.exit();
+            return true;
+        }
+        if event.matches(&["alt+x"]) && !self.console_over_windows(&context.tree) {
             context.exit();
             return true;
         }

@@ -335,7 +335,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   does not call Window's, as Python's does not, so Ctrl+F5 on it strands the keyboard on the window in both). A press on
   a zoomed title only takes hold (`Drag::Unzoom`): the first move unzooms under the pointer and carries on as a move,
   so a press alone stays half of a double click. `Panel`
-  has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline everything while a modal is up.
+  has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline everything while a modal is up. Alt+X is the
+  hooks' too (it was `Manager`'s, so closing the file manager took it along), but quits only unless the console is
+  showing over a window (`console_over_windows`): then it is the child's Meta+X.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -347,9 +349,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9e04ae0a1` "Window doubleclick zoom fix" (with `aee6e70b5` "Pytest fix", which needed
-no code: its fixture runs pytest from the repository root, and `cargo test` always runs a package's tests from that
-package's directory). Next: `539a4d353` "Alt+X fix".
+Last ported Python commit: `539a4d353` "Alt+X fix". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs
+pytest from the repository root, and `cargo test` always runs a package's tests from that package's directory.)
+Next: `47ce0a4bb` "Tab fix".
 
 ## Commands
 
