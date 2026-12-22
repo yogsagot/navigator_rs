@@ -3810,6 +3810,36 @@ fn ctrl_f3_from_the_console_with_no_file_manager_left() {
     assert!(tree.holds(only, tree.focused()));
 }
 
+/// Opening a window is what shows it: the desktop announces the opening and
+/// the shell hides the console, so no command has to remember to.
+#[test]
+fn a_tree_window_opened_behind_the_console_brings_the_desktop_back() {
+    // Ctrl+O, or close the last window.
+    for hide in [ctrl("o"), ctrl("f4")] {
+        let (_directory, root) = fixture();
+        let mut app = quiet_navigator(&root);
+        run_app(
+            &mut app,
+            vec![
+                hide.into(),
+                Action::call(|_| {}),
+                Action::call(|context| {
+                    let tree = &mut context.tree;
+                    let origin = tree.origin().unwrap();
+                    tree.emit_soon(origin, OpenTreeWindow);
+                }),
+                Action::call(|_| {}),
+            ],
+        )
+        .unwrap();
+        let tree = &app.context.tree;
+        let window = active_window(tree).expect("a window in front");
+        assert!(tree.get::<TreeWindow>(window).is_some());
+        assert!(!shell(&app).console_visible.get());
+        assert!(tree.holds(window, tree.focused()));
+    }
+}
+
 #[test]
 fn the_tree_window_steers_the_file_manager_in_front() {
     let (_directory, root) = fixture();

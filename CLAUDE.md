@@ -555,6 +555,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `--dim-modal`/`--no-dim-modal` (argparse's `BooleanOptionalAction`, default on); `Navigator::application` leaves it
   off, as Python's `Navigator(...)` does, so tests paint undimmed. pyte has no faint attribute: the pty driver tracks
   SGR 2 per drawn cell itself (skipping `38;2;r;g;b`'s parameters) and compares a `.faint` grid.
+- Window open event shows desktop (Python's `322cebb68`): navml's `Desktop::open` raises **`OpenedEvent`** (declared
+  beside `EmptiedEvent`) through `Tree::emit_soon`, so only while the application runs, as Python's
+  `spawn(emit(..))`; the `Shell`'s generated `on_desktop_opened` brings the windows back over the console
+  (`Shell::hide_console`, `toggle_console`'s hiding half, since the shell is lifted), and `new_manager` no longer
+  does it itself, so Disk > Directory tree from the console shows its window too. On the pty a window opened with no
+  file manager to follow lists the working directory, which the harness makes differ.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -566,11 +572,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `b9e48b6f0` "Madal overlay dimming". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `322cebb68` "Window open event shows desktop". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
-`1e6a8fdcd` "readme" touch only docs.) Next: `322cebb68` "Window open event shows desktop".
+`1e6a8fdcd` "readme" touch only docs.) Next: `289337f3d` "Windows list".
 
 ## Commands
 

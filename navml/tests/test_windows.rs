@@ -13,7 +13,7 @@ use navkit::{
     Application, Container, Event, Frame, Handled, Hooks, KeyEvent, MouseClickEvent, ScreenBuffer,
     Surface, Tree, Widget, WidgetId, handled,
 };
-use navml::widgets::desktop::{Desktop, EmptiedEvent};
+use navml::widgets::desktop::{Desktop, EmptiedEvent, OpenedEvent};
 use navml::widgets::window::Chrome;
 use navml::widgets::{Dialog, Modal, Window};
 
@@ -503,7 +503,13 @@ fn a_desktop_declares_what_it_emits() {
     let mut tree = Tree::new();
     let desktop = Desktop::insert(&mut tree, Frame::default());
     let declared = tree.get::<Desktop>(desktop).unwrap().emits();
-    assert_eq!(declared, [EventType::of::<EmptiedEvent>()]);
+    assert_eq!(
+        declared,
+        [
+            EventType::of::<OpenedEvent>(),
+            EventType::of::<EmptiedEvent>()
+        ]
+    );
 }
 
 #[test]

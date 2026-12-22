@@ -13,7 +13,7 @@ use navkit::stylesheet::Stylesheet;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 use navml::commands::OpenMenu;
-use navml::widgets::desktop::{Desktop, EmptiedEvent};
+use navml::widgets::desktop::{Desktop, EmptiedEvent, OpenedEvent};
 use navml::widgets::layout::dock_layout::DockLayout;
 use navml::widgets::menu::menu_bar::MenuBar;
 
@@ -175,14 +175,6 @@ impl Shell {
         let manager = Manager::on(tree, start.clone(), start);
         let desktop = self.desktop;
         Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, manager));
-        // Python's `toggle_console`, which this lifted shell cannot call by
-        // id: the console goes away and the new window takes the keyboard.
-        if self.console_visible.get() {
-            self.console_visible.set(false);
-            Desktop::with(tree, desktop, |on, tree| {
-                on.activate(desktop, tree, manager)
-            });
-        }
     }
 
     // -- the directory tree window ------------------------------------------
@@ -222,6 +214,25 @@ impl Shell {
         true
     }
 
+    /// Put the console away and bring the windows back, if it is showing and
+    /// a window is there to show: [`Shell::toggle_console`]'s hiding half,
+    /// for a shell that is lifted out of the tree and so cannot be called by
+    /// id.
+    fn hide_console(&self, tree: &mut Tree) {
+        if !self.console_visible.get() {
+            return;
+        }
+        let desktop = self.desktop;
+        let Some(window) = tree
+            .get::<Desktop>(desktop)
+            .and_then(|on| on.active_window.get())
+        else {
+            return;
+        };
+        self.console_visible.set(false);
+        Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
+    }
+
     /// Show the console if it is not showing already.
     pub fn show_console(&self, tree: &mut Tree) {
         show_console(tree, self.console_visible, self.console);
@@ -244,6 +255,23 @@ fn start_console(tree: &Tree, console: WidgetId) {
 }
 
 impl ShellEvents for Shell {
+    /// A window was opened on `desktop`: if Ctrl+O had put the windows away,
+    /// bring them back.
+    ///
+    /// Here rather than in each command that opens one, which is what used
+    /// to let Disk > Directory tree open a window nobody could see: opening
+    /// *is* the request to show it, whatever the window and whoever opened
+    /// it.
+    async fn on_desktop_opened(
+        &mut self,
+        _id: WidgetId,
+        tree: &mut Tree,
+        _event: &OpenedEvent,
+    ) -> bool {
+        self.hide_console(tree);
+        true
+    }
+
     /// The last window on `desktop` closed: the console is all there is.
     ///
     /// Named by the generator's `on_<id>_<event>` convention, so the stub it

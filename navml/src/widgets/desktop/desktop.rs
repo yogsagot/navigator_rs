@@ -38,6 +38,16 @@ use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 use crate::commands::{CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, ZoomWindow};
 use crate::widgets::window::Window;
 
+/// A window was opened on a desktop.
+///
+/// Whoever can hide the desktop listens for it, so that a window opened while
+/// the desktop is out of sight is brought into view by being opened -- not by
+/// every command that opens one remembering to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OpenedEvent;
+
+impl CustomEvent for OpenedEvent {}
+
 /// The last window on a desktop was closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EmptiedEvent;
@@ -99,6 +109,11 @@ impl Desktop {
     // -- opening, raising, closing ------------------------------------------
 
     /// Put `window` on top of the others and give it the keyboard.
+    ///
+    /// Raises [`OpenedEvent`] once the application is running -- a window
+    /// opened while the tree is being built has nothing to announce.  Emitted
+    /// after the dispatch ([`Tree::emit_soon`], Python's `spawn(emit(..))`),
+    /// since this desktop is lifted while it opens one.
     pub fn open(&mut self, id: WidgetId, tree: &mut Tree, window: WidgetId) -> WidgetId {
         if let Some(on) = tree.find::<Window>(window) {
             on.desktop.set(Some(self.active_window));
@@ -109,6 +124,7 @@ impl Desktop {
             tree.layout(window, width, height);
         }
         self.activate(id, tree, window);
+        tree.emit_soon(id, OpenedEvent);
         window
     }
 
@@ -281,6 +297,9 @@ impl Widget for Desktop {
     }
 
     fn emits(&self) -> Vec<EventType> {
-        vec![EventType::of::<EmptiedEvent>()]
+        vec![
+            EventType::of::<OpenedEvent>(),
+            EventType::of::<EmptiedEvent>(),
+        ]
     }
 }
