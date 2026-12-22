@@ -311,9 +311,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Panel:focused`, `Manager::mounted` focuses the left one), F7 spawns `make_directory`, and `read_directory` offers no
   `..` for a bare `.` (pathlib's `Path(".").parent == Path(".")`; Rust's is `""`). The golden desktop
   (`navigator/tests/fixtures/desktop-80x24.txt`, Python's file) is painted by an ignored test re-run in a fresh
-  process started in a temporary directory, since Python's `chdir` would race the parallel tests. Known Python
-  difference: a change of focus alone (Tab, a click on the other panel) does not repaint in Python at this commit, so
-  its terminal keeps the previous frame until the next key; Rust repaints after every batch.
+  process started in a temporary directory, since Python's `chdir` would race the parallel tests. Until
+  Python's `47ce0a4bb` "Tab fix" a change of focus alone (Tab, a click on the other panel) did not repaint in Python;
+  Rust always repainted after every batch, so that commit only brought the test (`tab_repaints_on_its_own`).
 - Movable windows (Python's `8e74819a7` + `a766b5a60`): the old `Window` is **`Modal`** (fixed, centred, `modal`,
   `modal_width`/`modal_height`; x/y bound in `Modal::build`), `Dialog(Modal)`; **`Window`** is a desktop window (markup
   properties title/closable/zoomable/resizable/min_width/min_height/zoomed, nothing about its rectangle bound:
@@ -349,9 +349,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `539a4d353` "Alt+X fix". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs
+Last ported Python commit: `47ce0a4bb` "Tab fix". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs
 pytest from the repository root, and `cargo test` always runs a package's tests from that package's directory.)
-Next: `47ce0a4bb` "Tab fix".
+Next: `4b537c9a4` "Clock"
 
 ## Commands
 

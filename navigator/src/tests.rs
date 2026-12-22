@@ -627,6 +627,33 @@ fn tab_switches_panels() {
     assert_eq!(left(&app).cursor.get(), 0);
 }
 
+/// Tab moves the focus and nothing else, and Python's application did not
+/// repaint for its own observables -- so the switch appeared only with the
+/// next key.  Counted in frames, because the state was right all along.
+#[test]
+fn tab_repaints_on_its_own() {
+    let (_directory, root) = fixture();
+    let terminal = FakeTerminal::new(80, 24);
+    let mut app = Navigator::application(root.clone(), root.clone(), default_scheme())
+        .unwrap()
+        .with_terminal(terminal.clone());
+    let painted = Arc::new(Mutex::new(Vec::new()));
+    let probe = |terminal: FakeTerminal, painted: Arc<Mutex<Vec<usize>>>| {
+        Action::call(move |_| painted.lock().unwrap().push(terminal.state().frames.len()))
+    };
+    run_app(
+        &mut app,
+        vec![
+            probe(terminal.clone(), painted.clone()),
+            key("tab").into(),
+            probe(terminal.clone(), painted.clone()),
+        ],
+    )
+    .unwrap();
+    let painted = painted.lock().unwrap();
+    assert_eq!(painted[1], painted[0] + 1);
+}
+
 #[test]
 fn enter_descends_in_the_active_panel() {
     let (_directory, root) = fixture();
