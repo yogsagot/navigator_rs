@@ -261,14 +261,49 @@ fn locate_opens_every_branch_above_the_node_it_finds() {
 // -- keys and the mouse --------------------------------------------------------
 
 #[test]
-fn left_and_right_move_up_and_down_as_in_the_original() {
+fn right_opens_the_branch_and_moves_to_its_first_child() {
     let mut tree = sample_tree();
-    tree.view().cursor.set(2);
+    tree.view().cursor.set(3); // lib, closed
     settle();
     tree.press([key("right")]);
-    assert_eq!(tree.view().cursor.get(), 3);
-    tree.press([key("left"), key("left")]);
-    assert_eq!(tree.view().cursor.get(), 1);
+    assert!(child(&child(&tree.root(), 1), 0).is_expanded());
+    let selected = |tree: &Mounted| tree.view().selected_node.get().unwrap().name().to_string();
+    assert_eq!(selected(&tree), "x");
+    tree.press([key("right")]); // x has no children: down a row
+    assert_eq!(selected(&tree), "share");
+}
+
+#[test]
+fn left_and_backspace_move_to_the_parent() {
+    for name in ["left", "backspace"] {
+        let mut tree = sample_tree();
+        tree.view().cursor.set(4); // share
+        settle();
+        let selected = |tree: &Mounted| tree.view().selected_node.get().unwrap().name().to_string();
+        tree.press([key(name)]);
+        assert_eq!(selected(&tree), "usr", "{name}");
+        tree.press([key(name)]);
+        assert_eq!(selected(&tree), "/", "{name}");
+        tree.press([key(name)]); // the root has no parent
+        assert_eq!(selected(&tree), "/", "{name}");
+    }
+}
+
+#[test]
+fn backspace_closes_the_parent_and_left_does_not() {
+    let mut tree = sample_tree();
+    let usr = child(&tree.root(), 1);
+    tree.view().cursor.set(4); // share
+    settle();
+    tree.press([key("left")]);
+    assert_eq!(tree.view().selected_node.get(), Some(usr.clone()));
+    assert!(usr.is_expanded());
+    tree.view().cursor.set(4);
+    settle();
+    tree.press([key("backspace")]);
+    assert_eq!(tree.view().selected_node.get(), Some(usr.clone()));
+    assert!(!usr.is_expanded());
+    assert!(!tree.names().contains(&"share".to_string()));
 }
 
 #[test]

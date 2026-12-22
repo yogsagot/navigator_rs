@@ -33,11 +33,14 @@
 //! *Selected passive* while it has not, which a sheet says with the owner's
 //! `:focused`.
 //!
-//! **The keys are `TTreeView.HandleCommand`'s.**  Left and Right move up and
-//! down, as there; Space, `+` and `-` open or close the branch under the
-//! cursor; `*` opens every branch already read; typing searches forward for a
-//! name starting with what was typed; Enter emits [`ChosenEvent`].  A click
-//! on the `[+]` of a row opens it.
+//! **The keys are `TTreeView.HandleCommand`'s, but for two.**  Left and
+//! Backspace go to the parent node, and Backspace closes it behind them;
+//! Right opens the branch under the cursor and goes to its first child, or
+//! down a row when it has none -- where `TTreeView` moved Left and Right up
+//! and down, which duplicated the arrows beside them.  Space, `+` and `-` open
+//! or close the branch under the cursor; `*` opens every branch already read;
+//! typing searches forward for a name starting with what was typed; Enter
+//! emits [`ChosenEvent`].  A click on the `[+]` of a row opens it.
 //!
 //! What opens, closes and moves the cursor is [`TreeCells`], a `Copy` handle
 //! of the view's cells, so that an effect -- which cannot hold the tree --
@@ -568,6 +571,26 @@ impl TreeView {
 
     /// Move to the next row, from `start` on and round, whose name begins
     /// with `text`.
+    /// Open `node` and put the cursor on its first child, or on the next
+    /// row when it has none.
+    pub fn descend(&self, node: &TreeNode) {
+        let cells = self.cells();
+        let children = if node.has_children() {
+            node.children()
+        } else {
+            Vec::new()
+        };
+        match children.first() {
+            Some(first) => cells.select(first),
+            None => {
+                // A node assumed to have children may have been read and
+                // found empty, and its `[+]` has to go.
+                cells.refresh();
+                self.list.move_cursor(1);
+            }
+        }
+    }
+
     fn search_for(&self, text: &str, start: i32) {
         let wanted = text.to_lowercase();
         let rows: Vec<String> = self
@@ -759,16 +782,24 @@ impl Widget for TreeView {
                     return true;
                 }
             }
-            let moved;
-            let event = if event.matches(&["left"]) {
-                moved = KeyEvent::new("up");
-                &moved
-            } else if event.matches(&["right"]) {
-                moved = KeyEvent::new("down");
-                &moved
-            } else {
-                event
-            };
+            let node = cells.selected_node();
+            if event.matches(&["left", "backspace"]) {
+                if let Some(parent) = node.as_ref().and_then(|node| node.parent()) {
+                    if event.matches(&["backspace"]) {
+                        // Closing the branch brings the cursor out onto it.
+                        cells.collapse(&parent);
+                    } else {
+                        cells.select(&parent);
+                    }
+                }
+                return true;
+            }
+            if event.matches(&["right"]) {
+                if let Some(node) = node {
+                    self.descend(&node);
+                }
+                return true;
+            }
             match self.list.take_key(event) {
                 ListKey::Declined => false,
                 ListKey::Taken => true,

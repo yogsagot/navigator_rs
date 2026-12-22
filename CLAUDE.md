@@ -522,6 +522,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `shell.manager` for the tree window and the unclaimed `ChosenEvent`; `shell.manager` stays the first one. On the
   pty, Ctrl+F3 with none open lists the process's working directory, which the harness makes differ (Python runs
   in its export).
+- Tree view key bindings (Python's `39cdc37c5`): `TreeView`'s Left and Backspace go to the parent node (Backspace
+  closing it, through `TreeCells::collapse`), Right is `TreeView::descend` (the first child, else `refresh` and
+  down a row) -- no longer Up and Down.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -533,10 +536,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `f3e7d0c55` "nav.sh" (`nav.sh` runs `nav` through `cargo run`, where Python's activates
-the venv; it passes no arguments, as Python's does not). (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `39cdc37c5` "Tree view key bindings". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
+`a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`a1ab44011` "Falling blocks game from late Soviet Union".
+`38c3e0b85` "readme" (it and `1e6a8fdcd` touch only docs), then `9c6c01ca7` "dynamic navbar".
 
 ## Commands
 
