@@ -4249,6 +4249,86 @@ fn alt_0_behind_the_console_is_left_for_the_child() {
     assert!(app.context.tree.modal().is_none());
 }
 
+#[test]
+fn tile_cascade_and_close_all_are_enabled_with_a_file_manager_open() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            for caption in ["Tile", "Cascade", "Close all"] {
+                let item = menu_entry(tree, shell.menu, &["Window", caption]);
+                let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+                probe
+                    .lock()
+                    .unwrap()
+                    .push(tree.command_enabled_from(command, Some(left)));
+            }
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true, true, true]);
+}
+
+/// Emit `command` from the focus, as Python spawns `emit` on a widget.
+fn emitted(command: impl navkit::events::CustomEvent + Send + 'static) -> Action {
+    Action::call(move |context| {
+        let tree = &mut context.tree;
+        let origin = tree.origin().unwrap();
+        tree.emit_soon(origin, command);
+    })
+}
+
+#[test]
+fn tile_puts_two_file_managers_one_above_the_other() {
+    use navml::commands::TileWindows;
+
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    listing(
+        &mut app,
+        vec![ctrl("f3").into(), wait(), emitted(TileWindows), wait()],
+    );
+    let tree = &app.context.tree;
+    let desktop = tree.frame(shell(&app).desktop);
+    let [first, second] = managers(tree)[..] else {
+        panic!("two file managers")
+    };
+    let zoomed = |id| tree.find::<Window>(id).unwrap().zoomed.get();
+    assert!(!zoomed(first) && !zoomed(second));
+    let (first, second) = (tree.frame(first), tree.frame(second));
+    assert_eq!((first.y, first.height + second.height), (0, desktop.height));
+    assert_eq!(second.y, first.height);
+    assert_eq!((first.width, second.width), (desktop.width, desktop.width));
+}
+
+#[test]
+fn tile_arranges_the_tree_window_with_the_file_manager() {
+    use navml::commands::TileWindows;
+
+    let (_directory, root) = fixture();
+    let app = tree_window_run(&root, vec![emitted(TileWindows), Action::call(|_| {})]);
+    let tree = &app.context.tree;
+    let desktop = shell(&app).desktop;
+    let [manager, tree_window] = Desktop::windows(tree, desktop)[..] else {
+        panic!("two windows")
+    };
+    assert!(tree.get::<TreeWindow>(tree_window).is_some());
+    let (desktop, manager, tree_window) = (
+        tree.frame(desktop),
+        tree.frame(manager),
+        tree.frame(tree_window),
+    );
+    assert_eq!((manager.x, manager.y, manager.width), (0, 0, desktop.width));
+    assert_eq!((tree_window.x, tree_window.y), (0, manager.height));
+    assert_eq!(manager.height + tree_window.height, desktop.height);
+}
+
 // -- ≡ > About (Python's `test_about.py`) -------------------------------------
 
 /// The workspace `Cargo.toml`'s value for `key` in `[workspace.package]`, read

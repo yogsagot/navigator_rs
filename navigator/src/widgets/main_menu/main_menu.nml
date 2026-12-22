@@ -1,5 +1,5 @@
 use crate::commands::{About, Calculator, ChangeDirectory, Copy, Delete, Edit, MakeDirectory, NewManager, OpenTreeWindow, Quit, RenameMove, Rescan, ToggleConsole, ToggleTree, UserMenu, View};
-use navml::commands::{CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, WindowManager, ZoomWindow};
+use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_item::MenuItem;
 use navml::widgets::menu::menu_line::MenuLine;
@@ -434,10 +434,13 @@ MainMenu(MenuBar):
         text: "~W~indow"
         MenuItem:
             text: "~T~ile"
+            command: TileWindows
         MenuItem:
             text: "C~a~scade"
+            command: CascadeWindows
         MenuItem:
             text: "Cl~o~se all"
+            command: CloseAllWindows
         MenuLine:
         MenuItem:
             text: "~S~ize/Move"

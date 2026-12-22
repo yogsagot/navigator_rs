@@ -54,6 +54,21 @@ commands! {
     ///
     /// DOS Navigator's `cmWindowManager`, Window > List (Alt-0).
     WindowManager => "List";
+    /// Lay the tileable windows side by side over the whole desktop.
+    ///
+    /// DOS Navigator's `cmTile`, Window > Tile.  Like the two below it has no
+    /// key, because the original bound none.
+    TileWindows => "Tile";
+    /// Stack the tileable windows, each one cell down and right of the one
+    /// under it.
+    ///
+    /// DOS Navigator's `cmCascade`, Window > Cascade.
+    CascadeWindows => "Cascade";
+    /// Close every window that can be closed.
+    ///
+    /// DOS Navigator's `cmClearDesktop`, Window > Close all: a `cmClose`
+    /// broadcast, so a window without a close icon stays.
+    CloseAllWindows => "Close all";
     /// Dismiss a dialog without an answer.
     Cancel => "Cancel";
     /// Press a dialog's default button, wherever the focus is.

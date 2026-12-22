@@ -583,6 +583,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `is_mounted`, because a desktop's own `mounted` runs before its windows are flagged. **Known difference**: crossterm
   reads every `CSI n;m R` as a cursor-position report and drops it, so a legacy xterm's modified F3 (`ESC[1;5R`,
   Ctrl+F3) never arrives; the pty drivers send `ESC[13;5~`. Under the kitty protocol F3 is `CSI 13;..~` and works.
+- Tile, cascade, close all (Python's `0dc7b57eb`): navml's `TileWindows`/`CascadeWindows`/`CloseAllWindows` (no
+  key; Window > Tile, Cascade, Close all), handled by the `Desktop`. `Window` gained the markup property `tileable`
+  (on by default, unlike `ofTileable`) and `Window::locate` (raise to the minimum, unzoom, no clamp).
+  `Desktop::tileable_windows`, `Desktop::tile`/`cascade` (associated functions over `&Tree`: they only write reactive
+  cells, `MostEqualDivisors`/`DividerLoc` as private `most_equal_divisors`/`divider`), and `close_all(&mut self, ..)`
+  through `close_window`, since the desktop is the one running. `enables` answers the three from the whole stack.
 - About dialog (Python's `8f29de908`): nav's `commands::About` (≡ > About), which the `Shell` handles by spawning
   `Dialog::execute` of markup+Rust **`AboutDialog(Dialog)`** (`widgets/about_dialog/`: `buttons: "ok"`, `prompt:
   about_text(&project_info())`; the hand-written half centres `message` and turns its `links` on). **`crate::about`**
@@ -607,11 +613,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1eaa5f2b4` "Dim truecolor backgrounds and foregrounds". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `0dc7b57eb` "Windows tile, cascade, close all". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
-`1e6a8fdcd` "readme" touch only docs.) Next: `0dc7b57eb` "Windows tile, cascade, close all". (`cba790e83` "Screenshot" is skipped, as
+`1e6a8fdcd` "readme" touch only docs.) Next: `cfe9b5748` "Command line". (`cba790e83` "Screenshot" is skipped, as
 `1da32abfb` was: it changes only the screenshot tool and its docs.)
 
 ## Commands

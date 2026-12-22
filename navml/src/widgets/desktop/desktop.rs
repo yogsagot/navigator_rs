@@ -21,6 +21,12 @@
 //! it, since a window activated by its own press is out of the tree while
 //! that press runs.
 //!
+//! **Tile and Cascade are DOS Navigator's own arithmetic**, ported from
+//! `TDesktop.Tile` and `TDesktop.Cascade` in `DNAPP.PAS` rather than
+//! invented: they arrange every `tileable` window (all of them unless one opts
+//! out -- a deliberate departure from `ofTileable`'s opt-in), count the bottom
+//! one first, and leave the z-order alone.
+//!
 //! A desktop never holds a modal.  A modal is overlaid on the root, which is
 //! a level above this, so no window can be raised past it.
 //!
@@ -37,7 +43,8 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
 use crate::commands::{
-    CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, WindowManager, ZoomWindow,
+    CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow,
+    TileWindows, WindowManager, ZoomWindow,
 };
 use crate::widgets::dialog::dialog::Dialog;
 use crate::widgets::window::Window;
@@ -245,9 +252,128 @@ impl Desktop {
         }
     }
 
+    /// The windows Tile and Cascade arrange, bottom to top.
+    pub fn tileable_windows(tree: &Tree, id: WidgetId) -> Vec<WidgetId> {
+        Desktop::windows(tree, id)
+            .into_iter()
+            .filter(|&window| {
+                tree.geometry(window).visible.get()
+                    && tree
+                        .find::<Window>(window)
+                        .is_some_and(|window| window.tileable.get())
+            })
+            .collect()
+    }
+
+    /// Window > Tile: share desktop `id` out between the tileable windows.
+    ///
+    /// More rows than columns, as DOS Navigator's `TileColumnsFirst` was never
+    /// set -- two windows lie one above the other -- and the columns a grid
+    /// cannot fill evenly, the rightmost ones, take a row more.  The bottom
+    /// window gets the top-left tile.  A desktop too small for the grid is
+    /// left as it was, which is all `TileError` ever did.
+    pub fn tile(tree: &Tree, id: WidgetId) {
+        let windows = Desktop::tileable_windows(tree, id);
+        let count = windows.len() as i32;
+        if count == 0 {
+            return;
+        }
+        let frame = tree.frame(id);
+        let (width, height) = (frame.width, frame.height);
+        let (columns, rows) = most_equal_divisors(count, true);
+        if width / columns == 0 || height / rows == 0 {
+            return;
+        }
+        let left_over = count % columns;
+        let even = (columns - left_over) * rows;
+        for (position, &window) in windows.iter().enumerate() {
+            let position = position as i32;
+            let (column, row, column_rows) = if position < even {
+                (position / rows, position % rows, rows)
+            } else {
+                (
+                    (position - even) / (rows + 1) + columns - left_over,
+                    (position - even) % (rows + 1),
+                    rows + 1,
+                )
+            };
+            let x = divider(0, width, columns, column);
+            let y = divider(0, height, column_rows, row);
+            if let Some(window) = tree.find::<Window>(window) {
+                window.locate(
+                    x,
+                    y,
+                    divider(0, width, columns, column + 1) - x,
+                    divider(0, height, column_rows, row + 1) - y,
+                );
+            }
+        }
+    }
+
+    /// Window > Cascade: every tileable window a cell down and right of the
+    /// one under it, **all the same size**.
+    ///
+    /// A departure from `TDesktop.Cascade`, which kept every window's
+    /// bottom-right corner on the desktop's, so each one lower in the stack was
+    /// larger and, raised, covered every window above it.  Here the size is
+    /// the desktop's less the steps the stack takes, so only the top window
+    /// reaches the corner, and a window brought forward still leaves the edges
+    /// of the ones above it showing.  Left alone when that size is below some
+    /// window's minimum -- `TileError` was empty.
+    pub fn cascade(tree: &Tree, id: WidgetId) {
+        let windows: Vec<&Window> = Desktop::tileable_windows(tree, id)
+            .into_iter()
+            .filter_map(|window| tree.find::<Window>(window))
+            .collect();
+        if windows.is_empty() {
+            return;
+        }
+        let steps = windows.len() as i32 - 1;
+        let frame = tree.frame(id);
+        let (width, height) = (frame.width - steps, frame.height - steps);
+        if windows
+            .iter()
+            .any(|window| window.min_width.get() > width || window.min_height.get() > height)
+        {
+            return;
+        }
+        for (offset, window) in windows.iter().enumerate() {
+            window.locate(offset as i32, offset as i32, width, height);
+        }
+    }
+
+    /// Window > Close all: close every window that has a close icon.
+    ///
+    /// `cmClearDesktop` broadcast `cmClose`, which a window without one
+    /// ignores.  Closed front to back, and the last to go raises
+    /// [`EmptiedEvent`] as a single close would.
+    pub fn close_all(&mut self, id: WidgetId, tree: &mut Tree) {
+        for window in Desktop::windows(tree, id).into_iter().rev() {
+            if tree
+                .find::<Window>(window)
+                .is_some_and(|window| window.closable.get())
+            {
+                self.close_window(id, tree, window);
+            }
+        }
+    }
+
     /// Run a window command on the active window; false if it is not
     /// one, or there is no window to run it on.
     fn window_command(&mut self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
+        let event_any = event as &dyn Any;
+        if event_any.is::<TileWindows>() {
+            Desktop::tile(tree, id);
+            return true;
+        }
+        if event_any.is::<CascadeWindows>() {
+            Desktop::cascade(tree, id);
+            return true;
+        }
+        if event_any.is::<CloseAllWindows>() {
+            self.close_all(id, tree);
+            return true;
+        }
         let Some(window) = self.active_window.get_untracked() else {
             return false;
         };
@@ -291,7 +417,8 @@ impl Widget for Desktop {
     /// and the other arrives as a plain Tab -- so they take the keys its
     /// status lines bind `cmNext` and `cmPrev` to everywhere, F9 and
     /// Shift-F9.  That leaves Ctrl-F6 for DOS Navigator's Calculator.  Alt-0
-    /// is the same menu's *List*, `cmWindowManager`.  Consulted after the
+    /// is the same menu's *List*, `cmWindowManager`.  Tile, Cascade and Close
+    /// all have no key, because the original gave them none.  Consulted after the
     /// active window's own children, because this desktop is further from
     /// the focus than they are.
     fn keys(&self) -> Vec<(&'static str, Binding)> {
@@ -313,12 +440,27 @@ impl Widget for Desktop {
             EventType::of::<PreviousWindow>(),
             EventType::of::<CloseWindow>(),
             EventType::of::<WindowManager>(),
+            EventType::of::<TileWindows>(),
+            EventType::of::<CascadeWindows>(),
+            EventType::of::<CloseAllWindows>(),
         ]
     }
 
     /// Every window command needs a window; zooming one needs it zoomable,
-    /// and closing it closable.
-    fn enables(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+    /// and closing it closable.  Tile and Cascade need a window that is
+    /// tileable, and Close all one that is closable, wherever it is in the
+    /// stack.
+    fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        let any = command as &dyn Any;
+        if any.is::<TileWindows>() || any.is::<CascadeWindows>() {
+            return !Desktop::tileable_windows(tree, id).is_empty();
+        }
+        if any.is::<CloseAllWindows>() {
+            return Desktop::windows(tree, id).into_iter().any(|window| {
+                tree.find::<Window>(window)
+                    .is_some_and(|window| window.closable.get())
+            });
+        }
         let Some(window) = self.active_window.get() else {
             return false;
         };
@@ -350,6 +492,26 @@ impl Widget for Desktop {
             EventType::of::<EmptiedEvent>(),
         ]
     }
+}
+
+/// Columns and rows for `count` tiles: `MostEqualDivisors`, favouring rows.
+fn most_equal_divisors(count: i32, favor_rows: bool) -> (i32, i32) {
+    let mut i = count.isqrt();
+    if count % i != 0 && count % (i + 1) == 0 {
+        i += 1;
+    }
+    i = i.max(count / i);
+    if favor_rows {
+        (count / i, i)
+    } else {
+        (i, count / i)
+    }
+}
+
+/// Where the `position`-th of `parts` equal parts of `low`..`high` starts:
+/// `DividerLoc`.
+fn divider(low: i32, high: i32, parts: i32, position: i32) -> i32 {
+    (high - low) * position / parts + low
 }
 
 /// Alt+0: *Windows Manager* over `desktop`, and the window chosen in it comes

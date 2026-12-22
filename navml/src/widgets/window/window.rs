@@ -369,6 +369,20 @@ impl Window {
         );
     }
 
+    /// Take this rectangle outright, as Tile and Cascade hand it out.
+    ///
+    /// Turbo Vision's `Locate`: the size is raised to the minimum and nothing
+    /// else is checked, and a zoomed window stops being one -- its rectangle
+    /// is no longer the desktop's.
+    pub fn locate(&self, x: i32, y: i32, width: i32, height: i32) {
+        self.zoomed.set(false);
+        let geometry = self.geometry;
+        geometry.x.set(x);
+        geometry.y.set(y);
+        geometry.width.set(self.min_width.get().max(width));
+        geometry.height.set(self.min_height.get().max(height));
+    }
+
     /// Fill the desktop, or go back to the rectangle that filling it replaced.
     pub fn toggle_zoom(&mut self) {
         let (width, height) = self.bounds();

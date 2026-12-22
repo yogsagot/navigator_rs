@@ -709,3 +709,201 @@ fn a_modal_sits_above_every_window_and_blocks_what_is_outside() {
     assert_eq!(app.context.tree.children(root).last(), Some(&dialog));
     assert_ne!(app.context.tree.focused(), Some(back.inner));
 }
+
+// -- Window > Tile, Cascade, Close all ---------------------------------------
+
+/// [`open_new`], then `set` on the window before anything reads it.
+fn open_with(
+    app: &mut Application<Plain>,
+    desktop: WidgetId,
+    rectangle: (i32, i32, i32, i32),
+    set: impl FnOnce(&Window),
+) -> Win {
+    let (x, y, width, height) = rectangle;
+    let win = window(&mut app.context.tree, x, y, width, height);
+    set(app.context.tree.get::<Window>(win.id).unwrap());
+    open(app, desktop, win)
+}
+
+fn rects(app: &Application<Plain>, windows: &[Win]) -> Vec<(i32, i32, i32, i32)> {
+    windows.iter().map(|win| rect(app, win.id)).collect()
+}
+
+#[test]
+fn tile_shares_the_desktop_as_dos_navigator_did() {
+    for (count, expected) in [
+        (1, vec![(0, 0, 80, 22)]),
+        // More rows than columns: TileColumnsFirst was never set.
+        (2, vec![(0, 0, 80, 11), (0, 11, 80, 11)]),
+        (3, vec![(0, 0, 80, 7), (0, 7, 80, 7), (0, 14, 80, 8)]),
+        (
+            4,
+            vec![
+                (0, 0, 40, 11),
+                (0, 11, 40, 11),
+                (40, 0, 40, 11),
+                (40, 11, 40, 11),
+            ],
+        ),
+        // The column the grid cannot fill evenly takes a row more.
+        (
+            5,
+            vec![
+                (0, 0, 40, 11),
+                (0, 11, 40, 11),
+                (40, 0, 40, 7),
+                (40, 7, 40, 7),
+                (40, 14, 40, 8),
+            ],
+        ),
+    ] {
+        let (mut app, desktop) = desk();
+        let windows: Vec<Win> = (0..count)
+            .map(|i| open_new(&mut app, desktop, (3 * i, i, 30, 10)))
+            .collect();
+        let top = active_window(&app, desktop);
+        Desktop::tile(&app.context.tree, desktop);
+        settle();
+        // The bottom window gets the first tile, and the z-order is left alone.
+        assert_eq!(rects(&app, &windows), expected, "{count} windows");
+        let ids: Vec<WidgetId> = windows.iter().map(|win| win.id).collect();
+        assert_eq!(Desktop::windows(&app.context.tree, desktop), ids);
+        assert_eq!(active_window(&app, desktop), top);
+    }
+}
+
+#[test]
+fn every_window_is_tileable_unless_it_says_not() {
+    let mut tree = Tree::new();
+    let id = Window::insert(&mut tree, Frame::default());
+    assert!(tree.get::<Window>(id).unwrap().tileable.get());
+}
+
+#[test]
+fn tile_leaves_untileable_windows_and_unzooms_the_others() {
+    let (mut app, desktop) = desk();
+    let zoomed = open_new(&mut app, desktop, (0, 0, 30, 10));
+    Window::with(&mut app.context.tree, zoomed.id, |on, _| on.toggle_zoom());
+    let other = open_with(&mut app, desktop, (5, 5, 30, 10), |window| {
+        window.tileable.set(false)
+    });
+    Desktop::tile(&app.context.tree, desktop);
+    settle();
+    assert!(!of(&app, zoomed).zoomed.get());
+    assert_eq!(rect(&app, zoomed.id), (0, 0, 80, 22));
+    assert_eq!(rect(&app, other.id), (5, 5, 30, 10));
+}
+
+#[test]
+fn cascade_steps_equal_windows_so_a_raised_one_hides_none_above_it() {
+    let (mut app, desktop) = desk();
+    let windows: Vec<Win> = (0..3)
+        .map(|_| open_new(&mut app, desktop, (10, 5, 30, 10)))
+        .collect();
+    Desktop::cascade(&app.context.tree, desktop);
+    settle();
+    // One size for all; only the top window reaches the desktop's corner.
+    assert_eq!(
+        rects(&app, &windows),
+        [(0, 0, 78, 20), (1, 1, 78, 20), (2, 2, 78, 20)]
+    );
+}
+
+#[test]
+fn cascade_is_refused_when_the_minimum_size_does_not_fit() {
+    let (mut app, desktop) = desk();
+    let windows: Vec<Win> = (0..3)
+        .map(|_| {
+            open_with(&mut app, desktop, (10, 1, 30, 20), |window| {
+                window.min_height.set(21)
+            })
+        })
+        .collect();
+    let before = rects(&app, &windows);
+    Desktop::cascade(&app.context.tree, desktop);
+    settle();
+    assert_eq!(rects(&app, &windows), before);
+    for win in &windows {
+        // Exactly the 22 - 2 a three-window cascade leaves.
+        of(&app, *win).min_height.set(20);
+    }
+    Desktop::cascade(&app.context.tree, desktop);
+    settle();
+    assert_eq!(
+        rects(&app, &windows),
+        [(0, 0, 78, 20), (1, 1, 78, 20), (2, 2, 78, 20)]
+    );
+}
+
+#[test]
+fn close_all_closes_every_closable_window() {
+    let mut app = Application::new(Plain).with_terminal(FakeTerminal::new(80, 24));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Container, Frame::default());
+    let desktop = Desktop::insert(tree, Frame::default());
+    tree.add(root, desktop);
+    let heard = Rc::new(Cell::new(0));
+    let count = heard.clone();
+    tree.set_handler::<EmptiedEvent, _>(root, move |_, _| {
+        count.set(count.get() + 1);
+        handled(true)
+    });
+    app.set_root(Some(root));
+    let stays = open_with(&mut app, desktop, (0, 0, 30, 10), |window| {
+        window.closable.set(false)
+    });
+    open_new(&mut app, desktop, (5, 5, 30, 10));
+    open_new(&mut app, desktop, (10, 8, 30, 10));
+    let close_all = move |context: &mut navkit::AppContext| {
+        Desktop::with(&mut context.tree, desktop, |on, tree| {
+            on.close_all(desktop, tree)
+        });
+    };
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let look = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(close_all),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let active = tree.get::<Desktop>(desktop).unwrap().active_window.get();
+                look.lock()
+                    .unwrap()
+                    .push((Desktop::windows(tree, desktop), active));
+                tree.find::<Window>(stays.id).unwrap().closable.set(true);
+            }),
+            Action::call(close_all),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(vec![stays.id], Some(stays.id))]);
+    assert!(Desktop::windows(&app.context.tree, desktop).is_empty());
+    assert_eq!(heard.get(), 1);
+}
+
+#[test]
+fn tile_cascade_and_close_all_need_a_window_that_consents() {
+    use navkit::commands::Command;
+    use navml::commands::{CascadeWindows, CloseAllWindows, TileWindows};
+
+    let (mut app, desktop) = desk();
+    let commands: [&dyn Command; 3] = [&TileWindows, &CascadeWindows, &CloseAllWindows];
+    let enabled = |app: &Application<Plain>| -> Vec<bool> {
+        let tree = &app.context.tree;
+        let on = tree.get::<Desktop>(desktop).unwrap();
+        commands
+            .iter()
+            .map(|&command| on.enables(desktop, tree, command))
+            .collect()
+    };
+    assert_eq!(enabled(&app), [false, false, false]);
+    open_with(&mut app, desktop, (0, 0, 30, 10), |window| {
+        window.closable.set(false);
+        window.tileable.set(false);
+    });
+    assert_eq!(enabled(&app), [false, false, false]);
+    open_new(&mut app, desktop, (5, 5, 30, 10));
+    assert_eq!(enabled(&app), [true, true, true]);
+}
