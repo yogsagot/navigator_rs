@@ -28,6 +28,7 @@
 //! which letters mean anything depends on the captions of whatever controls
 //! the dialog holds, and a table is fixed when the type is.
 
+use crate::widgets::dialog::history::History;
 use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
@@ -249,6 +250,21 @@ impl Dialog {
         }
     }
 
+    /// Remember every line in dialog `id` that has a history button.
+    ///
+    /// What accepting a dialog did in Turbo Vision, by its `cmRecordHistory`
+    /// broadcast.  Cancelling records nothing, so a mistyped name abandoned
+    /// with Esc does not come back to be picked.
+    pub fn record_history(id: WidgetId, tree: &Tree) {
+        let mut stack = tree.children(id).to_vec();
+        while let Some(widget) = stack.pop() {
+            if let Some(handle) = History::handle_of(tree, widget) {
+                handle.record(tree);
+            }
+            stack.extend(tree.children(widget).iter().copied());
+        }
+    }
+
     /// What OK means.  `true` unless a derived dialog says otherwise.
     pub fn accept(&self) -> Answer {
         match &self.accept {
@@ -329,6 +345,7 @@ impl Dialog {
 impl DialogEvents for Dialog {
     /// `ok` was clicked, and the generated half said so by name.
     async fn on_ok_click(&mut self, id: WidgetId, tree: &mut Tree, _event: &ClickEvent) -> bool {
+        Dialog::record_history(id, tree);
         let answer = self.accept();
         self.close(id, tree, answer);
         true

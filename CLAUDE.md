@@ -465,6 +465,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   menu (quit is Alt+X, or File > Exit), the commands carry DOS Navigator's status-line titles (`PullDown` gone), the
   `KeyBar` is a `TStatusLine` (`KeyBar::items(tree, width)`, a click runs the item and is always claimed), and the
   old `menubar` widget is gone.
+- History (Python's `d65654aaf`): **`navml::history`** (`HistoryStore`: per-id lists, newest first, `limit` unpinned
+  entries (`MAX_ENTRIES` 20), pinned ones never evicted; `to_data`/`load_data` over a `Data` map of `Entry`, a bare
+  string being `Entry::from`). Python's process-wide `HISTORY` is **`history::shared()`, the thread's
+  `Rc<RefCell<HistoryStore>>`**: the application runs on one thread, and each test has its own, so nothing clears it
+  between tests as Python's conftest does. navml's Rust-only **`dialog/history/`**: `History` (the `▐↓▌` button,
+  `link`/`history_id` reactive, `store`) and `HistoryList` (a modal `ListViewer` embedder, layout a no-op). They act
+  while one another is lifted, so they share a cloned **`HistoryHandle`** (button id, both cells, store: `record`,
+  `open(tree, value)`, `choose`); `InputLine::history: Option<WidgetId>` is set by the button in `mounted` (Python
+  keeps an effect on `link`; a link changed after mounting is not followed) and Down in the line hands the line's
+  own text to `open`, the line being lifted. `Dialog::record_history(id, tree)` runs from `on_ok_click`. `Field`
+  gained `history_id` and a `History` child (visible when named); `MkdirDialog`'s is `"mkdir"`. The store tests are
+  navml's `tests/test_history.rs`, the dialog ones nav's.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -476,9 +488,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `0b3841d16` "Menus". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `d65654aaf` "History". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`d65654aaf` "History".
+`11171fe48` "Directory tree".
 
 ## Commands
 

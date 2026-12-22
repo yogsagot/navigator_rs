@@ -21,6 +21,7 @@
 //!
 //! Positions count characters, as Python's string indices do.
 
+use crate::widgets::dialog::history::History;
 use navkit::events::{CustomEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::glyphs::{DEFAULT_SCROLLBAR, scrollbar};
 use navkit::reactive::Reactive;
@@ -52,6 +53,11 @@ pub struct InputLine {
     /// Where the selection started, or `None`.  May be either side of
     /// `cursor`: an anchor is a place, not a bound.
     pub anchor: Reactive<Option<usize>>,
+    /// The [`History`] button beside this line, or `None`.  Set by the
+    /// button, which names the line it serves; the line only needs it for
+    /// Down, which arrives here because the line holds the keyboard and the
+    /// button is not on the way up from it.
+    pub history: Option<WidgetId>,
 }
 
 impl std::ops::Deref for InputLine {
@@ -89,6 +95,7 @@ impl InputLine {
             cursor: Reactive::new(0).named("InputLine.cursor"),
             first: Reactive::new(0).named("InputLine.first"),
             anchor: Reactive::new(None).named("InputLine.anchor"),
+            history: None,
         }
     }
 
@@ -298,9 +305,21 @@ impl Widget for InputLine {
     fn on_key<'a>(
         &'a mut self,
         _id: WidgetId,
-        _tree: &'a mut Tree,
+        tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
+        if let Some(history) = self.history
+            && event.matches(&["down"])
+            && !self.control().geometry.inert.get()
+        {
+            // Turbo Vision's THistory took Down from its focused line.  The
+            // line is out of the tree while this runs, so it hands over its
+            // own text.
+            if let Some(handle) = History::handle_of(tree, history) {
+                handle.open(tree, Some(self.value.get_untracked()));
+            }
+            return navkit::handled(true);
+        }
         navkit::handled(self.take_key(event))
     }
 

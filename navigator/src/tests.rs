@@ -45,7 +45,9 @@ use crate::widgets::panel::DirEntry;
 use crate::widgets::shell::ShellMarkup;
 use crate::widgets::{Manager, Panel, Shell};
 use navml::commands::OpenMenu;
+use navml::widgets::Field;
 use navml::widgets::dialog::control::parse_shortcut;
+use navml::widgets::dialog::history::HistoryList;
 use navml::widgets::menu::menu_bar::{MenuBar, MenuSession, SHADOW};
 use navml::widgets::menu::menu_box::{MenuBox, key_caption};
 use navml::widgets::menu::menu_item::MenuCommand;
@@ -2719,4 +2721,217 @@ fn every_menu_has_an_id_a_plugin_can_reach_it_by() {
         })
         .unwrap();
     assert_eq!(sub_menu::text_of(tree, entries[at + 1]), "~Z~ip...");
+}
+
+// -- input history in the Make directory dialog -------------------------------
+//
+// Python's `tests/test_history.py`, its second half.  The shared store is the
+// thread's, and the loop runs on the test's thread, so what a test adds before
+// it starts is what the dialog finds.
+
+/// The Make directory dialog's field, while it is the modal.
+fn mkdir_field(tree: &Tree) -> &Field {
+    let dialog = tree.get::<MkdirDialog>(tree.modal().unwrap()).unwrap();
+    tree.get::<Field>(dialog.entry).unwrap()
+}
+
+/// The modal's type, as Python's `type(a.modal).__name__` names it.
+fn modal_name(tree: &Tree) -> &'static str {
+    let modal = tree.modal().unwrap();
+    if tree.get::<MkdirDialog>(modal).is_some() {
+        "MkdirDialog"
+    } else if tree.get::<HistoryList>(modal).is_some() {
+        "HistoryList"
+    } else {
+        "?"
+    }
+}
+
+fn history_of(id: &str) -> Vec<String> {
+    navml::history::shared().borrow().entries(id)
+}
+
+fn remember(text: &str) {
+    navml::history::shared().borrow_mut().add("mkdir", text);
+}
+
+#[test]
+fn accepting_a_dialog_records_its_line_and_cancelling_does_not() {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            letter_key('n').into(),
+            key("enter").into(),
+            Action::call(|_| {}),
+            key("f7").into(),
+            Action::call(|_| {}),
+            letter_key('q').into(),
+            key("escape").into(),
+        ],
+    )
+    .unwrap();
+    assert!(root.join("n").is_dir());
+    assert_eq!(history_of("mkdir"), ["n"]);
+}
+
+#[test]
+fn down_drops_the_list_on_the_second_entry_and_enter_takes_it() {
+    remember("older");
+    remember("newer");
+    let directory = TempDir::new().unwrap();
+    let mut app = navigator(directory.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (first, second) = (seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            letter_key('t').into(),
+            key("down").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let list = &tree.get::<HistoryList>(tree.modal().unwrap()).unwrap().list;
+                let items: Vec<String> = list
+                    .items
+                    .get()
+                    .iter()
+                    .map(|item| item.to_string())
+                    .collect();
+                first
+                    .lock()
+                    .unwrap()
+                    .push((modal_name(tree), items, list.cursor.get()));
+            }),
+            key("enter").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let value = mkdir_field(tree).value.get();
+                second
+                    .lock()
+                    .unwrap()
+                    .push((modal_name(tree), vec![value], 0));
+            }),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    // What was typed is recorded first, so it is the top of the list, and the
+    // list opens on the entry after it.
+    assert_eq!(
+        seen[0],
+        (
+            "HistoryList",
+            vec!["t".to_string(), "newer".into(), "older".into()],
+            1
+        )
+    );
+    assert_eq!(seen[1], ("MkdirDialog", vec!["newer".to_string()], 0));
+}
+
+#[test]
+fn escape_leaves_the_line_as_it_was() {
+    remember("old");
+    let directory = TempDir::new().unwrap();
+    let mut app = navigator(directory.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            letter_key('n').into(),
+            key("down").into(),
+            key("escape").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                probe
+                    .lock()
+                    .unwrap()
+                    .push((modal_name(tree), mkdir_field(tree).value.get()));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("MkdirDialog", "n".to_string())]);
+}
+
+#[test]
+fn a_click_on_the_button_drops_the_list() {
+    remember("old");
+    let directory = TempDir::new().unwrap();
+    let mut app = navigator(directory.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            Action::call(|context| {
+                let button = mkdir_field(&context.tree).history;
+                let (dx, dy) = context.tree.offset(button);
+                let frame = context.tree.frame(button);
+                context.waker().post(navkit::Event::MouseClick(press(
+                    dx + frame.x + 1,
+                    dy + frame.y,
+                    MouseButton::Left,
+                )));
+            }),
+            Action::call(|_| {}),
+            Action::call(move |context| probe.lock().unwrap().push(modal_name(&context.tree))),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["HistoryList"]);
+}
+
+#[test]
+fn the_list_is_where_thistory_puts_it() {
+    remember("old");
+    let directory = TempDir::new().unwrap();
+    let mut app = navigator(directory.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            key("down").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let window = tree.modal().unwrap();
+                let line = tree
+                    .get::<HistoryList>(window)
+                    .unwrap()
+                    .button
+                    .link
+                    .get()
+                    .unwrap();
+                let (dx, dy) = tree.offset(line);
+                let line = tree.frame(line);
+                let (lx, ly) = (dx + line.x, dy + line.y);
+                let window = tree.frame(window);
+                probe.lock().unwrap().push((
+                    (window.x, window.y, window.width, window.height),
+                    (lx - 1, ly - 1, line.width + 2),
+                ));
+            }),
+        ],
+    )
+    .unwrap();
+    let [(window, (x, y, width))] = seen.lock().unwrap()[..] else {
+        panic!("one look");
+    };
+    // One column out on either side, from the row above; eight rows unless
+    // the dialog clips it, and the eight-row Make directory dialog does.
+    assert_eq!((window.0, window.1, window.2), (x, y, width));
+    assert!(0 < window.3 && window.3 <= 8, "{window:?}");
 }

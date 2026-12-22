@@ -37,6 +37,7 @@ pub use dialog::cluster::Cluster;
 pub use dialog::control::Control;
 pub use dialog::dialog::Dialog;
 pub use dialog::field::Field;
+pub use dialog::history::History;
 pub use dialog::input_line::InputLine;
 pub use dialog::label::Label;
 pub use dialog::list_viewer::ListViewer;

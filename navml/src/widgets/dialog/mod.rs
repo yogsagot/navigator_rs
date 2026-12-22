@@ -17,6 +17,7 @@ pub mod control;
 #[allow(clippy::module_inception)]
 pub mod dialog;
 pub mod field;
+pub mod history;
 pub mod input_line;
 pub mod label;
 pub mod list_viewer;

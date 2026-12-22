@@ -27,17 +27,17 @@ use navml::widgets::dialog::dialog::Answer;
 use navml::widgets::dialog::static_text::wrapped;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
-    Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, HorizontalLayout,
-    InputLine, Label, Layout, ListViewer, MenuBar, MenuBox, MenuItem, MenuLine, Modal,
-    RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, Timer, VerticalLayout,
-    Window,
+    Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, History,
+    HorizontalLayout, InputLine, Label, Layout, ListViewer, MenuBar, MenuBox, MenuItem, MenuLine,
+    Modal, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, Timer,
+    VerticalLayout, Window,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 28] = [
+const WIDGETS: [(&str, Insert); 29] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
@@ -46,6 +46,7 @@ const WIDGETS: [(&str, Insert); 28] = [
     ("dialog/control", Control::insert),
     ("dialog/dialog", Dialog::insert),
     ("dialog/field", Field::insert),
+    ("dialog/history", History::insert),
     ("dialog/input_line", InputLine::insert),
     ("dialog/label", Label::insert),
     ("dialog/list_viewer", ListViewer::insert),
