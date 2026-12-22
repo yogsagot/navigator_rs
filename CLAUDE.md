@@ -332,7 +332,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   nav: **`Shell`** (markup, the root: menu, console always showing, desktop with `visible: !parent.console_visible`,
   key bar; `Shell::screen(tree, left, right, scheme)`, `toggle_console(tree, id)`, the generated `on_desktop_emptied`)
   and `Manager(Window)` (`framed = false` set in its build, opens zoomed, `Manager::on(tree, left, right)`; its `on_key`
-  does not call Window's, as Python's does not, so Ctrl+F5 on it strands the keyboard on the window in both). `Panel`
+  does not call Window's, as Python's does not, so Ctrl+F5 on it strands the keyboard on the window in both). A press on
+  a zoomed title only takes hold (`Drag::Unzoom`): the first move unzooms under the pointer and carries on as a move,
+  so a press alone stays half of a double click. `Panel`
   has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline everything while a modal is up.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
@@ -345,8 +347,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `a766b5a60` "Movable windows" (ported together with `8e74819a7`, same subject, which
-imports `navml.widgets.modal` before it exists). Next: `aee6e70b5` "Pytest fix".
+Last ported Python commit: `9e04ae0a1` "Window doubleclick zoom fix" (with `aee6e70b5` "Pytest fix", which needed
+no code: its fixture runs pytest from the repository root, and `cargo test` always runs a package's tests from that
+package's directory). Next: `539a4d353` "Alt+X fix".
 
 ## Commands
 

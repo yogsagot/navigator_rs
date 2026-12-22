@@ -91,6 +91,15 @@ pub enum Chrome {
     Resize,
 }
 
+/// What a drag in progress does with the pointer's moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drag {
+    /// Taken by a zoomed window's title: the first move unzooms, then moves.
+    Unzoom,
+    Move,
+    Resize,
+}
+
 /// The cells a window's rectangle is made of: what a fit reads and writes,
 /// `Copy`, so an effect can hold it without the tree.
 #[derive(Clone, Copy)]
@@ -178,7 +187,7 @@ pub struct Window {
     restore: Option<Rect>,
     /// What is being dragged, and where in the window it was taken hold of
     /// (for a resize, how far the grip is from the bottom-right corner).
-    drag: Option<(Chrome, i32, i32)>,
+    drag: Option<(Drag, i32, i32)>,
     /// What had the keyboard, and the rectangle, when keyboard move/size mode
     /// began -- the first to give back, the second for Escape.
     key_move: Option<(Option<WidgetId>, Rect)>,
@@ -411,27 +420,33 @@ impl Window {
     }
 
     fn start_drag(&mut self, id: WidgetId, tree: &mut Tree, kind: Chrome, local: &MouseClickEvent) {
-        let mut grab_x = local.x;
-        if kind == Chrome::Move && self.zoomed.get() {
-            // Dragging a zoomed window takes it back to its own size first,
-            // under the pointer rather than wherever it used to be.
-            let geometry = self.geometry;
-            let pointer_x = geometry.x.get() + local.x;
-            let pointer_y = geometry.y.get() + local.y;
-            self.toggle_zoom();
-            grab_x = local.x.min((geometry.width.get() - 1).max(0));
-            self.move_to(pointer_x - grab_x, pointer_y);
-        }
         let geometry = self.geometry;
         self.drag = Some(match kind {
-            Chrome::Move => (Chrome::Move, grab_x, local.y),
+            // Only a pointer that actually moves unzooms: a press alone is
+            // half of what may be a double click, and that is what zooms.
+            Chrome::Move if self.zoomed.get() => (Drag::Unzoom, local.x, local.y),
+            Chrome::Move => (Drag::Move, local.x, local.y),
             _ => (
-                Chrome::Resize,
+                Drag::Resize,
                 geometry.width.get() - local.x,
                 geometry.height.get() - local.y,
             ),
         });
         tree.capture_mouse(id);
+    }
+
+    /// The first move of a drag that began on a zoomed title.
+    ///
+    /// The window goes back to its own size under the pointer rather than
+    /// wherever it used to be, and the drag carries on as an ordinary move.
+    fn drag_out_of_zoom(&mut self, grab_x: i32, event: &MouseClickEvent) {
+        let geometry = self.geometry;
+        let pointer_x = geometry.x.get() + event.x;
+        let pointer_y = geometry.y.get() + event.y;
+        self.toggle_zoom();
+        let grab = grab_x.min((geometry.width.get() - 1).max(0));
+        self.move_to(pointer_x - grab, pointer_y);
+        self.drag = Some((Drag::Move, grab, 0));
     }
 
     /// A double click on the title zooms, as in Turbo Vision.
@@ -660,13 +675,13 @@ impl Widget for Window {
             MouseAction::Release => self.drag = None,
             MouseAction::Move => {
                 let geometry = self.geometry;
-                if kind == Chrome::Move {
-                    self.move_to(
+                match kind {
+                    Drag::Unzoom => self.drag_out_of_zoom(dx, event),
+                    Drag::Move => self.move_to(
                         geometry.x.get() + event.x - dx,
                         geometry.y.get() + event.y - dy,
-                    );
-                } else {
-                    self.resize_to(event.x + dx, event.y + dy);
+                    ),
+                    Drag::Resize => self.resize_to(event.x + dx, event.y + dy),
                 }
             }
             MouseAction::Press => {}

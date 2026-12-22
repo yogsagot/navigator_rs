@@ -417,6 +417,35 @@ fn a_double_click_on_the_title_zooms() {
     );
     assert!(of(&app, win).zoomed.get());
     assert_eq!(app.context.tree.mouse_capture(), None);
+    handle(
+        &mut app,
+        [press(15, 1), release(15, 1), press(15, 1), release(15, 1)],
+    );
+    assert!(!of(&app, win).zoomed.get());
+    assert_eq!(rect(&app, win.id), (10, 5, 30, 10));
+}
+
+#[test]
+fn a_single_click_on_a_zoomed_title_does_not_unzoom() {
+    let (mut app, desktop) = desk();
+    let win = open_new(&mut app, desktop, (10, 5, 30, 10));
+    Window::with(&mut app.context.tree, win.id, |on, _| on.toggle_zoom());
+    handle(&mut app, [press(15, 1), release(15, 1)]);
+    assert!(of(&app, win).zoomed.get());
+    assert_eq!(app.context.tree.mouse_capture(), None);
+}
+
+#[test]
+fn dragging_a_zoomed_title_unzooms_under_the_pointer() {
+    let (mut app, desktop) = desk();
+    let win = open_new(&mut app, desktop, (10, 5, 30, 10));
+    Window::with(&mut app.context.tree, win.id, |on, _| on.toggle_zoom());
+    handle(&mut app, [press(15, 1), drag(20, 4)]);
+    assert!(!of(&app, win).zoomed.get());
+    assert_eq!(rect(&app, win.id), (5, 3, 30, 10));
+    handle(&mut app, [drag(22, 4), release(22, 4)]);
+    assert_eq!(position(&app, win.id), (7, 3));
+    assert_eq!(app.context.tree.mouse_capture(), None);
 }
 
 #[test]
