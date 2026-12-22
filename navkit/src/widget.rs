@@ -39,6 +39,9 @@ use std::rc::Rc;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::application::Waker;
+use crate::commands::{
+    ApplicationCommands, Binding, Command, KeyTable, Target, handled_commands, key_table,
+};
 use crate::events::{
     CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseAction, MouseClickEvent,
 };
@@ -888,6 +891,23 @@ pub trait Widget: Any {
     /// [`Widget::render`] and never needs this.
     fn render_after(&self, _frame: &Frame, _surface: &mut dyn Surface) {}
 
+    /// Paint this widget, asking the tree what it needs to: what
+    /// [`Tree::render_tree`] calls, and by default [`Widget::render`].
+    ///
+    /// Python's `render` reaches the application through `self.application`;
+    /// a Rust widget's `render` has only its frame.  A widget whose look
+    /// depends on the rest of the tree -- a key bar showing what each key
+    /// would run from where the keyboard is -- overrides this instead.
+    fn render_in_tree(
+        &self,
+        _id: WidgetId,
+        _tree: &Tree,
+        frame: &Frame,
+        surface: &mut dyn Surface,
+    ) {
+        self.render(frame, surface);
+    }
+
     /// Fit this widget into `width` x `height`.
     ///
     /// Called on the root widget whenever the terminal is resized.  The
@@ -1032,6 +1052,39 @@ pub trait Widget: Any {
     /// that emit nothing of their own say nothing.
     fn emits(&self) -> Vec<EventType> {
         Vec::new()
+    }
+
+    /// Keys this widget binds to commands, as `vec![("f7",
+    /// binding(MakeDirectory))]` -- read through
+    /// [`crate::commands::key_table`], which merges the tables down
+    /// [`Widget::base`] with the derived component's binding winning.
+    /// Consulted when a key reaches this widget on the focus path, before
+    /// [`Widget::on_key`].  Python's `keys` class attribute; read once, when
+    /// the widget is inserted, and a table that cannot mean anything panics
+    /// there.
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        Vec::new()
+    }
+
+    /// The commands this widget's [`Widget::on_custom_event`] runs -- read
+    /// through [`crate::commands::handled_commands`], which adds its bases'.  Python
+    /// asks whether a widget has a method of the command's handler name;
+    /// Rust cannot, so a widget says.  A handler [`Tree::set_handler`] gave
+    /// one widget for a command's type counts without being declared.  Read
+    /// once, when the widget is inserted.
+    fn handles(&self) -> Vec<EventType> {
+        Vec::new()
+    }
+
+    /// Whether this widget will run `command` now.  Asked only of a widget
+    /// that handles it, and only when it is the nearest one to the focus
+    /// that does -- see [`Tree::command_target`].
+    ///
+    /// Override it to say *not here, not now*: a desktop whose window cannot
+    /// be zoomed vetoes `ZoomWindow`.  Read it from reactive state, and a key
+    /// bar or a menu showing the command greys it out by itself.
+    fn enables(&self, _id: WidgetId, _tree: &Tree, _command: &dyn Command) -> bool {
+        true
     }
 
     /// The names this widget paints as `::part`s, its public styling surface
@@ -1195,6 +1248,10 @@ struct Node {
     /// Effects registered on this widget with [`Tree::effect`], disposed
     /// when it is unmounted.
     effects: Vec<Effect>,
+    /// What [`crate::commands::key_table`] said of the widget at insert.
+    keys: Rc<KeyTable>,
+    /// What [`crate::commands::handled_commands`] said of it, by type.
+    handles: Rc<BTreeSet<TypeId>>,
 }
 
 impl Node {
@@ -1207,7 +1264,21 @@ impl Node {
             handlers: HashMap::new(),
             mounted: false,
             effects: Vec::new(),
+            keys: Rc::default(),
+            handles: Rc::default(),
         }
+    }
+
+    /// Read what `widget` declares about commands; panics on a key table
+    /// that cannot mean anything, as Python's class creation raises.
+    fn declare(&mut self, widget: &dyn Widget) {
+        self.keys = Rc::new(key_table(widget).unwrap_or_else(|error| panic!("{error}")));
+        self.handles = Rc::new(
+            handled_commands(widget)
+                .into_iter()
+                .map(|kind| kind.type_id)
+                .collect(),
+        );
     }
 }
 
@@ -1271,6 +1342,9 @@ pub struct Tree {
     /// The work [`Tree::spawn`] started.
     tasks: Tasks,
     repeats: Repeats,
+    /// The application's part in every command; see
+    /// [`Tree::set_application_commands`].
+    application_commands: ApplicationCommands,
 }
 
 impl Default for Tree {
@@ -1296,6 +1370,7 @@ impl Default for Tree {
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
             repeats: Repeats::default(),
+            application_commands: ApplicationCommands::default(),
         }
     }
 }
@@ -1354,8 +1429,10 @@ impl Tree {
         let widget = make(geometry);
         geometry.set_type_names(widget.type_names());
         geometry.set_parts(parts_of(&widget));
-        self.nodes
-            .insert(Node::new(geometry, Some(Box::new(widget))))
+        let mut node = Node::new(geometry, None);
+        node.declare(&widget);
+        node.behaviour = Some(Box::new(widget));
+        self.nodes.insert(node)
     }
 
     /// Put a widget into the arena that builds children of its own.
@@ -1378,6 +1455,7 @@ impl Tree {
         let widget = build(self, id, geometry);
         geometry.set_type_names(widget.type_names());
         geometry.set_parts(parts_of(&widget));
+        self.nodes[id].declare(&widget);
         self.nodes[id].behaviour = Some(Box::new(widget));
         id
     }
@@ -1860,7 +1938,7 @@ impl Tree {
         }
         let mut own = surface.view(frame.x, frame.y, frame.width, frame.height);
         if let Some(widget) = &node.behaviour {
-            widget.render(&frame, &mut own);
+            widget.render_in_tree(id, self, &frame, &mut own);
         }
         for &child in &node.children {
             self.render_tree(child, &mut own);
@@ -2006,6 +2084,154 @@ impl Tree {
     /// application.
     pub fn take_unclaimed(&mut self) -> Vec<Rc<dyn CustomEvent>> {
         std::mem::take(&mut self.unclaimed)
+    }
+
+    // -- commands -----------------------------------------------------------
+
+    /// Say what the application's part in every command is: its key table,
+    /// what its hooks run, and its veto.  [`crate::Application::new`] calls
+    /// it; a tree with no application answers that the application handles
+    /// nothing.
+    pub fn set_application_commands(&mut self, commands: ApplicationCommands) {
+        self.application_commands = commands;
+    }
+
+    /// The application's key table, as registered.
+    pub fn application_keys(&self) -> &KeyTable {
+        &self.application_commands.keys
+    }
+
+    /// The widget a command starts from: the one holding the keyboard.
+    ///
+    /// Asked the way [`Tree::dispatch_key`] asks it -- the focus path inside
+    /// the modal, or inside the root -- so a command never starts somewhere a
+    /// key could not have reached.  With nothing holding the keyboard it
+    /// starts at the modal or the root itself.
+    pub fn origin(&self) -> Option<WidgetId> {
+        let scope = self.modal().or(self.root)?;
+        Some(self.focus_path(scope).first().copied().unwrap_or(scope))
+    }
+
+    /// The origin and its ancestors, innermost first: where a command goes
+    /// before it reaches the application.
+    pub fn chain(&self) -> Vec<WidgetId> {
+        let mut chain = Vec::new();
+        let mut current = self.origin();
+        while let Some(id) = current {
+            chain.push(id);
+            current = self.nodes[id].parent;
+        }
+        chain
+    }
+
+    /// Whoever would run `command` now, or `None` if it is disabled.
+    ///
+    /// The nearest handler on [`Tree::chain`], then the application, decides:
+    /// it runs the command unless its `enables` says no, and a no from it is
+    /// final.  Asking further out would let a distant handler answer for a
+    /// command the nearer one has just declared impossible here.  A widget
+    /// whose own method is running cannot be asked, and does not veto.
+    ///
+    /// The widget is asked down [`Widget::base`], and any level may veto:
+    /// Python's derived class inherits its base's `enables` unless it
+    /// overrides it, and a Rust widget does not inherit its embedded base's
+    /// methods, so a derived dialog would otherwise forget that Enter needs
+    /// a default button.
+    pub fn command_target(&self, command: &dyn Command) -> Option<Target> {
+        let kind = (command as &dyn Any).type_id();
+        for id in self.chain() {
+            let node = &self.nodes[id];
+            if node.handlers.contains_key(&kind) || node.handles.contains(&kind) {
+                let enabled = node.behaviour.as_ref().is_none_or(|widget| {
+                    let mut level: Option<&dyn Widget> = Some(&**widget);
+                    while let Some(current) = level {
+                        if !current.enables(id, self, command) {
+                            return false;
+                        }
+                        level = current.base();
+                    }
+                    true
+                });
+                return enabled.then_some(Target::Widget(id));
+            }
+        }
+        let application = &self.application_commands;
+        let handles = application
+            .handles
+            .iter()
+            .any(|handled| handled.type_id == kind);
+        (handles && (application.enables)(self, command)).then_some(Target::Application)
+    }
+
+    /// Whether asking for `command` now would run it.
+    pub fn command_enabled(&self, command: &dyn Command) -> bool {
+        self.command_target(command).is_some()
+    }
+
+    /// Ask for `binding`'s command, as if its key had been pressed: what a
+    /// key bar button and a menu item call.  False if the command is
+    /// disabled or nobody claimed it.
+    ///
+    /// Emitted from [`Tree::origin`], so it walks the same chain
+    /// [`Tree::command_target`] looked along; a handler returning false
+    /// passes it outward as with any event.  One the application runs ends
+    /// the walk unclaimed and is queued for its hooks, which hear it once the
+    /// dispatch returns -- so it counts as claimed here, where Python has the
+    /// application's own answer.
+    pub async fn run_command(&mut self, binding: &Binding) -> bool {
+        let Some(target) = self.command_target(&**binding) else {
+            return false;
+        };
+        let event: Rc<dyn CustomEvent> = binding.clone();
+        match self.origin() {
+            Some(origin) => self.emit_shared(origin, event).await || target == Target::Application,
+            // No tree at all: the application is the whole chain.
+            None => {
+                self.unclaimed.push(event);
+                true
+            }
+        }
+    }
+
+    /// Every key that asks for a command right now, and the command it asks
+    /// for: what a key bar shows.
+    ///
+    /// The tables along [`Tree::chain`] from the outside in, so the nearest
+    /// binding of a key wins -- and the application's own table last of all,
+    /// since it is consulted before any widget's and so wins every tie.
+    /// While a modal is up the application's table is not consulted, and is
+    /// not shown.
+    pub fn bindings(&self) -> KeyTable {
+        let mut found = KeyTable::new();
+        for id in self.chain().into_iter().rev() {
+            found.extend(
+                self.nodes[id]
+                    .keys
+                    .iter()
+                    .map(|(key, binding)| (key.clone(), binding.clone())),
+            );
+        }
+        if self.modal().is_none() {
+            found.extend(
+                self.application_commands
+                    .keys
+                    .iter()
+                    .map(|(key, binding)| (key.clone(), binding.clone())),
+            );
+        }
+        found
+    }
+
+    /// Run the command `id`'s key table binds `event` to, if any.
+    ///
+    /// False when the key is unbound here, when its command is disabled, and
+    /// when nobody claimed it -- each of which leaves the key to `on_key` and
+    /// to the widgets further out, exactly as an unbound key would be.
+    async fn run_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+        let Some(binding) = self.nodes[id].keys.get(&event.name()).cloned() else {
+            return false;
+        };
+        self.run_command(&binding).await
     }
 
     /// Give `id` a handler of its own for `E`, shadowing its
@@ -2470,6 +2696,10 @@ impl Tree {
     /// reaches the container that holds the focused widget, and a container
     /// can carry the bindings its children share.
     ///
+    /// At each widget its key table is consulted first: a bound key whose
+    /// command runs is claimed, and one whose command is disabled carries on
+    /// to [`Widget::on_key`] as an unbound key would.
+    ///
     /// With nothing focused, or with the focus outside `id` or behind
     /// something invisible, `id` alone is offered the key.  That is
     /// deliberately *not* touring every descendant until one claims it: a
@@ -2480,7 +2710,7 @@ impl Tree {
             path.push(id);
         }
         for widget in path {
-            if self.offer_key(widget, event).await {
+            if self.run_key(widget, event).await || self.offer_key(widget, event).await {
                 return true;
             }
         }

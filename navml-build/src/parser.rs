@@ -62,6 +62,11 @@ pub const DIRECTIVES: [&str; 3] = ["property", "style_property", "alias"];
 /// stylesheet fragment rather than Rust, so it is read by different rules.
 pub const STYLE: &str = "style";
 
+/// The other one: a key table, `key: Command` a line.  Root block only,
+/// because it becomes the key table of the component this document declares,
+/// and a child is an instance of a type that already exists.
+pub const KEYS: &str = "keys";
+
 /// Rust's strict and reserved keywords, and `_`: none can be a field name.
 pub(crate) const KEYWORDS: [&str; 54] = [
     "_", "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
@@ -223,6 +228,26 @@ impl StyleBlock {
     }
 }
 
+/// One line of a `keys:` block: a key, and the command it asks for.
+///
+/// `key` is already canonical -- `"ctrl+shift+f6"` however it was written
+/// -- and `command` is Rust source, an expression whose value is a command:
+/// `Cancel`, or `Quit { desktop: true }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub key: String,
+    pub command: String,
+    pub line: usize,
+}
+
+/// A `keys:` block, which becomes the component's key table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTable {
+    pub bindings: Vec<KeyBinding>,
+    pub line: usize,
+    pub doc: Vec<String>,
+}
+
 /// A widget: the root block declares one, every other constructs one.
 ///
 /// `base` and `declarations` are only ever filled on the root -- a child block
@@ -239,6 +264,7 @@ pub struct Block {
     pub properties: Vec<Property>,
     pub handlers: Vec<Handler>,
     pub style: Option<StyleBlock>,
+    pub keys: Option<KeyTable>,
     pub children: Vec<Block>,
     pub doc: Vec<String>,
 }
@@ -1324,6 +1350,81 @@ fn read_style(
     ))
 }
 
+/// A `keys:` block: a key spec, a colon, and a Rust expression.
+fn read_keys(
+    lines: &[Line],
+    mut index: usize,
+    filename: &str,
+) -> Result<(KeyTable, usize), MarkupError> {
+    let head = &lines[index];
+    index += 1;
+    let mut bindings: Vec<KeyBinding> = Vec::new();
+    if index < lines.len() && lines[index].indent > head.indent {
+        let indent = lines[index].indent;
+        while index < lines.len() && lines[index].indent >= indent {
+            let line = &lines[index];
+            if line.indent > indent {
+                return Err(MarkupError::new(
+                    "unexpected indent inside a keys block",
+                    line.line,
+                    filename,
+                ));
+            }
+            let (spec, command) = match line.text.split_once(':') {
+                Some((spec, command)) if !command.trim().is_empty() => {
+                    (spec.trim(), command.trim())
+                }
+                _ => {
+                    return Err(MarkupError::new(
+                        format!("'{}' is not a binding; expected 'key: Command'", line.text),
+                        line.line,
+                        filename,
+                    ));
+                }
+            };
+            let key = navkit::commands::parse_key(spec)
+                .map_err(|error| MarkupError::new(error, line.line, filename))?;
+            if let Some(first) = bindings.iter().find(|binding| binding.key == key) {
+                return Err(MarkupError::new(
+                    format!(
+                        "'{key}' is already bound on line {}; one key asks for one command",
+                        first.line
+                    ),
+                    line.line,
+                    filename,
+                ));
+            }
+            expression(
+                command,
+                &format!("the command '{spec}' asks for"),
+                line.line,
+                filename,
+            )?;
+            bindings.push(KeyBinding {
+                key,
+                command: command.to_string(),
+                line: line.line,
+            });
+            index += 1;
+        }
+    }
+    if bindings.is_empty() {
+        return Err(MarkupError::new(
+            "a keys block binds nothing",
+            head.line,
+            filename,
+        ));
+    }
+    Ok((
+        KeyTable {
+            bindings,
+            line: head.line,
+            doc: head.doc.clone(),
+        },
+        index,
+    ))
+}
+
 /// What an indented line under a leaf means, which is always a mistake.
 fn too_long(is_handler: bool, line: &Line, filename: &str) -> MarkupError {
     let message = if is_handler {
@@ -1356,6 +1457,7 @@ fn read_block(
         properties: Vec::new(),
         handlers: Vec::new(),
         style: None,
+        keys: None,
         children: Vec::new(),
         doc: head_line.doc.clone(),
     };
@@ -1381,6 +1483,20 @@ fn read_block(
                     }
                     let (style, next) = read_style(lines, index, filename)?;
                     block.style = Some(style);
+                    index = next;
+                } else if line.text.trim_end_matches(':').trim() == KEYS {
+                    if !is_root {
+                        return Err(root_only(KEYS, line, filename));
+                    }
+                    if block.keys.is_some() {
+                        return Err(MarkupError::new(
+                            "a second keys block; a component has one table",
+                            line.line,
+                            filename,
+                        ));
+                    }
+                    let (keys, next) = read_keys(lines, index, filename)?;
+                    block.keys = Some(keys);
                     index = next;
                 } else {
                     let (child, next) = read_block(lines, index, filename, false)?;

@@ -60,6 +60,7 @@
 // inside navml itself too.
 extern crate self as navml;
 
+pub mod commands;
 pub mod component;
 pub mod widgets;
 

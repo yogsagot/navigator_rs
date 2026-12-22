@@ -20,18 +20,24 @@ use navkit::terminal::{SHOW_CURSOR, encode_key};
 use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, settle};
 use navkit::widget::{BORDER, Geometry};
 use navkit::{
-    Application, Event, Frame, Hooks, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree,
-    Widget, WidgetId,
+    Application, Event, Frame, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree, Widget,
+    WidgetId,
 };
 use navml::widgets::dialog::input_line::InputLine;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
 use navml::widgets::timer::{Timer, TimerEvent};
 use tempfile::TempDir;
 
+use std::any::Any;
+
+use navkit::commands::Binding;
+
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
+use crate::commands::{Help, PullDown, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
+use crate::widgets::keybar::KeyBar;
 use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
@@ -1809,30 +1815,32 @@ fn the_desktop_owns_the_panel_keys() {
     assert_eq!(left(&app).cursor.get(), 1);
 }
 
+/// The command a binding asks for, if it is a `T`.
+fn bound<T: 'static>(binding: &Binding) -> Option<&T> {
+    (&**binding as &dyn Any).downcast_ref::<T>()
+}
+
+/// The application's table is consulted before any widget's, so what it
+/// binds is kept from the whole tree -- the ways in and out of the console
+/// and of Navigator, and the two commands that are nobody's panel's.
 #[test]
 fn the_application_keeps_only_what_is_global() {
     let (_directory, root) = fixture();
-    let mut app = quiet_navigator(&root);
-    // Asked of the hook directly, outside the loop: `awaited` runs a
-    // runtime of its own, so it cannot be called from inside a run_app
-    // action.
-    let mut claimed = Vec::new();
-    for (spec, event) in [
-        ("down", key("down")),
-        ("tab", key("tab")),
-        ("alt+x", alt_x()),
-        ("ctrl+o", ctrl("o")),
-    ] {
-        claimed.push((spec, awaited(app.hooks.on_key(&mut app.context, &event))));
-    }
+    let app = quiet_navigator(&root);
+    let table = app.context.tree.application_keys();
+    let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
     assert_eq!(
-        claimed,
-        [
-            ("down", false),
-            ("tab", false),
-            ("alt+x", true),
-            ("ctrl+o", true)
-        ]
+        keys,
+        BTreeSet::from(["ctrl+o", "f1", "f9", "f10", "ctrl+q", "alt+x"])
+    );
+    assert!(bound::<ToggleConsole>(&table["ctrl+o"]).is_some());
+    assert!(bound::<Help>(&table["f1"]).is_some());
+    assert!(bound::<PullDown>(&table["f9"]).is_some());
+    assert_eq!(bound::<Quit>(&table["f10"]), Some(&Quit::default()));
+    assert_eq!(bound::<Quit>(&table["ctrl+q"]), Some(&Quit::default()));
+    assert_eq!(
+        bound::<Quit>(&table["alt+x"]),
+        Some(&Quit { desktop: true })
     );
 }
 
@@ -1928,7 +1936,12 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// left panel's top edge and `[↕]` on the right's -- and not one other cell,
 /// which is what the conversion was checked against.  And once more when
 /// the clock arrived: the last five cells of the menu bar, pinned to `12:34`
-/// so the fixture does not depend on when it runs.
+/// so the fixture does not depend on when it runs.  And once more when the
+/// key bar began reading its captions off the key tables: the same ten
+/// captions, with every one whose command has no handler yet in the status
+/// line's *Disabled* colour -- the bottom row's styles, and nothing else.
+/// That is also why this runs under `Navigator`: F1, F9 and F10 are the
+/// application's keys.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -2322,4 +2335,144 @@ fn working_the_scrollbar_moves_the_cursor_and_the_scroll_follows() {
     assert_eq!(panel.cursor.get(), 1 + panel.page());
     let (scroll, cursor, rows) = (panel.scroll.get(), panel.cursor.get(), panel.rows.get());
     assert!(scroll <= cursor && cursor < scroll + rows);
+}
+
+// -- the key bar reads the key tables ------------------------------------------
+
+const CAPTIONS: [&str; 10] = [
+    "Help", "Menu", "View", "Edit", "Copy", "RenMov", "Mkdir", "Delete", "PullDn", "Quit",
+];
+
+/// What the key bar shows for each key: a title, or None for a key nothing
+/// binds; and whether its command can run.
+type Captions = Arc<Mutex<Vec<(Option<String>, bool)>>>;
+
+/// Read [`Captions`] on the loop.
+fn key_bar(seen: Captions) -> Action {
+    Action::call(move |context| {
+        let tree = &context.tree;
+        *seen.lock().unwrap() = KeyBar::commands(tree)
+            .into_iter()
+            .map(|command| match command {
+                Some(command) => (
+                    Some(command.title().to_string()),
+                    tree.command_enabled(&*command),
+                ),
+                None => (None, false),
+            })
+            .collect();
+    })
+}
+
+#[test]
+fn the_key_bar_captions_are_the_bound_commands_titles() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
+    let titles: Vec<Option<String>> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(t, _)| t.clone())
+        .collect();
+    let expected: Vec<Option<String>> = CAPTIONS.iter().map(|c| Some(c.to_string())).collect();
+    assert_eq!(titles, expected);
+}
+
+#[test]
+fn the_key_bar_greys_what_nobody_can_run_yet() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
+    // Mkdir and Quit are written; the rest are file operations still to come.
+    let enabled: Vec<&str> = CAPTIONS
+        .iter()
+        .zip(seen.lock().unwrap().iter())
+        .filter(|(_, (_, on))| *on)
+        .map(|(title, _)| *title)
+        .collect();
+    assert_eq!(enabled, ["Mkdir", "Quit"]);
+}
+
+#[test]
+fn the_key_bar_follows_the_keyboard_into_the_console() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(&mut app, vec![ctrl("o").into(), key_bar(seen.clone())]).unwrap();
+    // The panel keys are the file manager's, and the console has the keyboard.
+    let shown: Vec<Option<String>> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(t, _)| t.clone())
+        .collect();
+    let mut expected = vec![Some("Help".to_string())];
+    expected.extend(std::iter::repeat_n(None, 7));
+    expected.extend([Some("PullDn".to_string()), Some("Quit".to_string())]);
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn a_click_on_a_caption_asks_for_its_command() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let slot = 80 / 10;
+    run_app(
+        &mut app,
+        vec![press(9 * slot + 1, 23, MouseButton::Left).into()],
+    )
+    .unwrap();
+    assert!(!app.is_running());
+}
+
+#[test]
+fn a_click_on_a_greyed_caption_does_nothing_and_goes_nowhere() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            press(2 * 8 + 1, 23, MouseButton::Left).into(),
+            Action::call(move |context| {
+                probe
+                    .lock()
+                    .unwrap()
+                    .push((context.is_running(), context.tree.modal().is_none()));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(true, true)]);
+}
+
+#[test]
+fn alt_x_is_vetoed_while_the_console_is_over_the_windows() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let ask = |quit: Quit| {
+        let answers = answers.clone();
+        Action::call(move |context| {
+            answers
+                .lock()
+                .unwrap()
+                .push(context.tree.command_enabled(&quit));
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            ask(Quit { desktop: true }),
+            ctrl("o").into(),
+            ask(Quit { desktop: true }),
+            ask(Quit::default()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*answers.lock().unwrap(), [true, false, true]);
 }

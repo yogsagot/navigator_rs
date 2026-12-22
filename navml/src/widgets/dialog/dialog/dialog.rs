@@ -18,25 +18,30 @@
 //! `execute` refuses outright rather than hanging
 //! ([`navkit::application::is_dispatching`]).
 //!
-//! **Its keys are an instance handler.**  Enter presses the default button
-//! and the button's click comes back here through the generated wiring; a
-//! widget is out of the tree while its own `on_key` runs, so the click would
-//! find no dialog to come back to.  The handler [`Tree::set_handler`] gives
-//! the dialog for `KeyEvent` runs with it in place -- the same reason
-//! [`Modal`] gives for its shortcut walk, which this handler ends in.
+//! **Its commands are instance handlers.**  The keys are the markup's
+//! `keys:` block; Enter's `Default` presses the default button, and the
+//! button's click comes back here through the generated wiring.  A widget is
+//! out of the tree while its own `on_custom_event` runs, so the click would
+//! find no dialog to come back to; the handlers [`Tree::set_handler`] gives
+//! the dialog run with it in place -- the same reason [`Modal`] gives for its
+//! shortcut walk.  Alt+letter is not in the table and is still `Modal`'s:
+//! which letters mean anything depends on the captions of whatever controls
+//! the dialog holds, and a table is fixed when the type is.
 
 use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
 use navkit::application::{Waker, is_dispatching};
-use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
+use navkit::commands::{Binding, Command};
+use navkit::events::{CustomEvent, MouseClickEvent};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
 use navkit::widget::{Geometry, find_mut};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 use tokio::sync::oneshot;
 
+use crate::commands::{Cancel, Default, SelectNext, SelectPrevious};
 use crate::component::Component;
 use crate::widgets::dialog::button::{Button, ClickEvent};
 use crate::widgets::dialog::modal::Modal;
@@ -161,8 +166,22 @@ impl Dialog {
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Dialog {
         let base = Modal::build(tree, id, geometry);
         let markup = DialogMarkup::build(tree, id, base);
-        tree.set_handler::<KeyEvent, _>(id, move |tree, event| {
-            Box::pin(Dialog::dialog_key(tree, id, event))
+        tree.set_handler::<Cancel, _>(id, move |tree, _| {
+            Dialog::with(tree, id, |dialog, tree| {
+                dialog.close(id, tree, Answer::CANCEL)
+            });
+            handled(true)
+        });
+        tree.set_handler::<Default, _>(id, move |tree, _| {
+            Box::pin(Dialog::press_default(tree, id))
+        });
+        tree.set_handler::<SelectNext, _>(id, |tree, _| {
+            tree.focus_next(false);
+            handled(true)
+        });
+        tree.set_handler::<SelectPrevious, _>(id, |tree, _| {
+            tree.focus_next(true);
+            handled(true)
         });
         Dialog {
             markup,
@@ -276,38 +295,20 @@ impl Dialog {
         result
     }
 
-    /// Escape, Tab, Enter, and then whatever [`Modal`] knows about.
-    pub async fn dialog_key(tree: &mut Tree, id: WidgetId, event: &KeyEvent) -> bool {
-        if event.matches(&["escape"]) {
-            Dialog::with(tree, id, |dialog, tree| {
-                dialog.close(id, tree, Answer::CANCEL)
-            });
-            return true;
-        }
-        if event.matches(&["tab"]) {
-            tree.focus_next(false);
-            return true;
-        }
-        if event.matches(&["shift+tab"]) {
-            tree.focus_next(true);
-            return true;
-        }
-        if event.matches(&["enter"]) {
-            let Some(button) = Dialog::default_button(tree, id) else {
-                return false;
-            };
-            let Some(mut taken) = tree.lift_widget(button) else {
-                return false;
-            };
-            let claimed = match find_mut::<Button>(&mut *taken) {
-                Some(found) => found.press(button, tree).await,
-                None => false,
-            };
-            tree.restore_widget(button, taken);
-            return claimed;
-        }
-        // Alt+letter, and whatever else Modal knows about.
-        Modal::shortcut_key(tree, id, event).await
+    /// Enter: press the default button, wherever the focus is.
+    pub async fn press_default(tree: &mut Tree, id: WidgetId) -> bool {
+        let Some(button) = Dialog::default_button(tree, id) else {
+            return false;
+        };
+        let Some(mut taken) = tree.lift_widget(button) else {
+            return false;
+        };
+        let claimed = match find_mut::<Button>(&mut *taken) {
+            Some(found) => found.press(button, tree).await,
+            None => false,
+        };
+        tree.restore_widget(button, taken);
+        claimed
     }
 
     // -- what the buttons mean ----------------------------------------------
@@ -345,6 +346,18 @@ impl Widget for Dialog {
 
     fn base_mut(&mut self) -> Option<&mut dyn Widget> {
         Some(&mut self.markup.base)
+    }
+
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        DialogMarkup::keys()
+    }
+
+    /// Enter needs a default button to press.
+    fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        if (command as &dyn Any).is::<Default>() {
+            return Dialog::default_button(tree, id).is_some();
+        }
+        true
     }
 
     /// The tab order, with this dialog's own buttons last.

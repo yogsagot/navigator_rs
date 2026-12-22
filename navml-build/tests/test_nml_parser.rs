@@ -107,7 +107,31 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
     let names: Vec<&[String]> = document.imports.iter().map(|i| &i.names[..]).collect();
     assert_eq!(
         names,
-        [["Button"], ["HorizontalLayout"], ["StaticText"], ["Modal"]]
+        [
+            &["Cancel", "Default", "SelectNext", "SelectPrevious"][..],
+            &["Button"],
+            &["HorizontalLayout"],
+            &["StaticText"],
+            &["Modal"]
+        ]
+    );
+    let keys: Vec<(&str, &str)> = document
+        .root
+        .keys
+        .as_ref()
+        .unwrap()
+        .bindings
+        .iter()
+        .map(|binding| (binding.key.as_str(), binding.command.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("escape", "Cancel"),
+            ("enter", "Default"),
+            ("tab", "SelectNext"),
+            ("shift+tab", "SelectPrevious")
+        ]
     );
     let declared: Vec<&str> = document
         .root
@@ -197,6 +221,10 @@ fn the_generated_half_cites_lines_the_parser_found() {
                 found.push(style.line);
                 found.extend(style.declarations.iter().map(|d| d.line));
             }
+            if let Some(keys) = &block.keys {
+                found.push(keys.line);
+                found.extend(keys.bindings.iter().map(|b| b.line));
+            }
         }
 
         let generated = compile_document(&widget(&format!("{component}.nml")), &resolver)
@@ -230,6 +258,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     assert_eq!(
         modules,
         [
+            ["crate::commands"],
             ["crate::widgets::dialog::button"],
             ["crate::widgets::layout::horizontal_layout"],
             ["crate::widgets::dialog::static_text"],
@@ -240,6 +269,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     assert_eq!(
         sources,
         [
+            "use crate::commands::{Cancel, Default, SelectNext, SelectPrevious};",
             "use crate::widgets::dialog::button::Button;",
             "use crate::widgets::layout::horizontal_layout::HorizontalLayout;",
             "use crate::widgets::dialog::static_text::StaticText;",
@@ -920,4 +950,51 @@ fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::pat
                 .iter()
                 .find_map(|path| component_directory(path, stem))
         })
+}
+
+// -- the keys block -------------------------------------------------------------
+
+#[test]
+fn a_keys_block_is_read_in_canonical_spellings() {
+    let document =
+        read("Editor:\n    keys:\n        Ctrl+S: Save\n        alt+x: Quit { desktop: true }\n");
+    let table = document.root.keys.unwrap();
+    assert_eq!(table.line, 2);
+    let bindings: Vec<(&str, &str, usize)> = table
+        .bindings
+        .iter()
+        .map(|b| (b.key.as_str(), b.command.as_str(), b.line))
+        .collect();
+    assert_eq!(
+        bindings,
+        [
+            ("ctrl+s", "Save", 3),
+            ("alt+x", "Quit { desktop: true }", 4)
+        ]
+    );
+}
+
+#[test]
+fn a_keys_block_that_cannot_mean_anything_is_refused() {
+    for (body, message) in [
+        ("    keys:\n        cmd+s: Save\n", "not a key"),
+        (
+            "    keys:\n        f2: Save\n        F2: Quit\n",
+            "already bound",
+        ),
+        ("    keys:\n        f2 Save\n", "not a binding"),
+        ("    keys:\n        f2: Save +\n", "asks for"),
+        ("    keys:\n", "binds nothing"),
+        (
+            "    keys:\n        f2: Save\n    keys:\n        f3: Save\n",
+            "second keys",
+        ),
+        (
+            "    Label:\n        keys:\n            f2: Save\n",
+            "root block only",
+        ),
+    ] {
+        let error = fails(&format!("Editor:\n{body}"));
+        assert!(error.message.contains(message), "{body:?}: {error}");
+    }
 }

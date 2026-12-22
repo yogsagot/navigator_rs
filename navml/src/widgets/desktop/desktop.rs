@@ -26,13 +26,16 @@
 //!
 //! Rust only, as Python's is Python only: there is nothing to declare.
 
+use std::any::Any;
 use std::collections::HashMap;
 
-use navkit::events::{CustomEvent, EventType, KeyEvent};
+use navkit::commands::{Binding, Command, binding};
+use navkit::events::{CustomEvent, EventType};
 use navkit::reactive::Reactive;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
+use crate::commands::{CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, ZoomWindow};
 use crate::widgets::window::Window;
 
 /// The last window on a desktop was closed.
@@ -40,28 +43,6 @@ use crate::widgets::window::Window;
 pub struct EmptiedEvent;
 
 impl CustomEvent for EmptiedEvent {}
-
-/// What a window key does to the active window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowKey {
-    Move,
-    Zoom,
-    Next,
-    Previous,
-    Close,
-}
-
-/// The window keys, and what each one does to the active window.  One table
-/// so that the bindings can be checked against DOS Navigator's own menus in
-/// one place; Turbo Vision's F5 and F6 are Copy and Move in the panels, so
-/// the zoom and next-window keys take a modifier.
-pub const WINDOW_KEYS: [(&str, WindowKey); 5] = [
-    ("ctrl+f5", WindowKey::Move),
-    ("shift+f5", WindowKey::Zoom),
-    ("ctrl+f6", WindowKey::Next),
-    ("ctrl+shift+f6", WindowKey::Previous),
-    ("alt+f3", WindowKey::Close),
-];
 
 /// The layer windows live on.
 pub struct Desktop {
@@ -209,42 +190,29 @@ impl Desktop {
         }
     }
 
-    /// The window keys, reached after the active window's own children.
-    fn window_key(&mut self, id: WidgetId, tree: &mut Tree, event: &KeyEvent) -> bool {
+    /// Run a window command on the active window; false if it is not
+    /// one, or there is no window to run it on.
+    fn window_command(&mut self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
         let Some(window) = self.active_window.get_untracked() else {
             return false;
         };
-        for (spec, action) in WINDOW_KEYS {
-            if !event.matches(&[spec]) {
-                continue;
-            }
-            let flag = |tree: &Tree, read: fn(&Window) -> bool| {
-                tree.find::<Window>(window).is_some_and(read)
-            };
-            match action {
-                WindowKey::Move => {
-                    Window::with(tree, window, |on, tree| on.begin_move(window, tree));
-                }
-                WindowKey::Zoom => {
-                    if !flag(tree, |on| on.zoomable.get()) {
-                        return false;
-                    }
-                    Window::with(tree, window, |on, _| on.toggle_zoom());
-                }
-                WindowKey::Next => self.next_window(id, tree),
-                WindowKey::Previous => self.previous_window(id, tree),
-                WindowKey::Close => {
-                    if !flag(tree, |on| on.closable.get()) {
-                        return false;
-                    }
-                    // What `Window::close` does on a desktop; this desktop is
-                    // the one running, so it is asked directly.
-                    self.close_window(id, tree, window);
-                }
-            }
-            return true;
+        let event = event as &dyn Any;
+        if event.is::<SizeMoveWindow>() {
+            Window::with(tree, window, |on, tree| on.begin_move(window, tree));
+        } else if event.is::<ZoomWindow>() {
+            Window::with(tree, window, |on, _| on.toggle_zoom());
+        } else if event.is::<NextWindow>() {
+            self.next_window(id, tree);
+        } else if event.is::<PreviousWindow>() {
+            self.previous_window(id, tree);
+        } else if event.is::<CloseWindow>() {
+            // What `Window::close` does on a desktop; this desktop is the one
+            // running, so it is asked directly.
+            self.close_window(id, tree, window);
+        } else {
+            return false;
         }
-        false
+        true
     }
 }
 
@@ -255,13 +223,55 @@ impl Widget for Desktop {
         }
     }
 
-    fn on_key<'a>(
+    /// The window keys, reached after the active window's own children:
+    /// Turbo Vision's F5 and F6 are Copy and Move in the panels, so the zoom
+    /// and next-window keys take a modifier.
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        vec![
+            ("ctrl+f5", binding(SizeMoveWindow)),
+            ("shift+f5", binding(ZoomWindow)),
+            ("ctrl+f6", binding(NextWindow)),
+            ("ctrl+shift+f6", binding(PreviousWindow)),
+            ("alt+f3", binding(CloseWindow)),
+        ]
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![
+            EventType::of::<SizeMoveWindow>(),
+            EventType::of::<ZoomWindow>(),
+            EventType::of::<NextWindow>(),
+            EventType::of::<PreviousWindow>(),
+            EventType::of::<CloseWindow>(),
+        ]
+    }
+
+    /// Every window command needs a window; zooming one needs it zoomable,
+    /// and closing it closable.
+    fn enables(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        let Some(window) = self.active_window.get() else {
+            return false;
+        };
+        let Some(window) = tree.find::<Window>(window) else {
+            return false;
+        };
+        let command = command as &dyn Any;
+        if command.is::<ZoomWindow>() {
+            return window.zoomable.get();
+        }
+        if command.is::<CloseWindow>() {
+            return window.closable.get();
+        }
+        true
+    }
+
+    fn on_custom_event<'a>(
         &'a mut self,
         id: WidgetId,
         tree: &'a mut Tree,
-        event: &'a KeyEvent,
+        event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
-        handled(self.window_key(id, tree, event))
+        handled(self.window_command(id, tree, event))
     }
 
     fn emits(&self) -> Vec<EventType> {

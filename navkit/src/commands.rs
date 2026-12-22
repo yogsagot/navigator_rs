@@ -1,0 +1,218 @@
+//! Commands, and the key tables that bind keys to them.
+//!
+//! Python's `navkit/commands.py`.  A **command** is something the user can ask
+//! for -- *make a directory*, *close this window*, *quit* -- named apart from
+//! any key that asks for it, so that a key, a key bar button and a menu item
+//! can all ask for the same thing, and grey out together when it cannot be
+//! done.  Turbo Vision's `cmXXX` constants are the model; what is not taken
+//! from it is the global command *set*, because whether a command can run
+//! here is a question the widget that would run it can answer, and a set
+//! somebody has to keep in step cannot.
+//!
+//! **A command is an event.**  `struct MakeDirectory;` with `impl Command`
+//! travels by [`Tree::emit`] and reaches [`Widget::on_custom_event`] (or an
+//! instance handler, [`Tree::set_handler`]) like every other event.  It starts
+//! where the keyboard is -- the focused widget -- and walks up to the
+//! application, which is Turbo Vision's `evCommand` routing: the command goes
+//! to whoever holds the state it acts on, wherever the key that asked for it
+//! was bound.
+//!
+//! **A key table is [`Widget::keys`]**, `vec![("f7", binding(MakeDirectory))]`,
+//! merged down [`Widget::base`] the way [`crate::events::emitted`] is --
+//! except that two tables naming one key are two answers to one question, so
+//! the derived component's wins.  A binding is a command *value*: Python's
+//! table holds a class or an instance, and a Rust command with no fields is a
+//! unit struct, so its value is the class.  One with a field carries it:
+//! `binding(Quit { desktop: true })`.  Python refuses a bad table when its
+//! class is made; Rust has no such moment, so the tree checks it when the
+//! widget is inserted ([`key_table`] panics there).
+//!
+//! **A command is enabled** if some widget on the way from the focus to the
+//! application handles it, and the nearest such widget does not veto it
+//! through [`Widget::enables`].  Python asks whether the widget has a method
+//! of the handler's name; Rust cannot look a method up by name, so a widget
+//! *says* which commands its `on_custom_event` runs ([`Widget::handles`],
+//! unioned down `base` by [`handled_commands`]), and an instance handler for the type
+//! counts too.  A disabled command's key is not consumed: it carries on to
+//! the next table and to `on_key`, the way a key nobody bound would.  The
+//! check reads reactive state, so a key bar asking it while it paints is
+//! repainted when the answer changes (any reactive write marks the tree
+//! dirty).
+//!
+//! **The application is the end of every chain**, and a widget reaches only
+//! the tree.  So the application's part -- its key table, the commands its
+//! [`crate::Hooks::on_custom_event`] runs and its veto -- is registered on the
+//! tree when the application is made ([`ApplicationCommands`]), from the
+//! hooks' associated functions, which need no hooks value to answer.  A
+//! command bound for the application travels the tree's unclaimed-event
+//! queue, which the hooks hear once the dispatch returns.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::rc::Rc;
+
+use crate::events::{CustomEvent, EventType, normalize};
+use crate::widget::{Tree, Widget};
+
+/// Something the user can ask for, whatever asked.
+///
+/// Implement it once per command, beside [`CustomEvent`].  A command with no
+/// fields is a unit struct; one that carries a field -- which panel, which
+/// drive -- is a struct with it.
+pub trait Command: CustomEvent {
+    /// What a key bar or a menu shows for this command.  Empty for a command
+    /// nothing displays.
+    fn title(&self) -> &'static str {
+        ""
+    }
+}
+
+/// What a key table maps a key to: a command value, shared.
+pub type Binding = Rc<dyn Command>;
+
+/// `command` as a [`Binding`].
+pub fn binding(command: impl Command) -> Binding {
+    Rc::new(command)
+}
+
+/// Every key a widget binds, canonical spelling to binding.
+pub type KeyTable = BTreeMap<String, Binding>;
+
+/// A key table that cannot mean anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTableError(pub String);
+
+impl fmt::Display for KeyTableError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeyTableError {}
+
+/// The modifiers a key spec may carry, in the order a canonical spec writes
+/// them.
+pub const MODIFIERS: [&str; 3] = ["ctrl", "alt", "shift"];
+
+/// `spec` in its canonical spelling, or why it is not a key.
+///
+/// `"Ctrl+Shift+F6"` is `"ctrl+shift+f6"`, which is what
+/// [`crate::KeyEvent::name`] reports, so a table keyed by this is looked up
+/// directly.  Refused: an empty spec, a space inside one, a modifier navkit
+/// does not know -- `"cmd+s"` would never match a key and would otherwise
+/// say so only by never working -- and a modifier with no key after it,
+/// `"ctrl+"`, which would otherwise be read as a key called `ctrl`.
+pub fn parse_key(spec: &str) -> Result<String, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return Err(format!("'{spec}' is not a key"));
+    }
+    if trimmed.split('+').any(str::is_empty) {
+        return Err(format!("'{spec}' is not a key: it has an empty part"));
+    }
+    let normal = normalize(trimmed);
+    let mut parts: Vec<&str> = normal.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    if parts.iter().any(|part| !MODIFIERS.contains(part)) || MODIFIERS.contains(&key) {
+        return Err(format!(
+            "'{spec}' is not a key: modifiers are {}, joined to the key with '+'",
+            MODIFIERS.join(", ")
+        ));
+    }
+    Ok(normal)
+}
+
+/// One table, checked: every spec a key, no key twice under two spellings
+/// -- `"Ctrl+R"` and `"ctrl+r"` -- since one of the two would be lost
+/// without a word.  `owner` names the widget in the message.
+fn checked(owner: &str, table: Vec<(&'static str, Binding)>) -> Result<KeyTable, KeyTableError> {
+    let mut found = KeyTable::new();
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for (spec, binding) in table {
+        let normal =
+            parse_key(spec).map_err(|error| KeyTableError(format!("{owner}.keys: {error}")))?;
+        if let Some(first) = seen.get(&normal) {
+            return Err(KeyTableError(format!(
+                "{owner}.keys binds '{normal}' twice, as '{first}' and '{spec}'"
+            )));
+        }
+        seen.insert(normal.clone(), spec);
+        found.insert(normal, binding);
+    }
+    Ok(found)
+}
+
+/// Every key `widget` binds, with a derived component's binding winning over
+/// its base's -- [`Widget::keys`] down [`Widget::base`].  Keyed by the
+/// canonical spelling, so a lookup by [`crate::KeyEvent::name`] finds a key
+/// however the table spelled it.
+pub fn key_table(widget: &dyn Widget) -> Result<KeyTable, KeyTableError> {
+    let mut levels = Vec::new();
+    let mut current = Some(widget);
+    while let Some(level) = current {
+        levels.push(level);
+        current = level.base();
+    }
+    let owner = widget.type_names().first().copied().unwrap_or("Widget");
+    let mut merged = KeyTable::new();
+    for level in levels.into_iter().rev() {
+        merged.extend(checked(owner, level.keys())?);
+    }
+    Ok(merged)
+}
+
+/// Every command `widget`'s [`Widget::on_custom_event`] runs: what its
+/// [`Widget::handles`] says, and its bases'.
+pub fn handled_commands(widget: &dyn Widget) -> BTreeSet<EventType> {
+    let mut found = BTreeSet::new();
+    let mut current = Some(widget);
+    while let Some(level) = current {
+        found.extend(level.handles());
+        current = level.base();
+    }
+    found
+}
+
+/// The application's part in every command, registered on its tree by
+/// [`crate::Application::new`] from the hooks' associated functions
+/// ([`crate::Hooks::keys`], [`crate::Hooks::handles`],
+/// [`crate::Hooks::enables`]).
+#[derive(Clone)]
+pub struct ApplicationCommands {
+    /// The application's key table, consulted before any widget's and never
+    /// past a modal.
+    pub keys: KeyTable,
+    /// The commands the hooks' `on_custom_event` runs.
+    pub handles: BTreeSet<EventType>,
+    /// The application's veto; asked only when it is the nearest handler.
+    pub enables: fn(&Tree, &dyn Command) -> bool,
+}
+
+impl Default for ApplicationCommands {
+    fn default() -> ApplicationCommands {
+        ApplicationCommands {
+            keys: KeyTable::new(),
+            handles: BTreeSet::new(),
+            enables: |_, _| true,
+        }
+    }
+}
+
+impl fmt::Debug for ApplicationCommands {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ApplicationCommands")
+            .field("keys", &self.keys.keys().collect::<Vec<_>>())
+            .field("handles", &self.handles)
+            .finish()
+    }
+}
+
+/// Who would run a command now: Python's `target`, which answers an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// A widget in the tree.
+    Widget(crate::WidgetId),
+    /// The application, at the end of the chain.
+    Application,
+}

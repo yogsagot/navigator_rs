@@ -6,6 +6,7 @@
 
 pub mod application;
 pub mod capabilities;
+pub mod commands;
 pub mod console;
 pub mod events;
 pub mod glyphs;

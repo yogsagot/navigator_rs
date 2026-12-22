@@ -1,0 +1,56 @@
+//! The commands the widget library runs: Turbo Vision's window and dialog set.
+//!
+//! Python's `navml/commands.py`.  Named after `cmClose`, `cmZoom`,
+//! `cmResize`, `cmNext`, `cmPrev`, `cmCancel` and `cmDefault`, with `Window`
+//! spelled out where the bare word would be a handler name somebody else
+//! already means -- `Resize` would be `on_resize`, which is
+//! [`navkit::events::ResizeEvent`]'s.  Tab and Shift+Tab are commands here
+//! too, where Turbo Vision had `TGroup` select the next view directly: as
+//! commands they are rebindable, and a dialog that wants Tab for itself can
+//! take the key without overriding a method.
+//!
+//! A module rather than a component directory, because a command paints
+//! nothing and is no component; it sits beside [`crate::component`] as the
+//! library's other piece of support.  The application's own commands -- Copy,
+//! Mkdir, Quit -- are the application's, and live with it.
+
+use navkit::commands::Command;
+use navkit::events::CustomEvent;
+
+/// Declare unit-struct commands, each with its title.
+macro_rules! commands {
+    ($($(#[$doc:meta])* $name:ident => $title:expr;)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $name;
+
+        impl CustomEvent for $name {}
+
+        impl Command for $name {
+            fn title(&self) -> &'static str {
+                $title
+            }
+        }
+    )*};
+}
+
+commands! {
+    /// Close the active window.  Vetoed by a window that is not closable.
+    CloseWindow => "Close";
+    /// Zoom the active window, or restore it.
+    ZoomWindow => "Zoom";
+    /// Move and size the active window from the keyboard.
+    SizeMoveWindow => "Size/Move";
+    /// Bring the next window forward.
+    NextWindow => "Next";
+    /// Bring the previous window forward.
+    PreviousWindow => "Previous";
+    /// Dismiss a dialog without an answer.
+    Cancel => "Cancel";
+    /// Press a dialog's default button, wherever the focus is.
+    Default => "OK";
+    /// Move the keyboard to the next control.
+    SelectNext => "";
+    /// Move the keyboard to the previous control.
+    SelectPrevious => "";
+}

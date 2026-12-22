@@ -1,19 +1,21 @@
 //! The handlers behind `manager.nml`.
 //!
-//! The file manager window.  What the document says is the two panels and
-//! their geometry; what is left here is the logic -- the keys, which panel is
-//! active, and where the panels open.
+//! The file manager window.  What the document says is the two panels, their
+//! geometry and the keys; what is left here is the logic -- what the commands
+//! do, which panel is active, and where the panels open.
 
 use std::path::PathBuf;
 
 use navkit::application::Waker;
-use navkit::events::{DoubleClickEvent, MouseClickEvent};
+use navkit::commands::Binding;
+use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
 use navkit::reactive::Computed;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::window::Window;
 
+use crate::commands::{MakeDirectory, Rescan, SwitchPanel};
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::Panel;
 use crate::widgets::panel::panel::error_text;
@@ -108,28 +110,22 @@ impl Manager {
         tree.focus(other);
     }
 
-    /// The window's own keys: switching panels, rescanning and Mkdir.
-    ///
-    /// The keys that move *within* a panel are no longer here: up, down, the
-    /// pages, home, end and Enter belong to the list and are `ListViewer`'s,
-    /// reached along the focus path.  What is left is what genuinely needs
-    /// the window -- which panel, and what to do in it.
-    ///
-    /// Reached only when nothing nearer the keyboard claimed the key, which
-    /// while the console is showing means never -- the console holds the
-    /// focus and the desktop this window is on is hidden, so none of this
-    /// needs to ask whether it is visible.
-    ///
-    /// Alt+X is not here: a way out of Navigator cannot live on a window the
-    /// user can close, so it is `Navigator::on_key`'s.
-    ///
-    /// Window's own keys (the keyboard move mode) are not passed on, as
-    /// Python's `on_key` does not call its base's.
-    fn manager_key(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
+    // -- commands -----------------------------------------------------------
+    //
+    // The keys are the markup's `keys:` block.  Alt+X is not among them: a
+    // way out of Navigator cannot live on a window the user can close, so it
+    // is the application's.
+
+    /// Run one of the panel commands; false for anything else.
+    fn command(&self, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
         let panel = self.active_panel.get();
-        if event.matches(&["tab"]) {
+        if event.downcast_ref::<SwitchPanel>().is_some() {
             self.switch_panel(tree);
-        } else if event.matches(&["f7"]) {
+        } else if event.downcast_ref::<Rescan>().is_some() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.reload();
+            }
+        } else if event.downcast_ref::<MakeDirectory>().is_some() {
             // **Started, not awaited.**  A handler that waits for a dialog
             // holds the event queue's only consumer, so the dialog is never
             // painted and the key that would dismiss it is never dispatched.
@@ -139,10 +135,6 @@ impl Manager {
             if let Some(waker) = tree.waker() {
                 let path = tree.get::<Panel>(panel).expect("a Panel").path.get();
                 let _ = tree.spawn(make_directory(waker, panel, path));
-            }
-        } else if event.matches(&["ctrl+r"]) {
-            if let Some(panel) = tree.get::<Panel>(panel) {
-                panel.reload();
             }
         } else {
             return false;
@@ -252,13 +244,38 @@ impl Widget for Manager {
         self.markup.base.on_double_click(id, tree, event)
     }
 
+    /// Window's: the keyboard move mode Ctrl+F5 starts.
     fn on_key<'a>(
         &'a mut self,
-        _id: WidgetId,
+        id: WidgetId,
         tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
-        handled(self.manager_key(tree, event))
+        self.markup.base.on_key(id, tree, event)
+    }
+
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        ManagerMarkup::keys()
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![
+            EventType::of::<SwitchPanel>(),
+            EventType::of::<Rescan>(),
+            EventType::of::<MakeDirectory>(),
+        ]
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        if self.command(tree, event) {
+            return handled(true);
+        }
+        self.markup.base.on_custom_event(id, tree, event)
     }
 
     fn base(&self) -> Option<&dyn Widget> {

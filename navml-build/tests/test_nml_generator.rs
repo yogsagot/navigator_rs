@@ -410,6 +410,27 @@ fn the_generator_s_machinery_binds_no_names() {
     }
 }
 
+#[test]
+fn a_keys_block_becomes_the_component_s_key_table() {
+    let source = generated(
+        "use navml::commands::{Cancel, Default};\n\n\
+         Panel:\n\
+         \x20   #: What the panel binds.\n\
+         \x20   keys:\n\
+         \x20       Escape: Cancel\n\
+         \x20       enter: Default\n",
+    );
+    assert!(source.contains("/// What the panel binds."), "{source}");
+    assert!(
+        source.contains(
+            "(\"escape\", ::std::rc::Rc::new(Cancel) as ::navkit::commands::Binding), // panel.nml:6"
+        ),
+        "{source}"
+    );
+    // A markup-only component hands its table to navkit itself.
+    assert!(source.contains("fn keys(&self)"), "{source}");
+}
+
 /// The directory of the component named `stem` under `widgets`, at any depth:
 /// a component may sit in a group directory (`dialog/button`), so it is found
 /// by name rather than by a fixed depth -- the directory of that name holding

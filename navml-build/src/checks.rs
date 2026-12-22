@@ -46,6 +46,7 @@ pub fn check(
     checker.properties()?;
     checker.styles()?;
     checker.handlers()?;
+    checker.keys()?;
     checker.sibling()?;
     Ok(())
 }
@@ -331,6 +332,47 @@ impl Checker<'_> {
             self.resolved.filename(),
         )?;
         Ok(compiled.rewritten)
+    }
+
+    // -- what a key table names ---------------------------------------------------
+
+    /// A key table belongs to the type and is made before any instance, so
+    /// its commands can name only what the import block brings in: never
+    /// `self`, `root`, `parent`, an id or one of the component's own
+    /// attributes.  Whether the value is a command at all is rustc's
+    /// question, asked at the cited line.
+    fn keys(&self) -> Result<(), MarkupError> {
+        let Some(table) = &self.resolved.document.root.keys else {
+            return Ok(());
+        };
+        let own = self.resolved.own(0);
+        let ids: BTreeSet<String> = self.resolved.ids.keys().cloned().collect();
+        for binding in &table.bindings {
+            let mut resolve = |reference: &Reference| {
+                let name = match (&reference.subject, &reference.attribute) {
+                    (Subject::Owner, Some(attribute)) => attribute.clone(),
+                    (Subject::Owner, None) => "self".to_string(),
+                    (Subject::Root, _) => "root".to_string(),
+                    (Subject::Parent, _) => "parent".to_string(),
+                    (Subject::Id(id), _) => id.clone(),
+                };
+                Err(format!(
+                    "'{name}' is not imported; a key table belongs to the class and is made \
+                     before any instance, so it can name only what the import block brings in"
+                ))
+            };
+            compile_expression(
+                &binding.command,
+                Names {
+                    own: &own,
+                    ids: &ids,
+                },
+                &mut resolve,
+                binding.line,
+                self.resolved.filename(),
+            )?;
+        }
+        Ok(())
     }
 
     // -- what a style block says -------------------------------------------------

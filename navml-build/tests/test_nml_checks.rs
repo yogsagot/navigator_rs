@@ -505,3 +505,31 @@ fn a_reactive_the_markup_cannot_see_is_reported() {
         "{error}"
     );
 }
+
+// -- the keys block -------------------------------------------------------------
+
+/// Python also refuses a value that is not a command (`f2: Button`); here
+/// that is rustc's, at the line the generated table cites.
+#[test]
+fn a_key_table_may_name_only_what_is_imported() {
+    let error = refused(
+        "use navml::commands::Cancel;\n\nPanel:\n    keys:\n        escape: Cancel\n        f2: root.thing\n",
+    );
+    assert_eq!(error.line, 6);
+    assert!(error.message.contains("'root' is not imported"), "{error}");
+}
+
+#[test]
+fn a_key_table_may_not_name_an_id() {
+    let error = refused(&format!(
+        "{PRELUDE}Panel:\n    keys:\n        f2: ok\n    Button:\n        id: ok\n"
+    ));
+    assert!(error.message.contains("'ok' is not imported"), "{error}");
+}
+
+#[test]
+fn a_key_table_of_commands_passes() {
+    checked(
+        "use navml::commands::{Cancel, Default};\n\nPanel:\n    keys:\n        escape: Cancel\n        enter: Default\n",
+    );
+}

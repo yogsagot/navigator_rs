@@ -754,6 +754,35 @@ impl<'a> Build<'a> {
             coder.add(2, format!("::std::vec![{}]", listed.join(", ")));
             coder.add(1, "}");
         }
+        if let Some(table) = &self.resolved.document.root.keys {
+            coder.blank();
+            if table.doc.is_empty() {
+                coder.add(
+                    1,
+                    "/// The keys this component binds, read through `navkit::commands::key_table`.",
+                );
+            } else {
+                coder.extend(1, table.doc.iter().map(|text| doc_line(text)).collect());
+            }
+            coder.cited(
+                1,
+                "pub fn keys() -> ::std::vec::Vec<(&'static str, ::navkit::commands::Binding)> {",
+                table.line,
+            );
+            coder.add(2, "::std::vec![");
+            for binding in &table.bindings {
+                coder.cited(
+                    3,
+                    format!(
+                        "({:?}, ::std::rc::Rc::new({}) as ::navkit::commands::Binding),",
+                        binding.key, binding.command
+                    ),
+                    binding.line,
+                );
+            }
+            coder.add(2, "]");
+            coder.add(1, "}");
+        }
         coder.blank();
         coder.add(
             1,
@@ -977,6 +1006,15 @@ impl<'a> Build<'a> {
                 "fn emits(&self) -> ::std::vec::Vec<::navkit::events::EventType> {",
             );
             coder.add(2, format!("{markup}::emits()"));
+            coder.add(1, "}");
+        }
+        if self.resolved.document.root.keys.is_some() {
+            coder.blank();
+            coder.add(
+                1,
+                "fn keys(&self) -> ::std::vec::Vec<(&'static str, ::navkit::commands::Binding)> {",
+            );
+            coder.add(2, format!("{markup}::keys()"));
             coder.add(1, "}");
         }
         if base.is_some() {

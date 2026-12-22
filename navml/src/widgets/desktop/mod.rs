@@ -3,4 +3,4 @@
 #[allow(clippy::module_inception)]
 pub mod desktop;
 
-pub use desktop::{Desktop, EmptiedEvent, WINDOW_KEYS, WindowKey};
+pub use desktop::{Desktop, EmptiedEvent};

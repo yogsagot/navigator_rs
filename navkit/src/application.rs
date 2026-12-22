@@ -49,9 +49,10 @@ use tokio::task::LocalSet;
 use tokio::time::Instant;
 
 use crate::capabilities::Palette;
+use crate::commands::{ApplicationCommands, Binding, Command, KeyTable, parse_key};
 use crate::events::{
-    CustomEvent, DoubleClickEvent, Event, KeyEvent, MouseAction, MouseButton, MouseClickEvent,
-    PasteEvent, ResizeEvent,
+    CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, MouseAction, MouseButton,
+    MouseClickEvent, PasteEvent, ResizeEvent,
 };
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
@@ -333,6 +334,58 @@ pub trait Hooks {
     async fn on_custom_event(&mut self, context: &mut AppContext, event: &dyn CustomEvent) -> bool {
         false
     }
+
+    /// The application's key table: keys bound before any widget sees them.
+    /// Consulted where [`Hooks::on_key`] runs, before it, and so keeps its
+    /// keys from the whole tree; stood aside from while a modal is up,
+    /// because a modal means *nothing outside me* and this table is outside
+    /// it.  Python's `keys` class attribute: associated rather than a method,
+    /// since the tree reads it without the hooks (see [`crate::commands`]).
+    fn keys() -> Vec<(&'static str, Binding)>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// The commands [`Hooks::on_custom_event`] runs; see
+    /// [`crate::Widget::handles`].
+    fn handles() -> Vec<EventType>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// Whether the application will run `command` now; see
+    /// [`crate::Widget::enables`].  Given the tree, which is all a widget
+    /// asking it has.
+    fn enables(tree: &Tree, command: &dyn Command) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+}
+
+/// What `H` registers on its tree; panics on a key table that cannot mean
+/// anything, as Python's class creation raises.
+fn application_commands<H: Hooks>() -> ApplicationCommands {
+    let mut keys = KeyTable::new();
+    let mut seen = std::collections::BTreeMap::new();
+    for (spec, binding) in H::keys() {
+        let normal =
+            parse_key(spec).unwrap_or_else(|error| panic!("the application's keys: {error}"));
+        if let Some(first) = seen.insert(normal.clone(), spec) {
+            panic!("the application's keys bind '{normal}' twice, as '{first}' and '{spec}'");
+        }
+        keys.insert(normal, binding);
+    }
+    ApplicationCommands {
+        keys,
+        handles: H::handles().into_iter().collect(),
+        enables: H::enables,
+    }
 }
 
 /// Owns the event loop, the terminal and the widget tree.
@@ -366,8 +419,9 @@ impl<H: Hooks> Application<H> {
         let (width, height) = terminal.size();
         // What the terminal's font can draw is the tree's to know, so a
         // widget can read it without reaching for the application.
-        let tree = Tree::new();
+        let mut tree = Tree::new();
         tree.set_glyphs(terminal.info().glyphs);
+        tree.set_application_commands(application_commands::<H>());
         Application {
             hooks,
             context: AppContext {
@@ -780,6 +834,12 @@ impl<H: Hooks> Application<H> {
                 // widget up to whatever it was called on, so it neither
                 // starts outside the modal nor bubbles past it.
                 let target = context.tree.modal().or(context.tree.root());
+                if context.tree.modal().is_none()
+                    && let Some(binding) = context.tree.application_keys().get(&key.name()).cloned()
+                    && context.tree.run_command(&binding).await
+                {
+                    return;
+                }
                 if !hooks.on_key(context, key).await
                     && let Some(target) = target
                 {

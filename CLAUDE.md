@@ -293,8 +293,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   handler, else `on_custom_event`), replaces the overridable `activate`/`shortcut_match`: `ActivateEvent::shortcut(c)`
   for a modal's Alt+letter walk (`Modal::activate_shortcut` over `Modal::controls`, stopping at the first that
   `reaches` it), `ActivateEvent::new(c)` for a label's link; `was_answered`. A component lifted out of its node while its
-  own `on_key` runs cannot receive the `ClickEvent` its button raises, so `Modal` and `Dialog` keys are **instance
-  `KeyEvent` handlers** set in `build` (they take the component out only to read it). `Widget::focus_order` reorders
+  own method runs cannot receive the `ClickEvent` its button raises, so `Modal`'s Alt+letter walk is an **instance
+  `KeyEvent` handler** and `Dialog`'s commands are **instance command handlers**, set in `build` (they take the
+  component out only to read it). `Widget::focus_order` reorders
   `Tree::focusable` of a scope (`Dialog` puts its buttons last). `ClusterKind` (mark offset, brackets, chosen/toggle
   fns) is what `CheckBoxes`/`RadioButtons` pass `Cluster`; `ListViewer`'s overridable painters are a `ListPainter`
   trait its embedder implements (`paint(frame, surface, painter)`), its keys a `ListKey` (Declined/Taken/Choose)
@@ -331,13 +332,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (Python's desktop runs one `_fit_windows`); `Desktop` keeps the default layout, so a cascade reaches `Window::layout`.
   nav: **`Shell`** (markup, the root: menu, console always showing, desktop with `visible: !parent.console_visible`,
   key bar; `Shell::screen(tree, left, right, scheme)`, `toggle_console(tree, id)`, the generated `on_desktop_emptied`)
-  and `Manager(Window)` (`framed = false` set in its build, opens zoomed, `Manager::on(tree, left, right)`; its `on_key`
-  does not call Window's, as Python's does not, so Ctrl+F5 on it strands the keyboard on the window in both). A press on
+  and `Manager(Window)` (`framed = false` set in its build, opens zoomed, `Manager::on(tree, left, right)`; since its keys
+  became commands its `on_key` is Window's, as Python's inherited one is, so Ctrl+F5 starts the keyboard move). A press on
   a zoomed title only takes hold (`Drag::Unzoom`): the first move unzooms under the pointer and carries on as a move,
   so a press alone stays half of a double click. `Panel`
-  has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline everything while a modal is up. Alt+X is the
-  hooks' too (it was `Manager`'s, so closing the file manager took it along), but quits only unless the console is
-  showing over a window (`console_over_windows`): then it is the child's Meta+X.
+  has `title_margin`. `Console::start` takes a `Waker`. The Navigator hooks decline the mouse while a modal is up. Alt+X is the
+  application's too (it was `Manager`'s, so closing the file manager took it along), but `Quit { desktop: true }` is
+  vetoed while the console is showing over a window (`Navigator::console_over_windows`): then it is the child's Meta+X.
 - Clock (Python's `4b537c9a4` + `f8b88db47`): navkit's **`Tree::call_every(period, callback)`** (Python's
   `Application.call_every`; `navkit::timers`) returns a `Repeat` (`cancel`, `is_cancelled`); the registry is the
   tree's (`Tree::repeats()`, a shared `Repeats` handle an effect can hold), since a widget reaches only the tree. A
@@ -411,6 +412,34 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Moved`) into a hover move before `on_event` and offers it to nobody, a press moves the hover too, the modal
   confines it, and a captured mouse leaves it alone. Any reactive write marks the tree dirty, so a hover restyle
   repaints untold.
+- Commands (Python's `2fe84d300`): **`navkit::commands`** -- `Command: CustomEvent` (`title()`), a `Binding` is an
+  `Rc<dyn Command>` (`binding(Save)`; a unit struct is Python's class binding, `Quit { desktop: true }` its instance),
+  `parse_key` (canonical spelling, Python's refusals), `key_table(&dyn Widget)` (merged down `base()`, the derived
+  binding winning; a bad table panics at insert, where Python's class creation raises). Rust cannot ask whether a
+  widget has `on_<command>`, so a widget **declares** what its `on_custom_event` runs (`Widget::handles() ->
+  Vec<EventType>`, unioned down `base()` by `handled_commands`); an instance handler for the type counts too.
+  `Widget::enables(id, tree, command)` is the veto, asked **down `base()`, any level vetoing**, since a Rust derived
+  widget does not inherit its base's override (MkdirDialog keeps Dialog's "Enter needs a default button"). Each node
+  stores its table and handled types at insert. The routing is the tree's: `origin` (the focus path's head inside the
+  modal or the root), `chain`, `command_target` (nearest handler decides, its no is final, then the application),
+  `command_enabled`, `run_command` (emitted from the origin), `bindings` (outside-in, nearest winning, the
+  application's on top unless a modal is up); `dispatch_key` runs each widget's table before its `on_key`, and a
+  disabled or unclaimed command leaves the key to go on. **The application's part** is registered on the tree at
+  `Application::new` (`ApplicationCommands`) from **associated** `Hooks::keys()`, `handles()` and `enables(tree,
+  command)` -- the tree cannot reach the hooks -- and its table runs before `Hooks::on_key`, not under a modal. A
+  command the application runs travels the unclaimed queue to `Hooks::on_custom_event` after the dispatch, so
+  `run_command` reports it claimed rather than Python's hook answer. navml: `navml::commands` (window and dialog
+  set), `Desktop` keys/handles/enables (`WINDOW_KEYS` gone), `Dialog`'s markup `keys:` block. The **`keys:` block**:
+  root only, `key: Command` lines (parser: `KeyTable`/`KeyBinding`, canonical keys, Python's refusals); checks refuse
+  a widget reference (`self`, `root`, `parent`, an id, an own attribute: "'x' is not imported ..."), and whether the
+  value is a command is rustc's, at the cited line; the generator writes `<Name>Markup::keys()` (`Rc::new(..) as
+  Binding`, each line cited) and a markup-only component's `Widget::keys`; a hand-written half returns it from its
+  own. nav: `crate::commands`, the application's table (Ctrl+O, F1, F9, F10, Ctrl+Q, Alt+X), Manager's `keys:` block
+  (Tab, Ctrl+R, F2..F8; handles SwitchPanel, Rescan, MakeDirectory), and a **`KeyBar`** that reads `Tree::bindings`
+  and greys what `command_enabled` refuses (`label`/`number` parts with a `disabled` part state). It paints through
+  **`Widget::render_in_tree(id, tree, frame, surface)`** (default: `render`), navkit's new hook for a widget whose look
+  depends on the rest of the tree, where Python's `render` reaches `self.application`. Python's `@computed` probe of
+  enablement holds the tree here as an `Rc<RefCell<Tree>>`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -422,8 +451,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `026ab9eac` ":not() and :hover styles". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
-root, and `cargo test` always runs a package's tests from that package's directory.) Next: `2fe84d300` "Commands".
+Last ported Python commit: `2fe84d300` "Commands". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
+root, and `cargo test` always runs a package's tests from that package's directory.) Next: `0b3841d16` "Menus".
 
 ## Commands
 

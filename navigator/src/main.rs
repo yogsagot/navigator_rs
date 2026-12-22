@@ -15,10 +15,13 @@ use navkit::capabilities::{TerminalInfo, VGA_PALETTE};
 use navkit::glyphs::tier_named;
 use navkit::stylesheet::{Stylesheet, StylesheetError};
 use navkit::terminal::{Terminal, is_a_tty};
-use navkit::{
-    AppContext, Application, Hooks, KeyEvent, MouseButton, MouseClickEvent, Tree, WidgetId,
-};
+use std::any::Any;
 
+use navkit::commands::{Binding, Command, binding};
+use navkit::events::{CustomEvent, EventType};
+use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, WidgetId};
+
+use crate::commands::{Help, PullDown, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::widgets::console::Console;
 use crate::widgets::{Manager, Shell};
@@ -53,8 +56,13 @@ impl Navigator {
     }
 
     /// Whether Ctrl+O has put windows away to show the console.
-    fn console_over_windows(&self, tree: &Tree) -> bool {
-        let shell = self.shell(tree);
+    ///
+    /// Asked of the tree alone, since the application's veto
+    /// ([`Hooks::enables`]) is: the shell is the root.
+    fn console_over_windows(tree: &Tree) -> bool {
+        let Some(shell) = tree.root().and_then(|root| tree.get::<Shell>(root)) else {
+            return false;
+        };
         shell.console_visible.get()
             && tree
                 .get::<Desktop>(shell.desktop)
@@ -80,43 +88,53 @@ impl Hooks for Navigator {
 
     /// Only the keys that mean the same thing wherever the focus is.
     ///
-    /// An application hook runs before the widgets, which is what makes it
-    /// the right place for exactly these and the wrong place for anything
-    /// else: whatever is kept here is kept from the console, from the panels
-    /// and from every dialog that has not been written yet.  Ctrl+O is the
+    /// The application's table is consulted before any widget's, which is
+    /// what makes it the right place for exactly these and the wrong place
+    /// for anything else: whatever is bound here is kept from the console,
+    /// from the panels and from every dialog not yet written.  Ctrl+O is the
     /// way in and out of the console, and F10 and Ctrl+Q are the way out of
-    /// Navigator -- both of which have to work while a child program is
-    /// eating every other keystroke.
+    /// Navigator -- all of which have to work while a child program is
+    /// eating every other keystroke.  F1 and F9 are here because Help and the
+    /// menus are not a panel's; neither has a handler yet, so both are
+    /// disabled, and a disabled command's key is left for whoever is next --
+    /// the console's child gets F1 while Ctrl+O is showing it.
     ///
     /// **Alt+X is the third way out, and it is here because a window can be
     /// closed.**  It lived on `Manager` once, and closing the file manager
     /// took the key with it.  It is still a desktop key rather than a global
-    /// one: while Ctrl+O has put the windows away it is a keystroke for the
-    /// child -- Meta+X in a shell or an editor -- and is left alone.  With no
-    /// window left the console *is* the desktop, and Alt+X quits from it.
+    /// one, which is what `Quit { desktop: true }` and [`Hooks::enables`]
+    /// say: while Ctrl+O has put the windows away it is Meta+X for the child.
     ///
-    /// Everything else went to the widget that owns it: `Console::on_key`
-    /// for the console's scrollback and the child, `Manager::on_key` for
-    /// moving about the panels, `Desktop::on_key` for the window keys.
-    ///
-    /// **Nothing here reaches past a modal.**  An application hook runs
-    /// before navkit routes a key to the modal, so without the first line
-    /// Ctrl+O would put the windows away under an open dialog and F10 would
-    /// quit out of the middle of one.  A modal means *nothing outside me*,
-    /// and these keys are outside it.
-    async fn on_key(&mut self, context: &mut AppContext, event: &KeyEvent) -> bool {
-        if context.tree.modal().is_some() {
-            return false;
+    /// **Nothing here reaches past a modal**, and nothing here has to say so:
+    /// navkit stands the application's table aside while one is up.
+    fn keys() -> Vec<(&'static str, Binding)> {
+        vec![
+            ("ctrl+o", binding(ToggleConsole)),
+            ("f1", binding(Help)),
+            ("f9", binding(PullDown)),
+            ("f10", binding(Quit::default())),
+            ("ctrl+q", binding(Quit::default())),
+            ("alt+x", binding(Quit { desktop: true })),
+        ]
+    }
+
+    fn handles() -> Vec<EventType> {
+        vec![EventType::of::<ToggleConsole>(), EventType::of::<Quit>()]
+    }
+
+    fn enables(tree: &Tree, command: &dyn Command) -> bool {
+        match (command as &dyn Any).downcast_ref::<Quit>() {
+            Some(quit) if quit.desktop => !Navigator::console_over_windows(tree),
+            _ => true,
         }
-        if event.matches(&["ctrl+o"]) {
+    }
+
+    async fn on_custom_event(&mut self, context: &mut AppContext, event: &dyn CustomEvent) -> bool {
+        if event.downcast_ref::<ToggleConsole>().is_some() {
             Shell::toggle_console(&mut context.tree, self.shell);
             return true;
         }
-        if event.matches(&["f10", "ctrl+q"]) {
-            context.exit();
-            return true;
-        }
-        if event.matches(&["alt+x"]) && !self.console_over_windows(&context.tree) {
+        if event.downcast_ref::<Quit>().is_some() {
             context.exit();
             return true;
         }
@@ -393,6 +411,7 @@ fn main() -> ExitCode {
     }
 }
 
+mod commands;
 mod icons;
 mod scheme;
 #[cfg(test)]
