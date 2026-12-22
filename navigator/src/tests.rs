@@ -46,6 +46,8 @@ use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
 
+/// Python's `tests/test_editor.py`.
+mod editor;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::OpenTreeWindow;
@@ -58,6 +60,7 @@ use crate::widgets::command_line::CommandLine;
 use crate::widgets::console::Console;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::{count_files, files_line};
+use crate::widgets::edit_window::EditWindow;
 use crate::widgets::file_viewer::ViewMode;
 use crate::widgets::file_window::FileWindow;
 use crate::widgets::keybar::KeyBar;
@@ -633,8 +636,21 @@ fn every_part_the_sheet_names_is_one_a_widget_paints() {
     std::fs::write(&file, "text").unwrap();
     let window = FileWindow::insert_for(&mut tree, Frame::default(), &file, ViewMode::Text)
         .expect("a viewer");
+    let edit_window =
+        EditWindow::insert_for(&mut tree, Frame::default(), &file, false).expect("an editor");
+    let editor = tree.get::<EditWindow>(edit_window).unwrap().editor;
     let painted: Vec<(Vec<&str>, Vec<&str>)> = [
-        id, menu, manager_id, left, console, keybar, quick_view, quick, window,
+        id,
+        menu,
+        manager_id,
+        left,
+        console,
+        keybar,
+        quick_view,
+        quick,
+        window,
+        edit_window,
+        editor,
     ]
     .into_iter()
     .map(|widget| {
@@ -2168,7 +2184,7 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// That is also why this runs under `Navigator`: F1, F9 and F10 are the
 /// application's keys.  And once more when F3 got its viewer: *View* left
 /// the *Disabled* colour, and the key bar's styles are the only thing that
-/// moved.
+/// moved.  And once more, the same way, when F4 got its editor.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -2611,8 +2627,9 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
     let mut app = navigator(&root);
     let seen = Arc::new(Mutex::new(Vec::new()));
     run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
-    // View, MkDir and the menu work; the rest are file operations still to
-    // come.
+    // View, Edit, MkDir and the menu work; the rest are file operations
+    // still to come.  Python's test kept Edit out until `f43ce4387` "Tests
+    // fix", failing at the commit that made F4 work.
     let enabled: Vec<String> = seen
         .lock()
         .unwrap()
@@ -2620,7 +2637,7 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
         .filter(|(_, on)| *on)
         .map(|(title, _)| title.clone())
         .collect();
-    assert_eq!(enabled, ["View", "MkDir", "Menu"]);
+    assert_eq!(enabled, ["View", "Edit", "MkDir", "Menu"]);
 }
 
 #[test]

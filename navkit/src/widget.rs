@@ -1121,6 +1121,17 @@ pub trait Widget: Any {
         Vec::new()
     }
 
+    /// Whether this widget takes typed text as a whole -- a multi-line
+    /// editor -- so that keys an application binds for *another* text field
+    /// (a command line's Enter, Home, End) should step aside while it holds
+    /// the keyboard.  A fact about the widget, read by whoever binds such
+    /// keys through [`Tree::edits_text`]; navkit itself only carries it.
+    /// Python's `edits_text` class attribute: read once, when the widget is
+    /// inserted, and true if any of its [`Widget::base`]s says so.
+    fn edits_text(&self) -> bool {
+        false
+    }
+
     /// Whether this widget will run `command` now.  Asked only of a widget
     /// that handles it, and only when it is the nearest one to the focus
     /// that does -- see [`Tree::command_target`].
@@ -1297,6 +1308,8 @@ struct Node {
     keys: Rc<KeyTable>,
     /// What [`crate::commands::handled_commands`] said of it, by type.
     handles: Rc<BTreeSet<TypeId>>,
+    /// What [`Widget::edits_text`] said of it, down its bases.
+    edits_text: bool,
 }
 
 impl Node {
@@ -1311,6 +1324,7 @@ impl Node {
             effects: Vec::new(),
             keys: Rc::default(),
             handles: Rc::default(),
+            edits_text: false,
         }
     }
 
@@ -1324,6 +1338,12 @@ impl Node {
                 .map(|kind| kind.type_id)
                 .collect(),
         );
+        let mut level = Some(widget);
+        self.edits_text = false;
+        while let Some(widget) = level {
+            self.edits_text |= widget.edits_text();
+            level = widget.base();
+        }
     }
 }
 
@@ -2456,6 +2476,13 @@ impl Tree {
     /// a root is what a Rust widget has of an application.
     pub fn is_mounted(&self, id: WidgetId) -> bool {
         self.nodes[id].mounted
+    }
+
+    /// Whether `id` takes typed text as a whole: what its
+    /// [`Widget::edits_text`] said at insert.  Read off the node, so it
+    /// answers while the widget is out of the tree running a handler.
+    pub fn edits_text(&self, id: WidgetId) -> bool {
+        self.nodes.get(id).is_some_and(|node| node.edits_text)
     }
 
     /// Mount this subtree, then let the tree settle the focus.

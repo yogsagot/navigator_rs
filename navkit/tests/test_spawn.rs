@@ -259,3 +259,30 @@ fn a_task_that_panics_stops_the_application() {
     assert_eq!(message, "the work failed");
     assert!(!app.is_running());
 }
+
+/// Not Python's, whose task touches the application directly: a Rust task
+/// holds no tree, so it asks the loop and awaits the answer.
+#[test]
+fn a_task_asks_the_loop_and_gets_its_answer() {
+    let terminal = FakeTerminal::new(10, 3);
+    let (mut app, root) = painted(NoHooks, &terminal);
+    let answered = Arc::new(Mutex::new(None));
+    let seen = answered.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let waker = context.waker();
+            let seen = seen.clone();
+            context
+                .spawn(async move {
+                    let width = waker
+                        .ask(move |context| context.tree.frame(root).width)
+                        .await;
+                    *seen.lock().unwrap() = width;
+                })
+                .unwrap();
+        })],
+    )
+    .unwrap();
+    assert_eq!(*answered.lock().unwrap(), Some(10));
+}

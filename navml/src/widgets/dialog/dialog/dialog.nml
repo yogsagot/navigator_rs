@@ -14,10 +14,11 @@ use crate::widgets::dialog::modal::Modal;
 #: Its size and its place are `Modal`'s: a derived document says
 #: `modal_width: 44`, and the centring is the base's binding.
 Dialog(Modal):
-    #: `ok`, `ok-cancel` or `ok-cancel-help`.  Which buttons is a *visibility*
-    #: question, because markup has no conditional and needs none: all three
-    #: are declared and a hidden one is already out of the tab order, out of
-    #: the shortcut walk and out of the paint.
+    #: `ok`, `ok-cancel`, `ok-cancel-help` or `yes-no-cancel` (`mfYesNoCancel`,
+    #: OK captioned *Yes*).  Which buttons is a *visibility* question, because
+    #: markup has no conditional and needs none: all four are declared and a
+    #: hidden one is already out of the tab order, out of the shortcut walk
+    #: and out of the paint.
     property buttons: "ok-cancel"
 
     #: The line of text above the buttons.
@@ -55,8 +56,17 @@ Dialog(Modal):
 
         Button:
             id: ok
-            text: "O~K~"
+            text: if root.buttons == "yes-no-cancel" { "~Y~es" } else { "O~K~" }.to_string()
             default: true
+            style:
+                basis: 11
+                grow: 0
+
+        #: *No* answers false, where Cancel answers nothing.
+        Button:
+            id: no
+            text: "~N~o"
+            visible: root.buttons == "yes-no-cancel"
             style:
                 basis: 11
                 grow: 0

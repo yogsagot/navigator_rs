@@ -150,7 +150,30 @@ impl WindowManagerDialog {
         {
             return;
         }
+        if Window::must_ask(tree, window) {
+            // Asked from a task, over this dialog; what is left is done once
+            // the window has closed.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(async move {
+                    if Window::close_asking(waker.clone(), window).await {
+                        waker.call(move |context| {
+                            let tree = &mut context.tree;
+                            if let Some(mut taken) = tree.take_widget::<WindowManagerDialog>(id) {
+                                taken.closed(id, tree);
+                                tree.restore_widget(id, taken);
+                            }
+                        });
+                    }
+                });
+            }
+            return;
+        }
         Window::close(tree, window);
+        self.closed(id, tree);
+    }
+
+    /// A window is gone: list again, and come down if none is left.
+    fn closed(&mut self, id: WidgetId, tree: &mut Tree) {
         self.refresh(tree);
         let list = self.windows;
         let is_empty = tree

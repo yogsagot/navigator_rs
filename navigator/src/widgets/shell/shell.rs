@@ -37,6 +37,7 @@ use crate::widgets::command_line::command_line::HISTORY_ID;
 use crate::widgets::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::console::Console;
 use crate::widgets::console::console::Asked;
+use crate::widgets::edit_window::FileSaved;
 use crate::widgets::manager::Manager;
 use crate::widgets::panel::{DirEntry, ExecuteFile, Panel};
 use crate::widgets::tree_window::TreeWindow;
@@ -741,6 +742,44 @@ impl Shell {
     /// the console log shows `prompt$ ./name`, what a user would have typed,
     /// and the history gets it too.  Not while a program is running: the
     /// panels are not showing then, and nothing typed would reach them.
+    /// Whether the keyboard is with a widget that edits text of its own.
+    ///
+    /// An editor wants Enter, Home, End and Tab for itself, and would lose
+    /// them to a command line with text on it -- the application's table is
+    /// asked before the tree.  DN's command line lived in the file panel's
+    /// window and never met the editor's keys.  Read off the nodes
+    /// ([`Tree::edits_text`]), so it answers whoever is out of the tree.
+    pub fn editor_has_keys(tree: &Tree) -> bool {
+        let mut widget = tree.focused();
+        while let Some(id) = widget {
+            if tree.edits_text(id) {
+                return true;
+            }
+            widget = tree.parent(id);
+        }
+        false
+    }
+
+    /// `FileChanged`: every panel showing the saved file's directory
+    /// re-reads.
+    fn file_saved(&self, tree: &mut Tree, event: &FileSaved) {
+        let Some(directory) = event.path.parent() else {
+            return;
+        };
+        for window in Desktop::windows(tree, self.desktop) {
+            let Some(manager) = tree.get::<Manager>(window) else {
+                continue;
+            };
+            for panel in [manager.left, manager.right] {
+                if let Some(panel) = tree.get::<Panel>(panel)
+                    && panel.path.get_untracked() == directory
+                {
+                    panel.reload();
+                }
+            }
+        }
+    }
+
     fn execute_file(&mut self, tree: &mut Tree, event: &ExecuteFile) {
         if self.busy.get_untracked() {
             return;
@@ -1005,6 +1044,15 @@ impl Widget for Shell {
             return false;
         }
         let command = command as &dyn std::any::Any;
+        let line_keys = command.is::<ExecuteCommandLine>()
+            || command.is::<CommandLineHome>()
+            || command.is::<CommandLineEnd>()
+            || command.is::<CompleteCommandLine>()
+            || command.is::<InsertName>()
+            || command.is::<InsertPath>();
+        if line_keys && Shell::editor_has_keys(tree) {
+            return false;
+        }
         if command.is::<InsertName>() || command.is::<InsertPath>() {
             return self.panel_entry(tree).is_some();
         }
@@ -1106,6 +1154,10 @@ impl Widget for Shell {
         }
         if let Some(execute) = event.downcast_ref::<ExecuteFile>() {
             self.execute_file(tree, execute);
+            return handled(true);
+        }
+        if let Some(saved) = event.downcast_ref::<FileSaved>() {
+            self.file_saved(tree, saved);
             return handled(true);
         }
         if event.downcast_ref::<CompleteCommandLine>().is_some() {

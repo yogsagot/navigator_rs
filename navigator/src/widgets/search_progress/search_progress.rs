@@ -72,11 +72,14 @@ impl SearchProgress {
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> SearchProgress {
         let base = Dialog::build(tree, id, geometry);
         let mut markup = SearchProgressMarkup::build(tree, id, base);
-        // DN's `dlStop`: the dialog's own button, renamed.
-        tree.get::<Button>(markup.base.ok)
-            .expect("a Button")
-            .text
-            .set("~S~top".to_string());
+        // DN's `dlStop`: the dialog's own button, renamed.  Unbound first,
+        // because `Dialog` binds the OK caption to its `buttons` (*Yes* for
+        // yes-no-cancel) and a value cannot be assigned over a binding --
+        // Python's `7de74e08e`, taken early: at `b8188b33b` its Search
+        // Progress raised.
+        let text = tree.get::<Button>(markup.base.ok).expect("a Button").text;
+        text.unbind();
+        text.set("~S~top".to_string());
         // *Stop* answers what Esc does: nothing, which is a stopped search.
         markup.base.set_accept(|| Answer::CANCEL);
         SearchProgress {

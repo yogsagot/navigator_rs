@@ -24,12 +24,13 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, MakeDirectory, QuickView, Rescan, SwitchPanel, ToggleTree, View, ViewAsHex,
-    ViewAsText,
+    ChangeDirectory, Edit, MakeDirectory, QuickView, Rescan, SwitchPanel, ToggleTree, View,
+    ViewAsHex, ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::show_path;
+use crate::widgets::edit_window::EditWindow;
 use crate::widgets::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::file_window::FileWindow;
 use crate::widgets::mkdir_dialog::MkdirDialog;
@@ -298,6 +299,8 @@ impl Manager {
             self.view(id, tree, ViewMode::Text);
         } else if event.downcast_ref::<ViewAsHex>().is_some() {
             self.view(id, tree, ViewMode::Hex);
+        } else if event.downcast_ref::<Edit>().is_some() {
+            self.edit(id, tree);
         } else if event.downcast_ref::<ChangeDirectory>().is_some() {
             // Started, not awaited, for the reason `MakeDirectory` gives.
             if let Some(waker) = tree.waker() {
@@ -461,6 +464,27 @@ impl Manager {
         }
     }
 
+    /// F4: `cmEditFile`, the selected file in an editor window on this
+    /// window's desktop.
+    ///
+    /// A directory and `..` are passed over, as DN's `cmEditFile` passed
+    /// them; a file that will not open is said so.  Started, not awaited, for
+    /// that dialog's sake.
+    fn edit(&self, id: WidgetId, tree: &mut Tree) {
+        let Some((directory, entry)) = self.active_entry() else {
+            return;
+        };
+        let Some(desktop) = Window::desktop_of(tree, id) else {
+            return;
+        };
+        if entry.is_dir {
+            return;
+        }
+        if let Some(waker) = tree.waker() {
+            let _ = tree.spawn(edit_file(waker, desktop, directory, entry.name));
+        }
+    }
+
     /// The tree's two follow rules, as effects: Python's `_tree_follows_panel`
     /// and `_panel_follows_tree`.
     /// Keep [`Manager::last_panel`]: whichever panel takes the keyboard.
@@ -570,6 +594,36 @@ async fn view_file(
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
         dialog.modal().title.set("Cannot view file".to_string());
+        dialog.prompt.set(format!("{name}: {reason}"));
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+/// Open `name` in `directory` in an editor on `desktop`, or say why not.
+async fn edit_file(waker: Waker, desktop: WidgetId, directory: PathBuf, name: String) {
+    let path = directory.join(&name);
+    let refused = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            match EditWindow::insert_for(tree, Frame::default(), &path, false) {
+                Ok(window) => {
+                    Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+                    None
+                }
+                Err(error) => Some(error_text(&error)),
+            }
+        })
+        .await
+        .flatten();
+    let Some(reason) = refused else {
+        return;
+    };
+    let _ = Dialog::execute(&waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Cannot edit file".to_string());
         dialog.prompt.set(format!("{name}: {reason}"));
         dialog.buttons.set("ok".to_string());
         id
@@ -752,6 +806,7 @@ impl Widget for Manager {
             EventType::of::<View>(),
             EventType::of::<ViewAsText>(),
             EventType::of::<ViewAsHex>(),
+            EventType::of::<Edit>(),
         ]
     }
 

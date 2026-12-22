@@ -45,12 +45,27 @@ use navkit::stylesheet::StyleProperty;
 use navkit::widget::{BORDER, Geometry, find_mut};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use navkit::application::Waker;
 
 use crate::widgets::desktop::Desktop;
 
 /// What a window list calls a window; see [`Window::set_list_name`].
 pub type ListName = Rc<dyn Fn(&Tree, WidgetId) -> String>;
+
+/// Whether closing a window needs its say first; see
+/// [`Window::set_close_question`].
+pub type MustAsk = Rc<dyn Fn(&Tree) -> bool>;
+
+/// What a window asks before it closes, answering whether it may: started
+/// by a task, which may show a dialog.  `Send`, so a task can fetch it from
+/// the loop; the question it starts runs on the loop's thread and need not
+/// be.
+pub type AskToClose = Arc<dyn Fn(Waker) -> Pin<Box<dyn Future<Output = bool>>> + Send + Sync>;
 
 mod window_nml {
     include!(concat!(env!("OUT_DIR"), "/widgets/window/window_nml.rs"));
@@ -203,6 +218,9 @@ pub struct Window {
     /// What a window list calls this window, when it knows better than its
     /// title; see [`Window::list_name`].
     list_name: Option<ListName>,
+    /// Whether to ask before closing, and what; see
+    /// [`Window::set_close_question`].
+    close_question: Option<(MustAsk, AskToClose)>,
 }
 
 impl std::ops::Deref for Window {
@@ -239,6 +257,7 @@ impl Window {
             key_move: None,
             is_holding_keyboard: Reactive::new(false).named("Window.is_holding_keyboard"),
             list_name: None,
+            close_question: None,
         }
     }
 
@@ -478,6 +497,93 @@ impl Window {
         }
     }
 
+    // -- closing ------------------------------------------------------------
+
+    /// Say that closing this window needs its say first: Python's overridden
+    /// `must_ask()` and `ask_to_close()`, as [`Window::set_list_name`] is its
+    /// `list_name()`.
+    ///
+    /// `must_ask` is `Valid(cmClose)`'s question, asked on the loop: false
+    /// unless the window has something to lose -- an editor with a text that
+    /// has changed -- so closing a window with nothing to lose stays one
+    /// call, with no task started for it.  `ask` is asked only when it says
+    /// true, from a task, so it may show a dialog; it answers whether the
+    /// window may close.
+    pub fn set_close_question(
+        &mut self,
+        must_ask: impl Fn(&Tree) -> bool + 'static,
+        ask: impl Fn(Waker) -> Pin<Box<dyn Future<Output = bool>>> + Send + Sync + 'static,
+    ) {
+        self.close_question = Some((Rc::new(must_ask), Arc::new(ask)));
+    }
+
+    /// What this window would ask before closing now, if anything.
+    fn question(&self, tree: &Tree) -> Option<AskToClose> {
+        let (must_ask, ask) = self.close_question.as_ref()?;
+        must_ask(tree).then(|| ask.clone())
+    }
+
+    /// Whether closing window `id` needs its say first.  Asked of the tree,
+    /// so the window must not be lifted.
+    pub fn must_ask(tree: &Tree, id: WidgetId) -> bool {
+        Window::close_question(tree, id).is_some()
+    }
+
+    /// What window `id` would ask before closing now: None when it may close
+    /// at once.
+    pub fn close_question(tree: &Tree, id: WidgetId) -> Option<AskToClose> {
+        tree.find::<Window>(id)?.question(tree)
+    }
+
+    /// Close window `id` as the user asked to: at once, or after its
+    /// question.  What the close icon, Esc and Ctrl+F4 do; [`Window::close`]
+    /// is the unconditional one, for a window that has already been asked.
+    pub fn request_close(tree: &mut Tree, id: WidgetId) {
+        if Window::must_ask(tree, id) {
+            Window::spawn_close_asking(tree, id);
+        } else {
+            Window::close(tree, id);
+        }
+    }
+
+    /// Start [`Window::close_asking`] for window `id`.  Started, not awaited:
+    /// a handler that waited on a dialog would hold the loop the dialog's
+    /// keys arrive on.
+    pub fn spawn_close_asking(tree: &mut Tree, id: WidgetId) {
+        if let Some(waker) = tree.waker() {
+            let _ = tree.spawn(Window::close_asking(waker, id));
+        }
+    }
+
+    /// Say whether window `id` may close: its question if it must ask, else
+    /// yes.  Python's `ask_to_close`, called by whoever has already decided
+    /// to ask -- quitting asks every editor before anything closes.
+    pub async fn ask_to_close(waker: Waker, id: WidgetId) -> bool {
+        let question = waker
+            .ask(move |context| Window::close_question(&context.tree, id))
+            .await
+            .flatten();
+        match question {
+            Some(ask) => ask(waker).await,
+            None => true,
+        }
+    }
+
+    /// Ask if need be, close if allowed, and say whether it closed.
+    pub async fn close_asking(waker: Waker, id: WidgetId) -> bool {
+        if !Window::ask_to_close(waker.clone(), id).await {
+            return false;
+        }
+        waker
+            .ask(move |context| {
+                if context.tree.contains(id) {
+                    Window::close(&mut context.tree, id);
+                }
+            })
+            .await
+            .is_some()
+    }
+
     /// Take window `id` off its desktop, which activates the next one.
     pub fn close(tree: &mut Tree, id: WidgetId) {
         match Window::desktop_of(tree, id) {
@@ -496,7 +602,11 @@ impl Window {
 
     fn press_chrome(&mut self, id: WidgetId, tree: &mut Tree, local: &MouseClickEvent) -> bool {
         match self.chrome_hit(local.x, local.y) {
-            Some(Chrome::Close) => Window::close(tree, id),
+            // This window is out of the tree, so it answers for itself.
+            Some(Chrome::Close) => match self.question(tree) {
+                Some(_) => Window::spawn_close_asking(tree, id),
+                None => Window::close(tree, id),
+            },
             Some(Chrome::Zoom) => self.toggle_zoom(),
             Some(kind @ (Chrome::Move | Chrome::Resize)) => self.start_drag(id, tree, kind, local),
             None => return false,

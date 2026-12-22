@@ -141,7 +141,7 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
         .collect();
     assert_eq!(declared, ["buttons", "prompt"]);
     let ids: Vec<&str> = document.ids().into_iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, ["message", "row", "ok", "cancel", "info"]);
+    assert_eq!(ids, ["message", "row", "ok", "no", "cancel", "info"]);
 
     let types: Vec<&str> = document
         .root
@@ -156,7 +156,7 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
         .iter()
         .map(|child| child.type_name.as_str())
         .collect();
-    assert_eq!(row, ["Button"; 3]);
+    assert_eq!(row, ["Button"; 4]);
     let message: Vec<(&str, &str)> = blocks["message"]
         .properties
         .iter()

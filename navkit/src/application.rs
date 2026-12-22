@@ -217,6 +217,22 @@ impl Waker {
         let _ = self.0.send(Message::Call(Box::new(call)));
     }
 
+    /// Run `ask` on the event loop, as [`Waker::call`] does, and hand its
+    /// answer back: what a spawned task does to read or change the tree and
+    /// learn the outcome.  None when the loop never ran it -- the
+    /// application stopped first.  Python's tasks run on the loop and touch
+    /// the application directly; a Rust task holds no tree, so it asks.
+    pub async fn ask<R: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&mut AppContext) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.call(move |context| {
+            let _ = sender.send(ask(context));
+        });
+        receiver.await.ok()
+    }
+
     /// Queue one tick of the repeat `key`.
     pub(crate) fn tick(&self, key: u64) {
         let _ = self.0.send(Message::Tick(key));

@@ -1,0 +1,544 @@
+//! F4: the editor -- the model in `crate::editor` and the window around it.
+//! Python's `tests/test_editor.py`.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use navkit::application::{AppContext, Application};
+use navkit::events::{Event, PasteEvent};
+use navkit::testing::{Action, run_app, run_app_settling};
+use navkit::{KeyEvent, WidgetId};
+use navml::widgets::desktop::Desktop;
+use navml::widgets::dialog::dialog::Dialog;
+use tempfile::TempDir;
+
+use super::{desktop, quiet_navigator, row_of, typed};
+use crate::Navigator;
+use crate::widgets::command_line::CommandLine;
+use crate::widgets::edit_window::EditWindow;
+use crate::widgets::file_editor::FileEditor;
+use crate::widgets::panel::Panel;
+use crate::widgets::{Manager, Shell};
+
+use crate::editor::buffer::{EditBuffer, Merge};
+use crate::editor::columns::{self, TAB};
+use crate::editor::document::{Document, Ending, Pos, text};
+use crate::editor::save::write_file;
+
+// -- the document ------------------------------------------------------------
+
+#[test]
+fn a_document_round_trips_byte_for_byte() {
+    let cases: [&[u8]; 7] = [
+        b"",
+        b"one",
+        b"one\n",
+        b"one\r\ntwo\nthree\rfour",
+        b"\n\n\r\n",
+        b"tab\there\n  trailing   \n",
+        b"caf\xc3\xa9 \xff\xfe broken \xe2\x82 utf-8\n",
+    ];
+    for data in cases {
+        assert_eq!(Document::from_bytes(data).encode(), data, "{data:?}");
+    }
+}
+
+/// Python draws from `random.Random(4)`; any fixed sequence over the same
+/// alphabet tests the same thing.
+#[test]
+fn random_bytes_round_trip() {
+    let alphabet = b"ab \t\r\n\x00\x80\xc3\xa9\xff";
+    let mut state: u64 = 4;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    for _ in 0..200 {
+        let length = next() % 61;
+        let data: Vec<u8> = (0..length)
+            .map(|_| alphabet[next() % alphabet.len()])
+            .collect();
+        assert_eq!(Document::from_bytes(&data).encode(), data, "{data:?}");
+    }
+}
+
+#[test]
+fn new_lines_take_the_ending_the_file_uses_most() {
+    assert_eq!(
+        Document::from_bytes(b"a\r\nb\r\nc\n").newline,
+        Ending::CarriageReturnLineFeed
+    );
+    assert_eq!(Document::from_bytes(b"no break").newline, Ending::LineFeed);
+}
+
+#[test]
+fn insert_and_delete_keep_each_lines_ending() {
+    let mut document = Document::from_bytes(b"ab\r\ncd\n");
+    let end = document.insert(Pos::new(0, 1), &text("X\nY"));
+    assert_eq!(end, Pos::new(1, 1));
+    assert_eq!(document.encode(), b"aX\nYb\r\ncd\n");
+    let removed = document.delete(Pos::new(0, 1), Pos::new(1, 1));
+    assert_eq!(removed, text("X\nY"));
+    assert_eq!(document.encode(), b"ab\r\ncd\n");
+}
+
+#[test]
+fn a_directory_is_refused() {
+    let directory = TempDir::new().unwrap();
+    assert!(Document::load(directory.path()).is_err());
+}
+
+// -- columns -----------------------------------------------------------------
+
+#[test]
+fn a_tab_runs_to_the_next_stop_and_its_columns_are_the_tab() {
+    let line = text("a\tb");
+    assert_eq!(columns::width(&line, TAB), 9);
+    assert_eq!(columns::column_of(&line, 2, TAB), 8);
+    assert_eq!(columns::index_at(&line, 4, TAB), (1, 0));
+    assert_eq!(columns::index_at(&line, 8, TAB), (2, 0));
+    assert_eq!(columns::index_at(&line, 12, TAB), (3, 3));
+}
+
+#[test]
+fn a_wide_character_takes_two_columns() {
+    let line = text("日本");
+    assert_eq!(columns::width(&line, TAB), 4);
+    assert_eq!(columns::index_at(&line, 1, TAB), (0, 0));
+    assert_eq!(
+        columns::cells(&line, TAB, None),
+        [(Some('日'), 0), (None, 0), (Some('本'), 1), (None, 1)]
+    );
+}
+
+#[test]
+fn a_byte_that_was_not_utf8_is_its_cp437_glyph() {
+    let line = &Document::from_bytes(b"\xff\x01").lines[0];
+    let shown: Vec<Option<char>> = columns::cells(line, TAB, None)
+        .into_iter()
+        .map(|(char, _)| char)
+        .collect();
+    // CP437's 0xFF is a no-break space, drawn as one.
+    assert_eq!(shown, [Some('\u{a0}'), Some('☺')]);
+}
+
+// -- undo --------------------------------------------------------------------
+
+#[test]
+fn typing_merges_into_one_undo_and_the_save_point_clears_modified() {
+    let mut buffer = EditBuffer::new(Document::from_bytes(b"x"));
+    assert!(!buffer.modified());
+    for (index, char) in "abc".chars().enumerate() {
+        buffer.begin((0, index), Some(Merge::Type));
+        buffer.insert(Pos::new(0, index), &text(&char.to_string()));
+        buffer.end();
+    }
+    assert_eq!(buffer.document.encode(), b"abcx");
+    assert!(buffer.modified());
+    assert_eq!(buffer.undo(), Some((0, 0)));
+    assert_eq!(buffer.document.encode(), b"x");
+    assert!(!buffer.modified());
+}
+
+#[test]
+fn undoing_past_the_save_point_and_editing_leaves_it_modified() {
+    let mut buffer = EditBuffer::new(Document::from_bytes(b""));
+    buffer.begin((0, 0), None);
+    buffer.insert(Pos::new(0, 0), &text("a"));
+    buffer.end();
+    buffer.mark_saved();
+    buffer.undo();
+    assert!(buffer.modified());
+    buffer.begin((0, 0), None);
+    buffer.insert(Pos::new(0, 0), &text("b"));
+    buffer.end();
+    assert!(buffer.modified());
+}
+
+#[test]
+fn a_multi_line_delete_undoes_to_the_same_bytes() {
+    let data = b"one\r\ntwo\nthree";
+    let mut buffer = EditBuffer::new(Document::from_bytes(data));
+    buffer.begin((0, 0), None);
+    buffer.delete(Pos::new(0, 1), Pos::new(2, 2));
+    buffer.end();
+    buffer.undo();
+    assert_eq!(buffer.document.encode(), data);
+}
+
+// -- saving ------------------------------------------------------------------
+
+#[test]
+fn saving_keeps_the_mode_and_writes_through_a_symlink() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("real.txt");
+    fs::write(&target, b"old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    let link = directory.path().join("link.txt");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    write_file(&link, b"new").unwrap();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn a_hard_linked_file_is_written_in_place() {
+    let directory = TempDir::new().unwrap();
+    let first = directory.path().join("a");
+    fs::write(&first, b"old").unwrap();
+    let second = directory.path().join("b");
+    fs::hard_link(&first, &second).unwrap();
+    write_file(&first, b"new").unwrap();
+    assert_eq!(fs::read(&second).unwrap(), b"new");
+}
+
+/// Not Python's: a new file is made with the umask's mode, and the rename
+/// leaves no temporary behind.
+#[test]
+fn a_new_file_is_made_and_nothing_is_left_beside_it() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("new.txt");
+    write_file(&path, b"fresh").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"fresh");
+    let names: Vec<_> = fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["new.txt"]);
+}
+
+// -- the window --------------------------------------------------------------
+
+/// Python's `files` fixture: a directory, and two lines in CRLF with a tab.
+fn files() -> (TempDir, PathBuf) {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::create_dir(root.join("dir")).unwrap();
+    fs::write(root.join("text.txt"), b"first line\r\nsecond\tline\r\n").unwrap();
+    (directory, root)
+}
+
+const ORIGINAL: &[u8] = b"first line\r\nsecond\tline\r\n";
+
+fn navigator(path: &Path) -> Application<Navigator> {
+    quiet_navigator(path)
+}
+
+fn with(name: &str, ctrl: bool, alt: bool) -> Action {
+    KeyEvent {
+        ctrl,
+        alt,
+        ..KeyEvent::new(name)
+    }
+    .into()
+}
+
+fn press(name: &str) -> Action {
+    with(name, false, false)
+}
+
+/// A turn of the loop with nothing in it: Python's `lambda a: None`.
+fn pause() -> Action {
+    Action::call(|_| {})
+}
+
+/// End, F4: the text file, in an editor.
+fn edit_text() -> Vec<Action> {
+    vec![press("end"), press("f4"), pause(), pause()]
+}
+
+fn shell_in(tree: &navkit::Tree) -> &Shell {
+    tree.get::<Shell>(tree.root().unwrap()).unwrap()
+}
+
+/// The active window, if it is an editor.
+fn editor_window(tree: &navkit::Tree) -> Option<WidgetId> {
+    let desktop = shell_in(tree).desktop;
+    let window = tree
+        .get::<Desktop>(desktop)?
+        .active_window
+        .get_untracked()?;
+    tree.get::<EditWindow>(window).map(|_| window)
+}
+
+fn editor(tree: &navkit::Tree) -> &FileEditor {
+    let window = editor_window(tree).expect("an editor window");
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    tree.get::<FileEditor>(editor).unwrap()
+}
+
+/// Read something on the loop into `seen`.
+fn record<T: Send + 'static>(
+    seen: &Arc<Mutex<Vec<T>>>,
+    read: impl FnOnce(&mut AppContext) -> T + Send + 'static,
+) -> Action {
+    let seen = seen.clone();
+    Action::call(move |context| {
+        let value = read(context);
+        seen.lock().unwrap().push(value);
+    })
+}
+
+#[test]
+fn f4_opens_the_file_under_the_cursor_zoomed() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    run_app(&mut app, edit_text()).unwrap();
+    let tree = &app.context.tree;
+    let window = editor_window(tree).expect("an editor window");
+    let on = tree.find::<navml::widgets::window::Window>(window).unwrap();
+    assert!(on.zoomed.get());
+    let path = root.join("text.txt");
+    assert_eq!(on.title.get(), format!("Edit - {}", path.display()));
+    assert_eq!(
+        tree.focused(),
+        Some(tree.get::<EditWindow>(window).unwrap().editor)
+    );
+    let buffer = desktop(&mut app);
+    assert!(
+        row_of(&buffer, 2).contains("first line"),
+        "{}",
+        row_of(&buffer, 2)
+    );
+    assert!(
+        row_of(&buffer, 3).contains("second  line"),
+        "{}",
+        row_of(&buffer, 3)
+    );
+    let info = row_of(&buffer, 21);
+    assert!(
+        info.contains("═══1:1 [102] (↔)") || info.contains("===1:1 [102]"),
+        "{info}"
+    );
+}
+
+#[test]
+fn f4_on_a_directory_opens_nothing() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![press("down"), press("f4"), pause()]).unwrap();
+    assert!(editor_window(&app.context.tree).is_none());
+}
+
+#[test]
+fn typing_edits_and_f2_writes_the_bytes_back() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.push(press("end"));
+    actions.extend(typed("!"));
+    actions.extend([press("down"), press("end"), press("enter")]);
+    actions.extend(typed("x"));
+    actions.extend([pause(), press("f2"), pause(), pause()]);
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    assert_eq!(
+        fs::read(root.join("text.txt")).unwrap(),
+        b"first line!\r\nsecond\tline\r\nx\r\n"
+    );
+    assert!(!editor(&app.context.tree).modified.get());
+}
+
+#[test]
+fn the_info_line_marks_a_changed_text() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(typed("z"));
+    actions.push(record(&seen, |context| {
+        editor(&context.tree).info_text.get()
+    }));
+    run_app(&mut app, actions).unwrap();
+    let info = seen.lock().unwrap()[0].clone();
+    assert!(
+        info.starts_with("☼══1:2") || info.starts_with("*==1:2"),
+        "{info}"
+    );
+}
+
+#[test]
+fn escape_on_a_changed_text_asks_and_cancel_keeps_it_open() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(typed("z"));
+    actions.extend([
+        press("escape"),
+        pause(),
+        pause(),
+        record(&seen, |context| {
+            let tree = &context.tree;
+            tree.modal()
+                .and_then(|modal| tree.get::<Dialog>(modal))
+                .map(|dialog| dialog.prompt.get())
+        }),
+        press("escape"),
+        pause(),
+        pause(),
+    ]);
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    let prompt = seen.lock().unwrap()[0].clone().expect("a dialog");
+    assert!(prompt.contains("was modified. Save?"), "{prompt}");
+    assert!(editor_window(&app.context.tree).is_some());
+    assert!(app.context.tree.modal().is_none());
+}
+
+#[test]
+fn no_closes_without_saving() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(typed("z"));
+    actions.extend([
+        press("escape"),
+        pause(),
+        pause(),
+        with("n", false, true),
+        pause(),
+        pause(),
+    ]);
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    assert!(editor_window(&app.context.tree).is_none());
+    assert_eq!(fs::read(root.join("text.txt")).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn yes_saves_and_closes() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(typed("z"));
+    actions.extend([
+        press("escape"),
+        pause(),
+        pause(),
+        with("y", false, true),
+        pause(),
+        pause(),
+        pause(),
+    ]);
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    assert!(editor_window(&app.context.tree).is_none());
+    assert_eq!(
+        fs::read(root.join("text.txt")).unwrap(),
+        b"zfirst line\r\nsecond\tline\r\n"
+    );
+}
+
+#[test]
+fn an_unchanged_text_closes_at_once() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.push(press("escape"));
+    run_app(&mut app, actions).unwrap();
+    assert!(editor_window(&app.context.tree).is_none());
+}
+
+#[test]
+fn undo_takes_back_a_word_typed() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(typed("abc"));
+    actions.push(with("backspace", false, true));
+    run_app(&mut app, actions).unwrap();
+    let editor = editor(&app.context.tree);
+    assert_eq!(editor.encode(), ORIGINAL);
+    assert!(!editor.modified.get());
+}
+
+#[test]
+fn enter_home_and_end_stay_the_editors_with_text_on_the_command_line() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend([
+        Action::call(|context| {
+            let line = shell_in(&context.tree).command_line;
+            context
+                .tree
+                .get::<CommandLine>(line)
+                .unwrap()
+                .type_text("ls");
+        }),
+        press("end"),
+        press("enter"),
+        pause(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let tree = &app.context.tree;
+    assert_eq!(editor(tree).line.get(), 1);
+    let line = shell_in(tree).command_line;
+    assert_eq!(tree.get::<CommandLine>(line).unwrap().value(), "ls");
+}
+
+#[test]
+fn a_paste_brings_its_lines_in_the_files_own_breaks() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.push(Action::from(Event::Paste(PasteEvent {
+        text: "a\nb\n".to_string(),
+    })));
+    run_app(&mut app, actions).unwrap();
+    assert!(
+        editor(&app.context.tree)
+            .encode()
+            .starts_with(b"a\r\nb\r\nfirst line")
+    );
+}
+
+#[test]
+fn saving_re_reads_the_panel_showing_the_directory() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(typed("z"));
+    let new = root.join("new.txt");
+    actions.extend([
+        Action::call(move |_| fs::write(&new, "").unwrap()),
+        press("f2"),
+        pause(),
+        pause(),
+        pause(),
+    ]);
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    let tree = &app.context.tree;
+    let manager = tree.get::<Manager>(shell_in(tree).manager).unwrap();
+    let names: Vec<String> = tree
+        .get::<Panel>(manager.left)
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+    assert!(names.contains(&"new.txt".to_string()), "{names:?}");
+}
+
+#[test]
+fn the_cursor_steps_over_a_tab_whole() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.push(press("down"));
+    actions.extend((0..7).map(|_| press("right")));
+    run_app(&mut app, actions).unwrap();
+    // Six letters of "second", then the tab to its stop.
+    assert_eq!(editor(&app.context.tree).col.get(), 8);
+}

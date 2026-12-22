@@ -164,7 +164,7 @@ fn each_half_of_each_level_builds_its_tree_exactly_once() {
     assert_eq!(tree.children(id), [dialog.message, dialog.row]);
     assert_eq!(
         tree.children(dialog.row),
-        [dialog.ok, dialog.cancel, dialog.info]
+        [dialog.ok, dialog.no, dialog.cancel, dialog.info]
     );
     assert_eq!(static_text(&tree, dialog.message).text.get(), "Save?");
     // Modal declares no children at all, so this is also the proof that a
@@ -526,7 +526,7 @@ fn a_derived_component_keeps_the_event_its_base_emits() {
 
 // -- a child's event reaches the hand-written half -------------------------
 //
-// `Dialog` has three buttons in it and never asks which one spoke: the
+// `Dialog` has four buttons in it and never asks which one spoke: the
 // generated half wires each id'd child to an `on_<id>_<event>` method, so the
 // question is answered by the time `dialog.rs` runs.  Python calls
 // `dialog.ok.press()`; a Rust component's methods take its id and the tree,
@@ -555,6 +555,27 @@ fn a_child_event_reaches_the_method_its_id_names() {
     assert_eq!(
         tree.get::<Dialog>(id).unwrap().result.get().get::<bool>(),
         Some(&true)
+    );
+}
+
+/// `yes-no-cancel` (`mfYesNoCancel`): OK is captioned *Yes*, and *No* is an
+/// answer of its own -- false, where Cancel answers nothing.
+#[test]
+fn yes_no_cancel_says_yes_and_no_answers_false() {
+    let mut tree = Tree::new();
+    let id = dialog(&mut tree);
+    let (ok, no) = {
+        let dialog = tree.get::<Dialog>(id).unwrap();
+        assert!(!tree.geometry(dialog.no).visible.get());
+        dialog.buttons.set("yes-no-cancel".to_string());
+        (dialog.ok, dialog.no)
+    };
+    assert_eq!(tree.get::<Button>(ok).unwrap().text.get(), "~Y~es");
+    assert!(tree.geometry(no).visible.get());
+    assert!(press(&mut tree, no));
+    assert_eq!(
+        tree.get::<Dialog>(id).unwrap().result.get().get::<bool>(),
+        Some(&false)
     );
 }
 
@@ -650,7 +671,7 @@ fn the_markup_names_every_composed_handler_the_rust_half_defines() {
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("id: "))
         .collect();
-    assert_eq!(ids, ["message", "row", "ok", "cancel", "info"]);
+    assert_eq!(ids, ["message", "row", "ok", "no", "cancel", "info"]);
 
     let source = widget_file("dialog", ".rs");
     let composed: Vec<&str> = source

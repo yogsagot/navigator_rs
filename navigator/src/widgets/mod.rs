@@ -18,6 +18,8 @@ pub mod command_line;
 pub mod completion_list;
 pub mod console;
 pub mod directory_tree;
+pub mod edit_window;
+pub mod file_editor;
 pub mod file_viewer;
 pub mod file_window;
 pub mod goto_dialog;

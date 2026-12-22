@@ -132,7 +132,7 @@ fn every_widget_is_constructed_before_any_property_is_installed() {
     let installs: Vec<usize> = (0..lines.len())
         .filter(|i| lines[*i].contains(".x.set("))
         .collect();
-    assert_eq!(constructions.len(), 5); // the message, the row and its three buttons
+    assert_eq!(constructions.len(), 6); // the message, the row and its four buttons
     assert!(constructions.iter().max() < installs.iter().min());
 }
 

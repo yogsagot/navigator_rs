@@ -346,16 +346,65 @@ impl Desktop {
     ///
     /// `cmClearDesktop` broadcast `cmClose`, which a window without one
     /// ignores.  Closed front to back, and the last to go raises
-    /// [`EmptiedEvent`] as a single close would.
+    /// [`EmptiedEvent`] as a single close would.  If any must ask first, the
+    /// whole round is [`Desktop::close_all_asking`], started as a task.
     pub fn close_all(&mut self, id: WidgetId, tree: &mut Tree) {
-        for window in Desktop::windows(tree, id).into_iter().rev() {
-            if tree
-                .find::<Window>(window)
-                .is_some_and(|window| window.closable.get())
-            {
-                self.close_window(id, tree, window);
+        let windows = Desktop::closable_windows(tree, id);
+        if windows.iter().any(|&window| Window::must_ask(tree, window)) {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(Desktop::close_all_asking(waker, id));
+            }
+            return;
+        }
+        for window in windows {
+            self.close_window(id, tree, window);
+        }
+    }
+
+    /// The windows on desktop `id` that have a close icon, front to back.
+    fn closable_windows(tree: &Tree, id: WidgetId) -> Vec<WidgetId> {
+        Desktop::windows(tree, id)
+            .into_iter()
+            .rev()
+            .filter(|&window| {
+                tree.find::<Window>(window)
+                    .is_some_and(|window| window.closable.get_untracked())
+            })
+            .collect()
+    }
+
+    /// Close every closable window on desktop `id`, asking those that must,
+    /// front to back.
+    ///
+    /// A window that says no stops the rest, as a *Cancel* did in DN: the
+    /// answer is about the whole command, not about that one window.  True
+    /// when every one closed.
+    pub async fn close_all_asking(waker: Waker, id: WidgetId) -> bool {
+        let Some(windows) = waker
+            .ask(move |context| Desktop::closable_windows(&context.tree, id))
+            .await
+        else {
+            return false;
+        };
+        for window in windows {
+            let present = waker
+                .ask(move |context| {
+                    let tree = &mut context.tree;
+                    if !tree.contains(window) || tree.parent(window) != Some(id) {
+                        return false;
+                    }
+                    Desktop::with(tree, id, |on, tree| on.activate(id, tree, window));
+                    true
+                })
+                .await;
+            if present != Some(true) {
+                continue;
+            }
+            if !Window::close_asking(waker.clone(), window).await {
+                return false;
             }
         }
+        true
     }
 
     /// Run a window command on the active window; false if it is not
@@ -393,9 +442,14 @@ impl Desktop {
                 let _ = tree.spawn(window_manager(waker, id));
             }
         } else if event.is::<CloseWindow>() {
-            // What `Window::close` does on a desktop; this desktop is the one
-            // running, so it is asked directly.
-            self.close_window(id, tree, window);
+            // What `Window::request_close` does on a desktop; this desktop is
+            // the one running, so a window with nothing to ask is closed by
+            // it directly.
+            if Window::must_ask(tree, window) {
+                Window::spawn_close_asking(tree, window);
+            } else {
+                self.close_window(id, tree, window);
+            }
         } else {
             return false;
         }

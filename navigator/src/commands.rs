@@ -203,3 +203,101 @@ impl Command for Quit {
         "Exit"
     }
 }
+
+// -- the editor --------------------------------------------------------------
+//
+// `EDITOR COMMANDS` in `DN.DNR` and `StatusDef hcEditor`: one command per `cm*`
+// the editor answers, named after it.  The movements carry `extend`, which is
+// what Shift held with the key makes of them -- DN read the shift state off
+// the BIOS (`BMarking`); a key table says it with a second binding.
+
+/// Declare cursor movements: Python's `EditorMovement` subclasses, each with
+/// `extend`, untitled.  Rust has no base class to share the field, so each
+/// carries its own.
+macro_rules! movements {
+    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+        $(#[$doc])*
+        ///
+        /// With `extend` it drags the block's end along.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub struct $name {
+            pub extend: bool,
+        }
+
+        impl $name {
+            /// The movement with Shift held.
+            pub const EXTEND: $name = $name { extend: true };
+        }
+
+        impl CustomEvent for $name {}
+
+        impl Command for $name {
+            fn title(&self) -> &'static str {
+                ""
+            }
+        }
+    )*};
+}
+
+movements! {
+    /// `cmMoveLeft`: Left, ^S.
+    MoveLeft;
+    /// `cmMoveRight`: Right, ^D.
+    MoveRight;
+    /// `cmMoveUp`: Up, ^E.
+    MoveUp;
+    /// `cmMoveDown`: Down, ^X.
+    MoveDown;
+    /// `cmWordLeft`: Ctrl+Left, ^A.
+    WordLeft;
+    /// `cmWordRight`: Ctrl+Right, ^F.
+    WordRight;
+    /// Home: the horizontal scroll bar's minimum in DN, the line's first
+    /// column.
+    LineStart;
+    /// `cmEnd`: End, after the line's last non-blank.
+    LineEnd;
+    /// `cmPgUp`: PgUp, ^R.
+    PageUp;
+    /// `cmPgDn`: PgDn, ^C.
+    PageDown;
+    /// `cmCtrlHome`: Ctrl+Home, the top row on screen.
+    ScreenTop;
+    /// `cmCtrlEnd`: Ctrl+End, the bottom row on screen.
+    ScreenBottom;
+    /// Ctrl+PgUp: the vertical scroll bar's minimum in DN, the first line.
+    TextStart;
+    /// Ctrl+PgDn: the last line.
+    TextEnd;
+}
+
+commands! {
+    /// `cmScrollUp`: ^W, the text one line down under a cursor that stays.
+    ScrollUp => "";
+    /// `cmScrollDn`: ^Z.
+    ScrollDown => "";
+    /// `cmEnter`: Enter, and Ctrl+Enter, which DN kept for it whatever else.
+    NewLine => "";
+    /// `cmInsLine`: ^N, a line break after the cursor, which stays.
+    InsertLine => "";
+    /// `cmTab`: Tab, ^I.
+    TabKey => "";
+    /// `cmDelBackChar`: Backspace, ^H.
+    DeleteBack => "";
+    /// `cmDelChar`: Del, ^G.
+    DeleteChar => "";
+    /// `cmDelWordLeft`: Ctrl+Backspace.
+    DeleteWordLeft => "";
+    /// `cmDelWordRight`: ^T.
+    DeleteWordRight => "";
+    /// `cmDeleteLine`: ^Y.
+    DeleteLine => "";
+    /// `cmDeltoEOLN`: ^Q^Y.
+    DeleteToEnd => "";
+    /// `cmSwitchIns`: Ins, ^V -- insert and overwrite.
+    SwitchInsert => "";
+    /// `cmUndo`: Alt+Backspace, ^Q^L.
+    Undo => "Undo";
+    /// `cmSaveText`: F2.
+    SaveText => "Save";
+}

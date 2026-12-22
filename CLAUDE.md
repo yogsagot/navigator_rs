@@ -754,6 +754,40 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `navigator/src/tests/viewer.rs` (Python's `test_viewer.py`, a child of `tests.rs` to share its helpers);
   Python's monkeypatched slow `_find` is `viewer::slow_searches`, a thread-local hook a `Finder` takes when made.
   Read-only, as Python's is.
+- Edit window (Python's `b8188b33b`): **F4 is DOS Navigator's editor** (`MICROED.PAS`). nav's **`crate::editor`** is
+  the model, a module per Python one: `document` (`Document`: lines and **each line's own `Ending`**, so a file
+  round-trips byte for byte; `newline` the ending used most, the first seen winning a tie; `load` refuses a non-regular
+  file as the viewer does), `columns` (`glyph`, `advance`, `width`, `column_of`, `index_at`, `cells`; the cursor lives in
+  columns and may stand past a line's end), `buffer` (`EditBuffer`: grouped undo, typing merged by `Merge`, modified as
+  a **save point**, no redo) and `save` (`write_file`: a temporary beside the file renamed over it, mode and owner kept,
+  a symlink followed; written in place for a hard-linked file or an unwritable directory). **A line is a
+  `Vec<Code>`**: Python keeps an undecodable byte as a lone surrogate (`surrogateescape`), which a Rust `char` cannot
+  be, so `Code` holds Python's numbers -- a code point, or `U+DC00 + byte` from `Code::escaped` -- and
+  `decode`/`encode_into` are the exact pair. `glyph` cannot ask `unicodedata`: a C1 control is `·`, as in the
+  viewer, and any other character `char_width` gives no columns is not drawn. Rust-only **`FileEditor`**
+  (`widgets/file_editor/`; `Clone`, every field a handle -- the buffer an `Rc<RefCell<EditBuffer>>`, `revision`
+  standing for the text -- so methods take `&self`; `open(path, new)`, `save`, `type_text`, `insert_text`,
+  `go_column`, `follow`, `seal`; computed `modified`, `line_count`, `info_text`; the `:overwrite` state; its own key
+  table of the editor commands, handled in `on_custom_event`; the size follow is an effect registered in `mounted`,
+  where Python's `layout` calls it). The movements are `commands::MoveLeft { extend }` and so on (a `movements!`
+  macro: Python's `EditorMovement` base has no Rust counterpart, `::EXTEND` is the Shift binding). Markup+Rust
+  **`EditWindow(Window)`** (`insert_for(tree, frame, path, new) -> io::Result`, which discards the window when the
+  file will not open; `FileSaved { path }`, raised from the window with `emit_soon` and claimed by the `Shell`, which
+  re-reads every panel on that directory; `save(waker, editor)` and the close question are tasks). **Asking before
+  closing**: navml's `Window::set_close_question(must_ask, ask)` is Python's overridden `must_ask`/`ask_to_close`, as
+  `set_list_name` is `list_name` -- `must_ask` a closure asked on the loop, `ask` an `AskToClose`, an `Arc` closure
+  `Send` so a task can fetch it, starting a future on the loop's thread; `Window::must_ask`, `close_question`,
+  `request_close` (the close icon, which answers for itself while lifted), `spawn_close_asking`, `ask_to_close`,
+  `close_asking`. The `Desktop`'s Ctrl+F4 and `close_all` (`close_all_asking`, stopping at the first no), the window
+  manager's Close and `Navigator`'s Quit (`quit_asking`) ask. navml's `Dialog` gained **`yes-no-cancel`** (OK
+  captioned *Yes* by a binding, a `no` button answering `Answer::of(false)`; `buttons_row` is four). navkit gained
+  **`Widget::edits_text`** (read down `base()` at insert, `Tree::edits_text(id)`, so it answers while lifted), which
+  `Shell::editor_has_keys` walks the focus path for: the command line's Enter, Home, End, Tab, InsertName and
+  InsertPath step aside, and a paste goes to the editor; and **`Waker::ask`**, a `call` whose answer comes back to
+  the awaiting task (None if the loop never ran it). Taken early, from Python's later commits, since Python broke at
+  this one: `SearchProgress` unbinds the OK caption before renaming it *Stop* (`7de74e08e`; at `b8188b33b` Python's
+  Search Progress raised and its long-search test hangs), and the key-bar test counts Edit as enabled (`f43ce4387`
+  "Tests fix"; Python's fails at `b8188b33b`). Tests: `navigator/src/tests/editor.rs` (Python's `test_editor.py`).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -765,12 +799,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `71a8cdd81` "View window". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `b8188b33b` "Edit window". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `b8188b33b` "Edit window".
+screenshot tool and its docs.) Next: `83d2a5a7f` "Shell prompt flashing fix".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

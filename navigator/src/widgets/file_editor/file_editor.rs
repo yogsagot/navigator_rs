@@ -1,0 +1,1038 @@
+//! F4's text: DOS Navigator's `TFileEditor`, editing what [`crate::editor`]
+//! holds.  Python's `navigator/widgets/file_editor/file_editor.py`.
+//!
+//! **Written in Rust alone**, as [`FileViewer`](crate::widgets::file_viewer)
+//! is: everything it shows is painted, and the window around it,
+//! `EditWindow`, is the half with markup.
+//!
+//! **Its state is the cursor, the view and one counter.**  `line` and `col` are
+//! the cursor -- a line, and a *column* on screen, which may lie past the
+//! line's end as it could in DN -- and `top` and `left` are the first line and
+//! column shown.  The text itself is a great deal of mutable state that
+//! changes together, so `revision` stands in for all of it, the way
+//! `Console::revision` stands for a console's screen: every edit bumps it,
+//! and everything painted from the text reads it.
+//!
+//! **Every key is a command**, bound in [`FileEditor`]'s `keys` from
+//! `DN.DNR`'s `EDITOR COMMANDS` table and handled here under DN's own name.
+//! The table is the editor's rather than the window's because DN's was too:
+//! `LoadCommands` filled `TFileEditor`'s, and the window's status line only
+//! captioned some.  What is left to `on_key` is what the table could not
+//! name -- a printable character.
+//!
+//! Every field is a handle -- reactive cells, and the buffer behind an `Rc`
+//! -- so the methods take `&self`, and the window reaches the editor's state
+//! through `Copy` cells while either of them is out of the tree.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use navkit::commands::{Binding, Command, binding};
+use navkit::events::{
+    CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent, PasteEvent,
+};
+use navkit::glyphs::GLYPHS_UNICODE;
+use navkit::reactive::{Computed, Reactive, untracked};
+use navkit::screen::Surface;
+use navkit::widget::Geometry;
+use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
+
+use crate::commands::{
+    DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine,
+    LineEnd, LineStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp,
+    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
+    WordLeft, WordRight,
+};
+use crate::editor::buffer::{EditBuffer, Merge};
+use crate::editor::columns;
+use crate::editor::document::{Code, Document, Pos, Text, text, with_breaks};
+use crate::editor::save::write_file;
+
+/// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
+/// Ctrl+Right and the word deletes.
+const BREAK_CHARS: &str = ", []{}():;.^&*!#$/\\'\"%><-+=|?\r\n\t\x1a\x0c";
+
+/// How many lines one wheel notch moves the view.
+pub const WHEEL_ROWS: i64 = 3;
+
+fn is_break(code: Code) -> bool {
+    code.char().is_some_and(|char| BREAK_CHARS.contains(char))
+}
+
+/// The inside of an editor window: a text, its cursor, and the keys that
+/// edit it.
+#[derive(Clone)]
+pub struct FileEditor {
+    geometry: Geometry,
+    /// The text and its undo; [`FileEditor::revision`] says when it changed.
+    buffer: Rc<RefCell<EditBuffer>>,
+    /// Where a Tab stops, and how far a tab character reaches.
+    pub tab_size: usize,
+    /// The file, or None for a text never saved.
+    pub path: Reactive<Option<PathBuf>>,
+    /// One counter standing for the whole text.
+    pub revision: Reactive<u64>,
+    /// The cursor: a line, and a column on screen.
+    pub line: Reactive<usize>,
+    pub col: Reactive<usize>,
+    /// The first line and column shown.
+    pub top: Reactive<usize>,
+    pub left: Reactive<usize>,
+    /// Overwrite rather than insert: the `:overwrite` state, which gives the
+    /// caret DN's `BlockCursor`.
+    pub overwrite: Reactive<bool>,
+    /// Column blocks rather than stream ones: DN's `VertBlock`.  Read by
+    /// [`FileEditor::info_text`]; nothing switches it until blocks are
+    /// written.
+    #[allow(dead_code)]
+    pub vertical_blocks: Reactive<bool>,
+    /// Whether the text differs from what was last saved.
+    pub modified: Computed<bool>,
+    pub line_count: Computed<usize>,
+    /// `TInfoLine`: modified mark, line:column, the code under the cursor,
+    /// block mode -- `☼══12:34 [065] (↔)`.
+    pub info_text: Computed<String>,
+}
+
+impl FileEditor {
+    pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_with(frame, FileEditor::new)
+    }
+
+    pub fn new(geometry: Geometry) -> FileEditor {
+        geometry.can_focus.set(true);
+        let buffer = Rc::new(RefCell::new(EditBuffer::default()));
+        let revision = Reactive::new(0).named("FileEditor.revision");
+        let line = Reactive::new(0).named("FileEditor.line");
+        let col = Reactive::new(0).named("FileEditor.col");
+        let overwrite = Reactive::new(false).named("FileEditor.overwrite");
+        let vertical_blocks = Reactive::new(false).named("FileEditor.vertical_blocks");
+        geometry.add_state("overwrite", overwrite);
+        let modified = {
+            let buffer = buffer.clone();
+            Computed::new(move || {
+                revision.get();
+                buffer.borrow().modified()
+            })
+            .named("FileEditor.modified")
+        };
+        let line_count = {
+            let buffer = buffer.clone();
+            Computed::new(move || {
+                revision.get();
+                buffer.borrow().document.len()
+            })
+            .named("FileEditor.line_count")
+        };
+        let tab_size = columns::TAB;
+        let info_text = {
+            let buffer = buffer.clone();
+            Computed::new(move || {
+                revision.get();
+                let unicode = geometry.glyphs() >= GLYPHS_UNICODE;
+                let buffer = buffer.borrow();
+                info_line(
+                    &buffer.document,
+                    modified.get(),
+                    line.get(),
+                    col.get(),
+                    tab_size,
+                    vertical_blocks.get(),
+                    unicode,
+                )
+            })
+            .named("FileEditor.info_text")
+        };
+        FileEditor {
+            geometry,
+            buffer,
+            tab_size,
+            path: Reactive::new(None).named("FileEditor.path"),
+            revision,
+            line,
+            col,
+            top: Reactive::new(0).named("FileEditor.top"),
+            left: Reactive::new(0).named("FileEditor.left"),
+            overwrite,
+            vertical_blocks,
+            modified,
+            line_count,
+            info_text,
+        }
+    }
+
+    // -- the file ------------------------------------------------------------
+
+    /// Edit `path` from its start, or say why it cannot be read.
+    ///
+    /// With `new`, a file that does not exist is an empty text that saving
+    /// will create -- Shift+F4's *Edit new file*.
+    pub fn open(&self, path: &Path, new: bool) -> io::Result<()> {
+        let document = match Document::load(path) {
+            Ok(document) => document,
+            Err(error) if new && error.kind() == io::ErrorKind::NotFound => Document::default(),
+            Err(error) => return Err(error),
+        };
+        *self.buffer.borrow_mut() = EditBuffer::new(document);
+        self.path.set(Some(path.to_path_buf()));
+        for cell in [self.line, self.col, self.top, self.left] {
+            cell.set(0);
+        }
+        self.bump();
+        Ok(())
+    }
+
+    /// Write the text to [`FileEditor::path`].
+    pub fn save(&self) -> io::Result<()> {
+        let Some(path) = self.path.get_untracked() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
+        };
+        let data = self.buffer.borrow().document.encode();
+        write_file(&path, &data)?;
+        self.buffer.borrow_mut().mark_saved();
+        self.bump();
+        Ok(())
+    }
+
+    /// The document's bytes as they stand: what saving would write.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn encode(&self) -> Vec<u8> {
+        self.buffer.borrow().document.encode()
+    }
+
+    fn bump(&self) {
+        self.revision.update(|revision| revision + 1);
+    }
+
+    /// The undo buffer, for the window's scroll bars: a movement seals it.
+    pub fn seal(&self) {
+        self.buffer.borrow_mut().seal();
+    }
+
+    // -- the cursor ----------------------------------------------------------
+
+    fn line_text(&self, line: usize) -> Text {
+        self.buffer.borrow().document.lines[line].clone()
+    }
+
+    fn current(&self) -> Text {
+        self.line_text(self.line.get_untracked())
+    }
+
+    fn line_total(&self) -> usize {
+        self.buffer.borrow().document.len()
+    }
+
+    fn rows(&self) -> usize {
+        self.geometry.height.get_untracked().max(1) as usize
+    }
+
+    fn columns_shown(&self) -> usize {
+        self.geometry.width.get_untracked().max(1) as usize
+    }
+
+    /// The cursor as an index, and the blanks it lies past the end.
+    fn index(&self) -> (usize, usize) {
+        columns::index_at(&self.current(), self.col.get_untracked(), self.tab_size)
+    }
+
+    fn pos(&self) -> Pos {
+        Pos::new(self.line.get_untracked(), self.index().0)
+    }
+
+    fn column(&self, pos: Pos) -> usize {
+        columns::column_of(&self.line_text(pos.line), pos.index, self.tab_size)
+    }
+
+    /// Put the cursor on `pos`, an index, and bring it into view.
+    fn go(&self, pos: Pos) {
+        self.line.set(pos.line);
+        self.col.set(self.column(pos));
+        self.follow();
+    }
+
+    /// Put the cursor on `line` and column `col`, both clamped.
+    pub fn go_column(&self, line: i64, col: i64) {
+        let last = self.line_total() as i64 - 1;
+        self.line.set(line.clamp(0, last.max(0)) as usize);
+        self.col.set(col.max(0) as usize);
+        self.follow();
+    }
+
+    /// Scroll so the cursor is on screen: DN's `ScrollTo`.
+    pub fn follow(&self) {
+        untracked(|| {
+            let (rows, cols) = (self.rows(), self.columns_shown());
+            let (line, col) = (self.line.get(), self.col.get());
+            if line < self.top.get() {
+                self.top.set(line);
+            } else if line >= self.top.get() + rows {
+                self.top.set(line + 1 - rows);
+            }
+            if col < self.left.get() {
+                self.left.set(col);
+            } else if col >= self.left.get() + cols {
+                self.left.set(col + 1 - cols);
+            }
+        });
+    }
+
+    /// A movement ends the typing run an undo would take back together.
+    fn moved(&self) {
+        self.seal();
+    }
+
+    // -- movements -----------------------------------------------------------
+
+    /// One column left; over a tab or a wide character, to its start.
+    fn move_left(&self) {
+        self.moved();
+        let (index, past) = self.index();
+        let text = self.current();
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        if past > 0 || index >= text.len() {
+            self.go_column(line as i64, col as i64 - 1);
+        } else if columns::column_of(&text, index, self.tab_size) < col {
+            self.go(Pos::new(line, index));
+        } else if index > 0 {
+            self.go(Pos::new(line, index - 1));
+        }
+    }
+
+    fn move_right(&self) {
+        self.moved();
+        let (index, past) = self.index();
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        if past > 0 || index >= self.current().len() {
+            self.go_column(line as i64, col as i64 + 1);
+        } else {
+            self.go(Pos::new(line, index + 1));
+        }
+    }
+
+    fn move_lines(&self, delta: i64) {
+        self.moved();
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        self.go_column(line as i64 + delta, col as i64);
+    }
+
+    /// `cmEnd`: after the last character that is not a blank.
+    fn line_end(&self) {
+        self.moved();
+        let text = self.current();
+        let length = text.len() - text.iter().rev().take_while(|code| code.is(' ')).count();
+        self.go(Pos::new(self.line.get_untracked(), length));
+    }
+
+    fn page_up(&self) {
+        self.moved();
+        let rows = self.rows();
+        self.top.set(self.top.get_untracked().saturating_sub(rows));
+        self.move_lines(-(rows as i64));
+    }
+
+    fn page_down(&self) {
+        self.moved();
+        let rows = self.rows() as i64;
+        let last = self.line_total() as i64 - 1;
+        let top = (self.top.get_untracked() as i64 + rows).min(last - rows + 1);
+        self.top.set(top.max(0) as usize);
+        self.move_lines(rows);
+    }
+
+    fn screen_line(&self, line: usize) {
+        self.moved();
+        self.go_column(line as i64, self.col.get_untracked() as i64);
+    }
+
+    /// `cmScrollUp`: the view a line up; the cursor moves only to stay on it.
+    fn scroll_up(&self) {
+        let top = self.top.get_untracked();
+        if top > 0 {
+            self.moved();
+            self.top.set(top - 1);
+            if self.line.get_untracked() >= top - 1 + self.rows() {
+                self.line.update(|line| line - 1);
+            }
+        }
+    }
+
+    fn scroll_down(&self) {
+        let top = self.top.get_untracked();
+        if top + 1 < self.line_total() {
+            self.moved();
+            self.top.set(top + 1);
+            if self.line.get_untracked() < top + 1 {
+                self.line.set(top + 1);
+            }
+        }
+    }
+
+    /// DN's `WordLeft`: to the start of this word or the one before.
+    fn word_left(&self, pos: Pos) -> Pos {
+        let buffer = self.buffer.borrow();
+        let lines = &buffer.document.lines;
+        let mut line = pos.line;
+        let mut index = pos.index.min(lines[line].len());
+        loop {
+            let text = &lines[line];
+            if index > 0 {
+                while index > 0 && is_break(text[index - 1]) {
+                    index -= 1;
+                }
+                while index > 0 && !is_break(text[index - 1]) {
+                    index -= 1;
+                }
+                if index < text.len() && !is_break(text[index]) {
+                    return Pos::new(line, index);
+                }
+            }
+            if line == 0 {
+                return Pos::new(0, 0);
+            }
+            line -= 1;
+            index = lines[line].len();
+        }
+    }
+
+    /// DN's `WordRight`: to the start of the next word.
+    fn word_right(&self, pos: Pos) -> Pos {
+        let buffer = self.buffer.borrow();
+        let lines = &buffer.document.lines;
+        let (mut line, mut index) = (pos.line, pos.index);
+        let mut text = &lines[line];
+        let started_inside = index < text.len();
+        while index < text.len() && !is_break(text[index]) {
+            index += 1;
+        }
+        while index < text.len() && is_break(text[index]) {
+            index += 1;
+        }
+        if index < text.len() || (started_inside && index == text.len()) {
+            return Pos::new(line, index);
+        }
+        while line + 1 < lines.len() {
+            line += 1;
+            text = &lines[line];
+            index = 0;
+            if !text.is_empty() && !is_break(text[0]) {
+                return Pos::new(line, 0);
+            }
+            while index < text.len() && is_break(text[index]) {
+                index += 1;
+            }
+            if index < text.len() {
+                return Pos::new(line, index);
+            }
+        }
+        Pos::new(line, text.len())
+    }
+
+    // -- edits ---------------------------------------------------------------
+
+    fn begin(&self, merge: Option<Merge>) {
+        let cursor = (self.line.get_untracked(), self.col.get_untracked());
+        self.buffer.borrow_mut().begin(cursor, merge);
+    }
+
+    fn end(&self) {
+        self.buffer.borrow_mut().end();
+        self.bump();
+        self.follow();
+    }
+
+    fn insert_at(&self, at: Pos, text: &[Code]) -> Pos {
+        self.buffer.borrow_mut().insert(at, text)
+    }
+
+    fn delete_range(&self, start: Pos, end: Pos) {
+        self.buffer.borrow_mut().delete(start, end);
+    }
+
+    /// The cursor as a place in the text, blanks written up to it first.
+    ///
+    /// Turbo Vision's cursor may stand past a line's end; typing there fills
+    /// the gap with blanks, which is what DN's `WorkString` held anyway.
+    fn pad(&self) -> Pos {
+        let (mut index, past) = self.index();
+        let line = self.line.get_untracked();
+        if past > 0 {
+            self.insert_at(Pos::new(line, index), &vec![Code::of(' '); past]);
+            index += past;
+        }
+        Pos::new(line, index)
+    }
+
+    /// Characters typed at the cursor, inserted or over what is there.
+    pub fn type_text(&self, typed: &[Code]) {
+        self.begin(Some(Merge::Type));
+        let at = self.pad();
+        if self.overwrite.get_untracked() {
+            let stop = self.current().len().min(at.index + typed.len());
+            self.delete_range(at, Pos::new(at.line, stop));
+        }
+        let end = self.insert_at(at, typed);
+        self.go(end);
+        self.end();
+    }
+
+    /// A paste: line breaks become the file's own.
+    pub fn insert_text(&self, pasted: &str) {
+        let newline = self.buffer.borrow().document.newline;
+        let inserted = with_breaks(&text(pasted), newline);
+        self.begin(None);
+        let at = self.pad();
+        let end = self.insert_at(at, &inserted);
+        self.go(end);
+        self.end();
+    }
+
+    /// `MakeEnter`: split the line, and indent the new one as this one is.
+    fn new_line(&self) {
+        self.begin(None);
+        let (index, _) = self.index();
+        let text = self.current();
+        let at = Pos::new(self.line.get_untracked(), index.min(text.len()));
+        let blank = |code: &Code| code.is(' ') || code.is('\t');
+        let mut indent: Text = text.iter().copied().take_while(blank).collect();
+        let tail = &text[at.index..];
+        let tail_blank = tail
+            .iter()
+            .all(|code| code.char().is_some_and(char::is_whitespace));
+        if at.index <= indent.len() {
+            indent.clear();
+        }
+        let mut inserted = self.buffer.borrow().document.newline.text();
+        if !tail_blank {
+            inserted.extend(&indent);
+        }
+        let end = self.insert_at(at, &inserted);
+        self.go(end);
+        if tail_blank && !indent.is_empty() {
+            // Nothing follows: the new line stays empty and the cursor waits
+            // at the indent, as DN's did, rather than leaving blanks behind.
+            self.col.set(columns::width(&indent, self.tab_size));
+            self.follow();
+        }
+        self.end();
+    }
+
+    /// `cmInsLine`: a break after the cursor, which stays where it was.
+    fn insert_line(&self) {
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        self.begin(None);
+        let (index, _) = self.index();
+        let at = Pos::new(line, index.min(self.current().len()));
+        let newline = self.buffer.borrow().document.newline.text();
+        self.insert_at(at, &newline);
+        self.end();
+        self.go_column(line as i64, col as i64);
+    }
+
+    /// `MakeTab`: blanks to the next stop, or over them in overwrite.
+    fn tab_key(&self) {
+        let col = self.col.get_untracked();
+        let stop = (col / self.tab_size + 1) * self.tab_size;
+        let line = self.line.get_untracked() as i64;
+        if self.overwrite.get_untracked() {
+            self.moved();
+            self.go_column(line, stop as i64);
+            return;
+        }
+        self.begin(Some(Merge::Type));
+        let at = self.pad();
+        self.insert_at(at, &vec![Code::of(' '); stop - col]);
+        self.go_column(line, stop as i64);
+        self.end();
+    }
+
+    /// `MakeBack`: the character before the cursor, or the line break.
+    fn delete_back(&self) {
+        let (index, past) = self.index();
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        if past > 0 {
+            self.moved();
+            self.go_column(line as i64, col as i64 - 1);
+            return;
+        }
+        let text = self.current();
+        let at_boundary = columns::column_of(&text, index, self.tab_size) == col;
+        if at_boundary && index == 0 {
+            if line == 0 {
+                return;
+            }
+            self.begin(Some(Merge::Back));
+            let previous = Pos::new(line - 1, self.line_text(line - 1).len());
+            self.delete_range(previous, Pos::new(line, 0));
+            self.go(previous);
+            self.end();
+            return;
+        }
+        let start = if at_boundary { index - 1 } else { index };
+        self.begin(Some(Merge::Back));
+        self.delete_range(Pos::new(line, start), Pos::new(line, start + 1));
+        self.go(Pos::new(line, start));
+        self.end();
+    }
+
+    /// `MakeDel`: the character under the cursor, or join the next line.
+    fn delete_char(&self) {
+        let (index, past) = self.index();
+        let line = self.line.get_untracked();
+        if index < self.current().len() && past == 0 {
+            self.begin(Some(Merge::Delete));
+            self.delete_range(Pos::new(line, index), Pos::new(line, index + 1));
+            self.end();
+            return;
+        }
+        if line + 1 >= self.line_total() {
+            return;
+        }
+        self.begin(Some(Merge::Delete));
+        let at = self.pad();
+        self.delete_range(at, Pos::new(line + 1, 0));
+        self.end();
+    }
+
+    fn delete_word_left(&self) {
+        let (mut index, past) = self.index();
+        let line = self.line.get_untracked();
+        if past > 0 {
+            index = self.current().len();
+        }
+        let start = self.word_left(Pos::new(line, index));
+        if start == Pos::new(line, index) {
+            self.delete_back();
+            return;
+        }
+        self.begin(None);
+        self.delete_range(start, Pos::new(line, index));
+        self.go(start);
+        self.end();
+    }
+
+    /// `cmDelWordRight`: the word and the blanks after it, or the line break.
+    fn delete_word_right(&self) {
+        let (index, past) = self.index();
+        let text = self.current();
+        if past > 0 || index >= text.len() {
+            self.delete_char();
+            return;
+        }
+        let mut stop = index;
+        if is_break(text[stop]) && !text[stop].is(' ') {
+            stop += 1;
+        } else {
+            while stop < text.len() && !is_break(text[stop]) {
+                stop += 1;
+            }
+            while stop < text.len() && text[stop].is(' ') {
+                stop += 1;
+            }
+        }
+        let line = self.line.get_untracked();
+        self.begin(None);
+        self.delete_range(Pos::new(line, index), Pos::new(line, stop));
+        self.end();
+    }
+
+    /// `cmDeleteLine`: the whole line, and the cursor to its start.
+    fn delete_line(&self) {
+        self.begin(None);
+        let last = self.line_total() - 1;
+        let line = self.line.get_untracked();
+        if line < last {
+            self.delete_range(Pos::new(line, 0), Pos::new(line + 1, 0));
+        } else if line > 0 {
+            let previous = self.line_text(line - 1).len();
+            let length = self.current().len();
+            self.delete_range(Pos::new(line - 1, previous), Pos::new(line, length));
+            self.line.set(line - 1);
+        } else {
+            let length = self.current().len();
+            self.delete_range(Pos::new(0, 0), Pos::new(0, length));
+        }
+        self.go_column(self.line.get_untracked() as i64, 0);
+        self.end();
+    }
+
+    fn delete_to_end(&self) {
+        let (index, past) = self.index();
+        let text = self.current();
+        if past > 0 || index >= text.len() {
+            return;
+        }
+        let line = self.line.get_untracked();
+        self.begin(None);
+        self.delete_range(Pos::new(line, index), Pos::new(line, text.len()));
+        self.end();
+    }
+
+    fn undo(&self) {
+        let before = self.buffer.borrow_mut().undo();
+        if let Some((line, col)) = before {
+            self.bump();
+            self.go_column(line as i64, col as i64);
+        }
+    }
+
+    /// Run `command` if it is one of the editor's; false if it is not.
+    fn command(&self, command: &dyn Any) -> bool {
+        if command.is::<MoveLeft>() {
+            self.move_left();
+        } else if command.is::<MoveRight>() {
+            self.move_right();
+        } else if command.is::<MoveUp>() {
+            self.move_lines(-1);
+        } else if command.is::<MoveDown>() {
+            self.move_lines(1);
+        } else if command.is::<WordLeft>() {
+            self.moved();
+            self.go(self.word_left(self.pos()));
+        } else if command.is::<WordRight>() {
+            self.moved();
+            self.go(self.word_right(self.pos()));
+        } else if command.is::<LineStart>() {
+            self.moved();
+            self.go_column(self.line.get_untracked() as i64, 0);
+        } else if command.is::<LineEnd>() {
+            self.line_end();
+        } else if command.is::<PageUp>() {
+            self.page_up();
+        } else if command.is::<PageDown>() {
+            self.page_down();
+        } else if command.is::<ScreenTop>() {
+            self.screen_line(self.top.get_untracked());
+        } else if command.is::<ScreenBottom>() {
+            self.screen_line(self.top.get_untracked() + self.rows() - 1);
+        } else if command.is::<TextStart>() {
+            self.moved();
+            self.go_column(0, 0);
+        } else if command.is::<TextEnd>() {
+            self.moved();
+            let end = self.buffer.borrow().document.end();
+            self.go(end);
+        } else if command.is::<ScrollUp>() {
+            self.scroll_up();
+        } else if command.is::<ScrollDown>() {
+            self.scroll_down();
+        } else if command.is::<NewLine>() {
+            self.new_line();
+        } else if command.is::<InsertLine>() {
+            self.insert_line();
+        } else if command.is::<TabKey>() {
+            self.tab_key();
+        } else if command.is::<DeleteBack>() {
+            self.delete_back();
+        } else if command.is::<DeleteChar>() {
+            self.delete_char();
+        } else if command.is::<DeleteWordLeft>() {
+            self.delete_word_left();
+        } else if command.is::<DeleteWordRight>() {
+            self.delete_word_right();
+        } else if command.is::<DeleteLine>() {
+            self.delete_line();
+        } else if command.is::<DeleteToEnd>() {
+            self.delete_to_end();
+        } else if command.is::<SwitchInsert>() {
+            self.overwrite.update(|overwrite| !overwrite);
+        } else if command.is::<Undo>() {
+            self.undo();
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+/// `TInfoLine`'s text.
+///
+/// The code is the character's own number, which was a byte in DN and is a
+/// code point here -- three digits until it needs more -- and a byte that was
+/// not UTF-8 gives the byte.
+fn info_line(
+    document: &Document,
+    modified: bool,
+    line: usize,
+    col: usize,
+    tab_size: usize,
+    vertical_blocks: bool,
+    unicode: bool,
+) -> String {
+    let bar = if unicode { "═" } else { "=" };
+    let mark = match (modified, unicode) {
+        (true, true) => "☼",
+        (true, false) => "*",
+        (false, _) => bar,
+    };
+    let empty = Vec::new();
+    let text = document.lines.get(line).unwrap_or(&empty);
+    let (index, past) = columns::index_at(text, col, tab_size);
+    let code = match text.get(index) {
+        Some(&code) if past == 0 => code.escaped_byte().map_or(code.value(), u32::from),
+        _ => 0,
+    };
+    let block = match (vertical_blocks, unicode) {
+        (true, true) => "(↕)",
+        (true, false) => "(|)",
+        (false, true) => "(↔)",
+        (false, false) => "(-)",
+    };
+    format!(
+        "{mark}{bar}{bar}{}:{} [{code:03}] {block}",
+        line + 1,
+        col + 1
+    )
+}
+
+impl Widget for FileEditor {
+    /// `CFileEditor`'s ten colours, by what they paint.  Only *selected* is
+    /// drawn yet; the rest are named so a sheet can carry them.
+    fn parts(&self) -> &'static [&'static str] {
+        &[
+            "selected",
+            "comment",
+            "symbol",
+            "string",
+            "number",
+            "current_line",
+            "current_line_selected",
+            "current_line_comment",
+            "current_column",
+        ]
+    }
+
+    /// `EDITOR COMMANDS`, the keys that need no second one.  A binding with
+    /// Shift is the same movement dragging a block along.
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        vec![
+            ("left", binding(MoveLeft::default())),
+            ("ctrl+s", binding(MoveLeft::default())),
+            ("shift+left", binding(MoveLeft::EXTEND)),
+            ("right", binding(MoveRight::default())),
+            ("ctrl+d", binding(MoveRight::default())),
+            ("shift+right", binding(MoveRight::EXTEND)),
+            ("up", binding(MoveUp::default())),
+            ("ctrl+e", binding(MoveUp::default())),
+            ("shift+up", binding(MoveUp::EXTEND)),
+            ("down", binding(MoveDown::default())),
+            ("ctrl+x", binding(MoveDown::default())),
+            ("shift+down", binding(MoveDown::EXTEND)),
+            ("ctrl+left", binding(WordLeft::default())),
+            ("ctrl+a", binding(WordLeft::default())),
+            ("ctrl+shift+left", binding(WordLeft::EXTEND)),
+            ("ctrl+right", binding(WordRight::default())),
+            ("ctrl+f", binding(WordRight::default())),
+            ("ctrl+shift+right", binding(WordRight::EXTEND)),
+            ("home", binding(LineStart::default())),
+            ("shift+home", binding(LineStart::EXTEND)),
+            ("end", binding(LineEnd::default())),
+            ("shift+end", binding(LineEnd::EXTEND)),
+            ("pageup", binding(PageUp::default())),
+            ("ctrl+r", binding(PageUp::default())),
+            ("shift+pageup", binding(PageUp::EXTEND)),
+            ("pagedown", binding(PageDown::default())),
+            ("ctrl+c", binding(PageDown::default())),
+            ("shift+pagedown", binding(PageDown::EXTEND)),
+            ("ctrl+home", binding(ScreenTop::default())),
+            ("ctrl+shift+home", binding(ScreenTop::EXTEND)),
+            ("ctrl+end", binding(ScreenBottom::default())),
+            ("ctrl+shift+end", binding(ScreenBottom::EXTEND)),
+            ("ctrl+pageup", binding(TextStart::default())),
+            ("ctrl+shift+pageup", binding(TextStart::EXTEND)),
+            ("ctrl+pagedown", binding(TextEnd::default())),
+            ("ctrl+shift+pagedown", binding(TextEnd::EXTEND)),
+            ("ctrl+w", binding(ScrollUp)),
+            ("ctrl+z", binding(ScrollDown)),
+            ("enter", binding(NewLine)),
+            ("ctrl+enter", binding(NewLine)),
+            ("ctrl+m", binding(NewLine)),
+            ("ctrl+n", binding(InsertLine)),
+            ("tab", binding(TabKey)),
+            ("ctrl+i", binding(TabKey)),
+            ("backspace", binding(DeleteBack)),
+            ("ctrl+h", binding(DeleteBack)),
+            ("delete", binding(DeleteChar)),
+            ("ctrl+g", binding(DeleteChar)),
+            ("ctrl+backspace", binding(DeleteWordLeft)),
+            ("ctrl+t", binding(DeleteWordRight)),
+            ("ctrl+y", binding(DeleteLine)),
+            ("insert", binding(SwitchInsert)),
+            ("ctrl+v", binding(SwitchInsert)),
+            ("alt+backspace", binding(Undo)),
+        ]
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![
+            EventType::of::<MoveLeft>(),
+            EventType::of::<MoveRight>(),
+            EventType::of::<MoveUp>(),
+            EventType::of::<MoveDown>(),
+            EventType::of::<WordLeft>(),
+            EventType::of::<WordRight>(),
+            EventType::of::<LineStart>(),
+            EventType::of::<LineEnd>(),
+            EventType::of::<PageUp>(),
+            EventType::of::<PageDown>(),
+            EventType::of::<ScreenTop>(),
+            EventType::of::<ScreenBottom>(),
+            EventType::of::<TextStart>(),
+            EventType::of::<TextEnd>(),
+            EventType::of::<ScrollUp>(),
+            EventType::of::<ScrollDown>(),
+            EventType::of::<NewLine>(),
+            EventType::of::<InsertLine>(),
+            EventType::of::<TabKey>(),
+            EventType::of::<DeleteBack>(),
+            EventType::of::<DeleteChar>(),
+            EventType::of::<DeleteWordLeft>(),
+            EventType::of::<DeleteWordRight>(),
+            EventType::of::<DeleteLine>(),
+            EventType::of::<DeleteToEnd>(),
+            EventType::of::<SwitchInsert>(),
+            EventType::of::<Undo>(),
+        ]
+    }
+
+    /// What typing reaches: the command line's Enter, Home, End and Tab step
+    /// aside while this holds the keyboard.  See `Shell::enables`.
+    fn edits_text(&self) -> bool {
+        true
+    }
+
+    fn enables(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> bool {
+        if (command as &dyn Any).is::<Undo>() {
+            self.revision.get();
+            return self.buffer.borrow().can_undo();
+        }
+        true
+    }
+
+    /// Re-follow the cursor when the size changes, as Python's `layout`
+    /// does; registered here since the size is bound from the markup.
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        let editor = self.clone();
+        let geometry = self.geometry;
+        tree.effect(id, move || {
+            geometry.width.get();
+            geometry.height.get();
+            editor.follow();
+        });
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        handled(self.command(event as &dyn Any))
+    }
+
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        match event.char {
+            Some(char) if event.is_printable() => {
+                self.type_text(&[Code::of(char)]);
+                handled(true)
+            }
+            _ => handled(false),
+        }
+    }
+
+    fn on_paste<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a PasteEvent,
+    ) -> Handled<'a> {
+        if !event.text.is_empty() {
+            self.insert_text(&event.text);
+        }
+        handled(true)
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        if event.is_wheel() {
+            let step = match event.button {
+                MouseButton::WheelUp => -WHEEL_ROWS,
+                MouseButton::WheelDown => WHEEL_ROWS,
+                _ => return handled(false),
+            };
+            let last = (self.line_total() as i64 - 1).max(0);
+            let top = (self.top.get_untracked() as i64 + step).clamp(0, last);
+            self.top.set(top as usize);
+            return handled(true);
+        }
+        if event.action != MouseAction::Press || event.button != MouseButton::Left {
+            return handled(false);
+        }
+        tree.focus(id);
+        self.moved();
+        self.go_column(
+            self.top.get_untracked() as i64 + i64::from(event.y),
+            self.left.get_untracked() as i64 + i64::from(event.x),
+        );
+        handled(true)
+    }
+
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        let x = self.col.get() as i64 - self.left.get() as i64;
+        let y = self.line.get() as i64 - self.top.get() as i64;
+        let (width, height) = (self.geometry.width.get(), self.geometry.height.get());
+        ((0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y))
+            .then_some((x as i32, y as i32))
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.revision.get();
+        let style = frame.style;
+        surface.fill(0, 0, frame.width, frame.height, ' ', style);
+        let buffer = self.buffer.borrow();
+        let lines = &buffer.document.lines;
+        let (left, width) = (self.left.get(), frame.width.max(0) as usize);
+        let top = self.top.get();
+        for y in 0..frame.height.max(0) as usize {
+            let Some(line) = lines.get(top + y) else {
+                break;
+            };
+            let row = columns::cells(line, self.tab_size, Some(left + width));
+            for x in 0..width {
+                let column = x + left;
+                let Some(&(char, _)) = row.get(column) else {
+                    break;
+                };
+                let (x, y) = (x as i32, y as i32);
+                let Some(char) = char else {
+                    // The second half of a wide character whose first half
+                    // is scrolled off: a blank.
+                    if x == 0 {
+                        surface.set_cell(x, y, ' ', style);
+                    }
+                    continue;
+                };
+                // A wide character the right edge would cut: a blank.
+                let cut = x as usize == width - 1
+                    && row.get(column + 1).is_some_and(|(next, _)| next.is_none());
+                surface.set_cell(x, y, if cut { ' ' } else { char }, style);
+            }
+        }
+    }
+
+    fn type_names(&self) -> Vec<&'static str> {
+        vec!["FileEditor"]
+    }
+}

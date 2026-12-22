@@ -1,0 +1,246 @@
+//! Edits, and taking them back: `TFileEditor`'s text and `UndoInfo`.
+//!
+//! Every change goes through [`EditBuffer::insert`] or
+//! [`EditBuffer::delete`], and each records what it did in the open *group*.
+//! Undo takes back a whole group and puts the cursor where the group began.
+//! **Typing merges**: a run of characters inserted one after another, or
+//! deleted by one Backspace or Del after another, is one group, as DN's
+//! `udInsChar`/`udDelChar` records merged -- so one undo takes back a word
+//! typed, not a letter.
+//!
+//! **Modified is a save point, not a counter.**  DN counted edits
+//! (`UndoTimes`) and cleared `Modified` when undo brought the count back to
+//! zero; here [`EditBuffer::mark_saved`] remembers which group was on top,
+//! and the text is modified whenever another one is.  An undo past the save
+//! point followed by a new edit makes the saved state unreachable, and says
+//! so.
+//!
+//! There is no redo, as there was none in DN.
+
+use crate::editor::document::{Code, Document, Pos, Text, split_text};
+
+/// Which kind of edit runs together into one group: Python's `merge`
+/// string, `"type"`, `"back"` or `"del"`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Merge {
+    Type,
+    Back,
+    Delete,
+}
+
+/// One primitive edit: text inserted at a place, or taken out from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Insert(Pos, Text),
+    Delete(Pos, Text),
+}
+
+/// Changes undone together, and where the cursor was before them: a line
+/// and a column.
+#[derive(Clone, Debug)]
+pub struct Group {
+    /// Told apart by this, where Python compares groups by identity.
+    serial: u64,
+    pub before: (usize, usize),
+    pub merge: Option<Merge>,
+    pub changes: Vec<Change>,
+}
+
+/// Which state of the text was saved last.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SavePoint {
+    /// With no group on the stack: the text as loaded, or emptied by undo.
+    Empty,
+    /// With this group on top.
+    Group(u64),
+    /// No longer reachable by undoing: Python's `_LOST`.
+    Lost,
+}
+
+/// A document, the edits made to it, and whether it has changed since saved.
+#[derive(Debug)]
+pub struct EditBuffer {
+    pub document: Document,
+    pub undo_stack: Vec<Group>,
+    /// The open group, which is always the top of the stack.
+    open: Option<u64>,
+    saved: SavePoint,
+    next_serial: u64,
+}
+
+impl Default for EditBuffer {
+    fn default() -> EditBuffer {
+        EditBuffer::new(Document::default())
+    }
+}
+
+impl EditBuffer {
+    pub fn new(document: Document) -> EditBuffer {
+        EditBuffer {
+            document,
+            undo_stack: Vec::new(),
+            open: None,
+            saved: SavePoint::Empty,
+            next_serial: 0,
+        }
+    }
+
+    fn top_serial(&self) -> Option<u64> {
+        self.undo_stack.last().map(|group| group.serial)
+    }
+
+    fn push_group(&mut self, before: (usize, usize), merge: Option<Merge>) {
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        self.undo_stack.push(Group {
+            serial,
+            before,
+            merge,
+            changes: Vec::new(),
+        });
+        self.open = Some(serial);
+    }
+
+    // -- grouping ------------------------------------------------------------
+
+    /// Start a group, or go on with the open one if `merge` says so.
+    ///
+    /// `merge` names a kind of edit that runs together, and the open group
+    /// continues only while the same kind follows it and the save point is
+    /// not the open group.
+    pub fn begin(&mut self, cursor: (usize, usize), merge: Option<Merge>) {
+        if let (Some(merge), Some(top)) = (merge, self.undo_stack.last())
+            && self.open == Some(top.serial)
+            && top.merge == Some(merge)
+            && self.saved != SavePoint::Group(top.serial)
+        {
+            return;
+        }
+        self.push_group(cursor, merge);
+    }
+
+    /// Close the open group; the next edit starts another.
+    pub fn end(&mut self) {
+        let Some(open) = self.open else {
+            return;
+        };
+        let Some(top) = self.undo_stack.last() else {
+            self.open = None;
+            return;
+        };
+        debug_assert_eq!(top.serial, open);
+        if top.changes.is_empty() {
+            self.undo_stack.pop();
+            self.open = None;
+        } else if top.merge.is_none() {
+            self.open = None;
+        }
+    }
+
+    /// No later edit may merge into what is open: a cursor move does this.
+    pub fn seal(&mut self) {
+        self.end();
+        self.open = None;
+    }
+
+    // -- the two edits -------------------------------------------------------
+
+    pub fn insert(&mut self, at: Pos, text: &[Code]) -> Pos {
+        if text.is_empty() {
+            return at;
+        }
+        let end = self.document.insert(at, text);
+        self.record(Change::Insert(at, text.to_vec()));
+        end
+    }
+
+    pub fn delete(&mut self, start: Pos, end: Pos) -> Text {
+        if start == end {
+            return Vec::new();
+        }
+        let (start, end) = if end < start {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        let text = self.document.delete(start, end);
+        self.record(Change::Delete(start, text.clone()));
+        text
+    }
+
+    fn record(&mut self, change: Change) {
+        if self.open.is_none() {
+            let line = match &change {
+                Change::Insert(at, _) | Change::Delete(at, _) => at.line,
+            };
+            self.push_group((line, 0), None);
+        }
+        if let Some(top) = self.undo_stack.last_mut() {
+            top.changes.push(change);
+        }
+    }
+
+    // -- taking it back ------------------------------------------------------
+
+    pub fn can_undo(&self) -> bool {
+        self.undo_stack
+            .iter()
+            .any(|group| !group.changes.is_empty())
+    }
+
+    /// Take back the last group; return the cursor it began at, or None.
+    pub fn undo(&mut self) -> Option<(usize, usize)> {
+        self.seal();
+        while self
+            .undo_stack
+            .last()
+            .is_some_and(|group| group.changes.is_empty())
+        {
+            self.undo_stack.pop();
+        }
+        let group = self.undo_stack.pop()?;
+        for change in group.changes.iter().rev() {
+            match change {
+                Change::Insert(at, text) => {
+                    let end = end_of(*at, text);
+                    self.document.delete(*at, end);
+                }
+                Change::Delete(at, text) => {
+                    self.document.insert(*at, text);
+                }
+            }
+        }
+        if self.saved == SavePoint::Group(group.serial) {
+            self.saved = SavePoint::Lost;
+        }
+        Some(group.before)
+    }
+
+    // -- saving --------------------------------------------------------------
+
+    pub fn modified(&self) -> bool {
+        let top = match self.top_serial() {
+            Some(serial) => SavePoint::Group(serial),
+            None => SavePoint::Empty,
+        };
+        top != self.saved
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.seal();
+        self.saved = match self.top_serial() {
+            Some(serial) => SavePoint::Group(serial),
+            None => SavePoint::Empty,
+        };
+    }
+}
+
+/// Where `text` inserted at `start` ends.
+fn end_of(start: Pos, text: &[Code]) -> Pos {
+    let (lines, _) = split_text(text);
+    let last = lines.len() - 1;
+    if last == 0 {
+        return Pos::new(start.line, start.index + lines[0].len());
+    }
+    Pos::new(start.line + last, lines[last].len())
+}

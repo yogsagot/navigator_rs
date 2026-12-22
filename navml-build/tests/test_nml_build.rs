@@ -329,6 +329,7 @@ fn the_application_s_components_build() {
             "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/change_dir_dialog/change_dir_dialog_nml.rs",
             "widgets/clock/clock_nml.rs",
+            "widgets/edit_window/edit_window_nml.rs",
             "widgets/file_window/file_window_nml.rs",
             "widgets/goto_dialog/goto_dialog_nml.rs",
             "widgets/main_menu/main_menu_nml.rs",

@@ -1685,3 +1685,30 @@ fn widget_at_answers_the_innermost_visible_widget() {
     tree.geometry(lower).disabled.set(true);
     assert_eq!(tree.widget_at(root, 6, 1), Some(root));
 }
+
+/// Python's `edits_text` class attribute, read off the node at insert --
+/// and inherited, as a subclass inherits the attribute.
+#[test]
+fn edits_text_is_read_at_insert_and_down_the_bases() {
+    struct Editor;
+    impl Widget for Editor {
+        fn edits_text(&self) -> bool {
+            true
+        }
+    }
+    struct Derived(Editor);
+    impl Widget for Derived {
+        fn base(&self) -> Option<&dyn Widget> {
+            Some(&self.0)
+        }
+    }
+    struct Plain;
+    impl Widget for Plain {}
+    let mut tree = Tree::new();
+    let editor = tree.insert(Editor, Frame::default());
+    let derived = tree.insert(Derived(Editor), Frame::default());
+    let plain = tree.insert(Plain, Frame::default());
+    assert!(tree.edits_text(editor));
+    assert!(tree.edits_text(derived));
+    assert!(!tree.edits_text(plain));
+}

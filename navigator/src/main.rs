@@ -19,7 +19,7 @@ use std::any::Any;
 
 use navkit::commands::{Binding, Command, binding};
 use navkit::events::{CustomEvent, EventType, PasteEvent};
-use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, WidgetId};
+use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, Waker, WidgetId};
 
 use crate::commands::{
     CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, Help, NewManager,
@@ -32,6 +32,7 @@ use crate::widgets::{Manager, Shell};
 use navml::commands::OpenMenu;
 use navml::widgets::Desktop;
 use navml::widgets::dialog::input_line::split_lines;
+use navml::widgets::window::Window;
 
 /// The file manager application.
 struct Navigator {
@@ -89,6 +90,36 @@ impl Navigator {
         let manager = self.shell(tree).manager;
         tree.get::<Manager>(manager).expect("a Manager")
     }
+}
+
+/// Ask every window on `desktop` that must, front to back, and leave once
+/// none has said no.
+async fn quit_asking(waker: Waker, desktop: WidgetId) {
+    let Some(windows) = waker
+        .ask(move |context| Desktop::windows(&context.tree, desktop))
+        .await
+    else {
+        return;
+    };
+    for window in windows.into_iter().rev() {
+        let asks = waker
+            .ask(move |context| {
+                let tree = &mut context.tree;
+                if tree.parent(window) != Some(desktop) || !Window::must_ask(tree, window) {
+                    return false;
+                }
+                Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
+                true
+            })
+            .await;
+        if asks != Some(true) {
+            continue;
+        }
+        if !Window::ask_to_close(waker.clone(), window).await {
+            return;
+        }
+    }
+    waker.call(|context| context.exit());
 }
 
 impl Hooks for Navigator {
@@ -184,6 +215,18 @@ impl Hooks for Navigator {
             return true;
         }
         if event.downcast_ref::<Quit>().is_some() {
+            // `cmQuit` went through every window's `Valid` as `cmClose` did,
+            // so one Cancel keeps Navigator running.  Asked from a task, for
+            // the reason every dialog is.
+            let desktop = self.shell(&context.tree).desktop;
+            let tree = &context.tree;
+            if Desktop::windows(tree, desktop)
+                .into_iter()
+                .any(|window| Window::must_ask(tree, window))
+            {
+                let _ = context.spawn(quit_asking(context.waker(), desktop));
+                return true;
+            }
             context.exit();
             return true;
         }
@@ -216,6 +259,9 @@ impl Hooks for Navigator {
         if console.busy.get() {
             console.subshell.borrow().paste(&event.text);
             return true;
+        }
+        if Shell::editor_has_keys(tree) {
+            return false; // an editor takes it, line breaks and all
         }
         let text = split_lines(&event.text).join(" ");
         if !text.is_empty()
@@ -509,6 +555,7 @@ fn main() -> ExitCode {
 
 mod about;
 mod commands;
+mod editor;
 mod icons;
 mod scheme;
 mod subshell;

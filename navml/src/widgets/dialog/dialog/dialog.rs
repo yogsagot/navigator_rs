@@ -285,8 +285,8 @@ impl Dialog {
     /// This dialog's own buttons, left to right.  Named rather than listed
     /// inline so that a derived dialog adding a fourth button can say so in
     /// one place.
-    pub fn buttons_row(&self) -> [WidgetId; 3] {
-        [self.ok, self.cancel, self.info]
+    pub fn buttons_row(&self) -> [WidgetId; 4] {
+        [self.ok, self.no, self.cancel, self.info]
     }
 
     /// The button Enter presses, wherever the focus is.
@@ -348,6 +348,12 @@ impl DialogEvents for Dialog {
         Dialog::record_history(id, tree);
         let answer = self.accept();
         self.close(id, tree, answer);
+        true
+    }
+
+    /// `yes-no-cancel`'s *No*: an answer, and a different one from Cancel's.
+    async fn on_no_click(&mut self, id: WidgetId, tree: &mut Tree, _event: &ClickEvent) -> bool {
+        self.close(id, tree, Answer::of(false));
         true
     }
 }
