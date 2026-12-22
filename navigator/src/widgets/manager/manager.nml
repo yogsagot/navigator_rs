@@ -1,4 +1,4 @@
-use crate::commands::{Copy, Delete, Edit, MakeDirectory, RenameMove};
+use crate::commands::{ChangeDirectory, Copy, Delete, Edit, MakeDirectory, RenameMove};
 use crate::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::panel::Panel;
@@ -38,6 +38,7 @@ Manager(Window):
         alt+r: Rescan
         ctrl+r: Rescan
         ctrl+t: ToggleTree
+        alt+t: ChangeDirectory
         f2: UserMenu
         f3: View
         f4: Edit

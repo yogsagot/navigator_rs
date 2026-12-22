@@ -35,6 +35,7 @@ use navkit::commands::Binding;
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
+use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
 use crate::widgets::directory_tree::DirectoryTree;
@@ -48,8 +49,10 @@ use crate::widgets::shell::ShellMarkup;
 use crate::widgets::{Manager, Panel, Shell};
 use navml::commands::OpenMenu;
 use navml::widgets::Field;
+use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::history::HistoryList;
+use navml::widgets::dialog::tree_view::TreeView;
 use navml::widgets::menu::menu_bar::{MenuBar, MenuSession, SHADOW};
 use navml::widgets::menu::menu_box::{MenuBox, key_caption};
 use navml::widgets::menu::menu_item::MenuCommand;
@@ -2745,6 +2748,8 @@ fn modal_name(tree: &Tree) -> &'static str {
         "MkdirDialog"
     } else if tree.get::<HistoryList>(modal).is_some() {
         "HistoryList"
+    } else if tree.get::<ChangeDirDialog>(modal).is_some() {
+        "ChangeDirDialog"
     } else {
         "?"
     }
@@ -3112,4 +3117,243 @@ fn the_tree_menu_entry_is_ctrl_t_and_is_enabled() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [("Ctrl-T".to_string(), true)]);
+}
+
+// -- Choose Directory (Alt+T) ------------------------------------------------
+//
+// Python's `tests/test_tree.py`, its last part.  The dialog's tree is
+// `directory_tree` and its path line `location`, Python's `tree` and `where`.
+
+fn alt_letter(letter: char) -> KeyEvent {
+    KeyEvent {
+        alt: true,
+        ..letter_key(letter)
+    }
+}
+
+/// The modal *Choose Directory*, while it is up.
+fn change_dir_dialog(tree: &Tree) -> &ChangeDirDialog {
+    tree.get::<ChangeDirDialog>(tree.modal().unwrap()).unwrap()
+}
+
+/// `navigator` on `places`, Alt+T, then `actions`.
+fn chdir_run(places: &Path, actions: Vec<Action>) -> Application<Navigator> {
+    let mut app = navigator(places);
+    let mut all = vec![alt_letter('t').into(), Action::call(|_| {})];
+    all.extend(actions);
+    all.push(Action::call(|_| {}));
+    run_app(&mut app, all).unwrap();
+    app
+}
+
+#[test]
+fn the_dialog_is_laid_out_as_ttreedialog_lays_it_out() {
+    let (_directory, root) = places();
+    let mut tree = Tree::new();
+    let id = ChangeDirDialog::insert_at(&mut tree, Frame::default(), &root);
+    settle();
+    let dialog = tree.get::<ChangeDirDialog>(id).unwrap();
+    let modal = dialog.markup.base.modal();
+    assert_eq!(
+        (
+            modal.modal_width.get(),
+            modal.modal_height.get(),
+            modal.title.get()
+        ),
+        (49, 17, "Choose Directory".to_string())
+    );
+    let view = tree.get::<TreeView>(dialog.directory_tree).unwrap();
+    let frame = tree.frame(dialog.directory_tree);
+    assert_eq!(
+        (
+            view.framed.get(),
+            frame.x,
+            frame.y,
+            frame.width,
+            frame.height
+        ),
+        (false, 1, 1, 34, 14)
+    );
+    let buttons = dialog.buttons_row();
+    let captions: Vec<String> = buttons
+        .iter()
+        .map(|&button| parse_shortcut(&tree.get::<Button>(button).unwrap().text.get()).0)
+        .collect();
+    assert_eq!(captions, ["OK", "Drive...", "Re-read", "MkDir", "Cancel"]);
+    let places: Vec<(i32, i32, i32)> = buttons
+        .iter()
+        .map(|&button| {
+            let frame = tree.frame(button);
+            (frame.x, frame.y, frame.width)
+        })
+        .collect();
+    assert_eq!(places, [2, 5, 8, 11, 14].map(|y| (36, y, 11)));
+    assert!(tree.get::<Button>(dialog.pick).unwrap().default.get());
+    assert!(tree.geometry(dialog.drive).disabled.get());
+    // Dialog's own bottom row is not this one's.
+    assert!(!tree.geometry(dialog.markup.base.row).visible.get());
+    assert_eq!(dialog.accept(), Some(root.clone()));
+}
+
+#[test]
+fn alt_t_opens_it_on_the_active_panel_s_directory() {
+    let (_directory, root) = places();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    chdir_run(
+        &root,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let dialog = change_dir_dialog(tree);
+            probe.lock().unwrap().push((
+                modal_name(tree),
+                dialog.accept(),
+                tree.focused() == Some(dialog.directory_tree),
+            ));
+        })],
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("ChangeDirDialog", Some(root.clone()), true)]
+    );
+}
+
+#[test]
+fn enter_in_the_tree_sends_the_panel_there() {
+    let (_directory, root) = places();
+    let app = chdir_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),
+            key("enter").into(),
+        ],
+    );
+    assert_eq!(app.context.tree.modal(), None);
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+    assert_eq!(app.context.tree.focused(), Some(manager(&app).left));
+}
+
+#[test]
+fn ok_sends_the_panel_and_escape_leaves_it() {
+    let (_directory, root) = places();
+    let app = chdir_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),
+            key("down").into(),
+            key("down").into(),
+            alt_letter('k').into(),
+        ],
+    );
+    assert_eq!(left(&app).path.get(), root.join("gamma"));
+    let app = chdir_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),
+            key("escape").into(),
+        ],
+    );
+    assert_eq!(app.context.tree.modal(), None);
+    assert_eq!(left(&app).path.get(), root);
+}
+
+#[test]
+fn mkdir_makes_the_directory_where_the_tree_points() {
+    let (_directory, root) = places();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    chdir_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),     // alpha
+            alt_letter('m').into(), // MkDir, over the dialog
+            Action::call(|_| {}),
+            letter_key('n').into(),
+            letter_key('e').into(),
+            letter_key('w').into(),
+            key("enter").into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                probe
+                    .lock()
+                    .unwrap()
+                    .push((modal_name(tree), change_dir_dialog(tree).accept()));
+            }),
+        ],
+    );
+    assert!(root.join("alpha").join("new").is_dir());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("ChangeDirDialog", Some(root.join("alpha").join("new")))]
+    );
+}
+
+#[test]
+fn reread_keeps_the_cursor_and_finds_what_appeared() {
+    let (_directory, root) = places();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (accepted, children) = (seen.clone(), seen.clone());
+    let fresh = root.join("alpha").join("fresh");
+    chdir_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),
+            Action::call(move |_| fs::create_dir(&fresh).unwrap()),
+            alt_letter('r').into(),
+            Action::call(move |context| {
+                let path = change_dir_dialog(&context.tree).accept();
+                accepted.lock().unwrap().push(format!("{:?}", path));
+            }),
+            letter_key('+').into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = change_dir_dialog(tree);
+                let view = tree.get::<TreeView>(dialog.directory_tree).unwrap();
+                let node = view.selected_node.get().unwrap();
+                let names: Vec<String> = node
+                    .children()
+                    .iter()
+                    .map(|child| child.name().to_string())
+                    .collect();
+                children.lock().unwrap().push(format!("{:?}", names));
+            }),
+        ],
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            format!("{:?}", Some(root.join("alpha"))),
+            format!("{:?}", ["fresh", "inner"]),
+        ]
+    );
+}
+
+#[test]
+fn the_change_directory_menu_entry_is_alt_t_and_is_enabled() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Panel", "Change directory"]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe.lock().unwrap().push((
+                key_caption(tree, item, Some(left)),
+                tree.command_enabled_from(command, Some(left)),
+            ));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("Alt-T".to_string(), true)]);
 }

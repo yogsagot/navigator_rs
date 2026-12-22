@@ -36,8 +36,24 @@ ListViewer(Control):
 
     #: How many listing lines fit between the frames and the header.  Bound
     #: here for the same reason; Python's is a computed on the class.
+    #: Whether the list draws its own frame.  Turbo Vision's list views had
+    #: none -- a dialog's frame or a window's was theirs -- and a file panel
+    #: has one; a list set inside a dialog, as DOS Navigator's tree in *Choose
+    #: Directory* is, turns it off and gives the frame's cells to its rows.
+    #: The scroll bar then takes the last column, as `TScrollBar` sat beside
+    #: its view.
+    property framed: true
+
+    #: Where the rows begin: inside the frame, or at the edge without one.
+    property inset: 1
+    inset: if self.framed { 1 } else { 0 }
+
+    #: Columns a row may use: between the frame, or up to the scroll bar.
+    property inner_width: 0
+    inner_width: (if self.framed { self.width - 2 } else { self.width - 1 }).max(0)
+
     property rows: 0
-    rows: (self.height - 2 - self.header).max(0)
+    rows: (self.height - 2 * self.inset - self.header).max(0)
 
     #: Turbo Vision's `vScrollBar`, on the right frame and only while the
     #: list is longer than the rows it has.  Its value is the **cursor**, not
@@ -47,7 +63,7 @@ ListViewer(Control):
     ScrollBar:
         id: bar
         x: parent.width - 1
-        y: 1
+        y: parent.inset
         width: 1
         height: (parent.rows + parent.header).max(0)
         value: parent.cursor

@@ -89,6 +89,10 @@ pub struct SourceType {
     pub type_names: Vec<String>,
     /// The parameter names of `fn insert`, if the type defines one.
     pub insert: Option<Vec<String>>,
+    /// The `Target` of an `impl Deref for` this type, as written: what a
+    /// Rust-only widget embeds and reads through, Rust's stand-in for
+    /// Python's base class (`TreeView` derefs to `ListViewer`).
+    pub deref_target: Option<String>,
 }
 
 /// A hand-written `.rs`, read rather than compiled.
@@ -473,6 +477,20 @@ impl Reader<'_> {
                         .collect();
                 }
                 is_async = false;
+                index = after;
+                continue;
+            }
+            if token.is_word("type")
+                && of_trait.as_deref() == Some("Deref")
+                && self.token(index + 1).is_some_and(|t| t.is_word("Target"))
+                && self.token(index + 2).is_some_and(|t| t.is("="))
+            {
+                let after = self.skip_item(index, end);
+                let written: String = (index + 3..after)
+                    .map(|at| self.tokens[at].text.as_str())
+                    .take_while(|text| *text != ";")
+                    .collect();
+                entry.deref_target = Some(written);
                 index = after;
                 continue;
             }

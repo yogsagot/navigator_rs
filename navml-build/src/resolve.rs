@@ -498,7 +498,7 @@ impl Resolver {
             return Err(format!("{name} is not declared in {}", self.spell(module)));
         };
         if let Some(found) = source.component(name) {
-            return Ok(self.rust_only(name, found, &source, module));
+            return Ok(self.rust_only(name, found, &source, module, depth));
         }
         // A re-export -- `pub use button::Button;` in a component
         // directory's `mod.rs`, or in `widgets/mod.rs` -- is
@@ -520,6 +520,7 @@ impl Resolver {
         found: &crate::source::SourceType,
         source: &SourceFile,
         module: &Module,
+        depth: usize,
     ) -> Component {
         let mut component = Component {
             name: name.to_string(),
@@ -537,7 +538,48 @@ impl Resolver {
             ..Component::default()
         };
         self.add_source(&mut component, found, source, module);
+        self.add_deref_target(&mut component, found, source, module, depth);
         component
+    }
+
+    /// What a Rust-only widget reads through its `Deref` target, as Python's
+    /// subclass inherits its base's attributes: `TreeView`'s `framed` is its
+    /// `ListViewer`'s.  Its own win, and a target navml cannot read (another
+    /// crate, a type of the same file) adds nothing.
+    fn add_deref_target(
+        &self,
+        component: &mut Component,
+        found: &crate::source::SourceType,
+        source: &SourceFile,
+        module: &Module,
+        depth: usize,
+    ) {
+        let Some(written) = &found.deref_target else {
+            return;
+        };
+        let head = written.split("::").next().unwrap_or(written);
+        let Some((path, _)) = source.imports.get(head) else {
+            return;
+        };
+        let full = format!("{path}{}", &written[head.len()..]);
+        if depth >= 16 {
+            return;
+        }
+        let Ok(target) = self.component(&full, module, depth + 1) else {
+            return;
+        };
+        if !target.is_widget {
+            return;
+        }
+        for (name, attribute) in &target.attributes {
+            component
+                .attributes
+                .entry(name.clone())
+                .or_insert_with(|| attribute.clone());
+        }
+        component.events.extend(target.events.iter().cloned());
+        component.events.sort();
+        component.events.dedup();
     }
 
     /// What the hand-written half adds: its fields, its style properties and

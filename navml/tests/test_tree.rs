@@ -367,3 +367,20 @@ fn chosen_reaches_on_chosen() {
     let event = ChosenEvent { node: leaf("x") };
     assert_eq!(event.handler(), "on_chosen");
 }
+
+// -- a list without its frame ------------------------------------------------
+
+#[test]
+fn a_list_without_its_frame_gives_the_frame_cells_to_its_rows() {
+    let tree = sample_tree();
+    tree.view().framed.set(false);
+    settle();
+    let (view, width, height) = (tree.view(), 30, 10);
+    assert_eq!(
+        (view.inset.get(), view.inner_width.get(), view.rows.get()),
+        (0, width - 1, height)
+    );
+    assert_eq!(tree.rows()[0], "  /"); // the root at DOS Navigator's column 2
+    let bar = tree.tree().frame(view.bar);
+    assert_eq!((bar.x, bar.y), (width - 1, 0));
+}

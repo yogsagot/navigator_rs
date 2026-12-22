@@ -205,3 +205,13 @@ fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::pat
                 .find_map(|path| component_directory(path, stem))
         })
 }
+
+/// What a Rust-only widget embeds and reads through: its base, to markup.
+#[test]
+fn a_deref_target_is_read_as_written() {
+    let source = shipped("tree_view.rs");
+    let view = source.component("TreeView").unwrap();
+    assert_eq!(view.deref_target.as_deref(), Some("ListViewer"));
+    let plain = written("struct Plain;\nimpl Widget for Plain {}\n");
+    assert_eq!(plain.component("Plain").unwrap().deref_target, None);
+}

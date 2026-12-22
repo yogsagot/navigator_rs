@@ -21,11 +21,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseClickEvent};
+use navkit::events::{CustomEvent, DoubleClickEvent, KeyEvent, MouseClickEvent};
 use navkit::reactive::Computed;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId};
-use navml::widgets::dialog::tree_view::{ChosenEvent, TreeCells, TreeNode, TreeView};
+use navml::widgets::dialog::tree_view::{TreeCells, TreeNode, TreeView};
 
 use crate::widgets::char_count;
 
@@ -73,6 +73,23 @@ pub fn directory_node(path: &Path, name: Option<&str>) -> TreeNode {
 ///
 /// What `TDirRec` carried as `NumFiles` and `Size`: files only, and only this
 /// directory's own -- not its subdirectories'.
+/// The filesystem from `/`, its first level open and nothing yet read below.
+pub fn directory_root() -> TreeNode {
+    let root = directory_node(Path::new("/"), Some("/"));
+    root.set_expanded(true);
+    root
+}
+
+/// Put the cursor of the tree whose cells are `cells` on `path`, opening
+/// every branch on the way down.
+///
+/// The rows are read first, untracked: a root just assigned has not been
+/// flattened yet, and the effect that would do it runs only after the call.
+pub fn show_path(cells: TreeCells, path: &Path) {
+    navkit::reactive::untracked(|| cells.flatten());
+    cells.locate(&parts(&resolved(path)));
+}
+
 pub fn count_files(path: &Path) -> (u64, u64) {
     let (mut files, mut size) = (0, 0);
     let Ok(scan) = fs::read_dir(path) else {
@@ -163,7 +180,7 @@ impl DirectoryTree {
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> DirectoryTree {
         let view = TreeView::build(tree, id, geometry);
-        view.root.set(Some(DirectoryTree::new_root()));
+        view.root.set(Some(directory_root()));
         // The listing rows, less the two the info band takes.
         let header = view.list.header;
         view.list.rows.bind(move || {
@@ -180,21 +197,9 @@ impl DirectoryTree {
         }
     }
 
-    fn new_root() -> TreeNode {
-        let root = directory_node(Path::new("/"), Some("/"));
-        root.set_expanded(true);
-        root
-    }
-
     /// Put the cursor on `path`, opening every branch on the way down.
     pub fn show(&self, path: &Path) {
-        DirectoryTree::show_in(self.view.cells(), path);
-    }
-
-    /// [`DirectoryTree::show`] with the view's cells in hand: what an
-    /// effect, which cannot hold the tree, calls.
-    pub fn show_in(cells: TreeCells, path: &Path) {
-        cells.locate(&parts(&resolved(path)));
+        show_path(self.view.cells(), path);
     }
 
     /// Whether `path` is the one under the cursor, as Python compares
@@ -207,9 +212,8 @@ impl DirectoryTree {
     pub fn reload(&self) {
         let here = self.selected_path.get_untracked();
         self.counts.borrow_mut().clear();
-        self.view.root.set(Some(DirectoryTree::new_root()));
+        self.view.root.set(Some(directory_root()));
         if let Some(here) = here {
-            navkit::reactive::untracked(|| self.view.cells().flatten());
             self.show(&here);
         }
     }
@@ -219,12 +223,6 @@ impl Widget for DirectoryTree {
     /// The two rows `TTreeInfoView` paints under the tree.
     fn parts(&self) -> &'static [&'static str] {
         &["info"]
-    }
-
-    /// `TreeView`'s, said again here because the markup build reads a
-    /// widget's own file for what it emits: the manager's `on_tree_chosen`.
-    fn emits(&self) -> Vec<EventType> {
-        vec![EventType::of::<ChosenEvent>()]
     }
 
     fn base(&self) -> Option<&dyn Widget> {

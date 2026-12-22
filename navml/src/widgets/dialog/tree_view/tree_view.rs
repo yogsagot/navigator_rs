@@ -496,6 +496,7 @@ impl TreeView {
                 .and_then(|item| item.get::<TreeRow>().map(|row| row.node.clone()))
         })
         .named("TreeView.selected_node");
+        let inner_width = list.inner_width;
         let shift = Computed::new(move || {
             let Some(row) = selected
                 .get()
@@ -503,7 +504,7 @@ impl TreeView {
             else {
                 return 0;
             };
-            let inner = (geometry.width.get() - 2).max(1);
+            let inner = inner_width.get().max(1);
             let level = row.level as i32;
             let need = level * 3 + 6 + length(row.node.name());
             (need - inner).max(0).min(level * 3 - 4).max(0)
@@ -617,8 +618,8 @@ impl ListPainter for TreeView {
         };
         let line_style = frame.style;
         let [_, _, _, vertical, _] = self.chars();
-        let shift = self.shift.get();
-        let inner = (frame.width - 2).max(0);
+        let (shift, inset) = (self.shift.get(), list.inset.get());
+        let inner = list.inner_width.get();
         let mut put = |column: i32, text: &str, style: Style| {
             let mut x = column - shift;
             if x + length(text) <= 0 || x >= inner {
@@ -629,7 +630,7 @@ impl ListPainter for TreeView {
                 text = text.chars().skip((-x) as usize).collect();
                 x = 0;
             }
-            surface.draw_text(1 + x, y, &text, style, Some(inner - x));
+            surface.draw_text(inset + x, y, &text, style, Some(inner - x));
         };
         let mut column = 2;
         for &more in &row.rails {
@@ -704,9 +705,11 @@ impl Widget for TreeView {
             return None;
         }
         let row = self.list.selected.get()?.get::<TreeRow>()?.clone();
-        let row_y = 1 + self.list.header.get() + self.list.cursor.get() - self.list.scroll.get();
+        let inset = self.list.inset.get();
+        let row_y =
+            inset + self.list.header.get() + self.list.cursor.get() - self.list.scroll.get();
         Some((
-            1 + self.name_column(&row) - self.shift.get() + length(&search),
+            inset + self.name_column(&row) - self.shift.get() + length(&search),
             row_y,
         ))
     }
@@ -791,7 +794,7 @@ impl Widget for TreeView {
                 .items
                 .with(|items| items[index].get::<TreeRow>().cloned())
         {
-            let column = event.x - 1 + self.shift.get();
+            let column = event.x - self.list.inset.get() + self.shift.get();
             let start = 2 + 3 * (row.level as i32 - 1).max(0) + 1;
             if row.level > 0 && start <= column && column < start + 3 {
                 tree.focus(id);

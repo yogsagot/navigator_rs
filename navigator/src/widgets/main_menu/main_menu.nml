@@ -1,4 +1,4 @@
-use crate::commands::{Copy, Delete, Edit, MakeDirectory, Quit, RenameMove, Rescan, ToggleConsole, ToggleTree, UserMenu, View};
+use crate::commands::{ChangeDirectory, Copy, Delete, Edit, MakeDirectory, Quit, RenameMove, Rescan, ToggleConsole, ToggleTree, UserMenu, View};
 use navml::commands::{CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_item::MenuItem;
@@ -266,6 +266,7 @@ MainMenu(MenuBar):
             key: "Alt-C"
         MenuItem:
             text: "Change direc~t~ory"
+            command: ChangeDirectory
             key: "Alt-T"
         MenuItem:
             text: "~R~e-read"

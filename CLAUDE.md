@@ -485,15 +485,26 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   **`TreeCells`**, a `Copy` handle of the view's cells, so an effect can steer a view. `ListPainter` gained
   `row_selected` (a tree does not fill the cursor's line), and the list's scroll bar is `rows + header` tall
   (Python's change). navkit gained `Repeats::is_running`. nav: `commands::ToggleTree` (Ctrl+T, Manager > Directory
-  tree); Rust-only **`DirectoryTree`** (`widgets/directory_tree/`: `/` lazily, `count_files`, `files_line`, the two
-  info rows, `rows` rebound two shorter, `show`/`show_in`/`reload`; it re-declares `ChosenEvent` in its own `fn
-  emits` because the build reads a widget's own file); the Manager's `DirectoryTree` child is **`id:
+  tree); Rust-only **`DirectoryTree`** (`widgets/directory_tree/`: `directory_root`, `show_path(cells, path)`,
+  `count_files`, `files_line`, the two info rows, `rows` rebound two shorter, `show`/`reload`); the Manager's `DirectoryTree` child is **`id:
   directory_tree`**, since `tree` is the name every generated `build` takes, so Python's `on_tree_chosen` is
   `on_directory_tree_chosen`. `Manager::tree_replaces` steers `active_panel`; `toggle_tree` places the tree before
   the passive panel (`Tree::place_child`); the two follow effects are registered in `mounted`, and the "cursor at
   rest" wait (`NeedLocated`, `Manager::LOCATE_DELAY`, `locate_delay` for a test) is a repeat that cancels itself
   on its first tick, since an effect cannot spawn a task but can hold `Tree::repeats()`. TreeView's tests are
   navml's `tests/test_tree.rs`, the file manager's nav's.
+- Change directory dialog (Python's `382783769`): **a Rust-only widget's `Deref` target is its base to markup** --
+  `source` reads `type Target = ..` of an `impl Deref for`, and the resolver merges that type's attributes and
+  events into the Rust-only one's (its own winning), so a `TreeView:` block may set `ListViewer`'s `framed` and
+  `DirectoryTree` inherits `ChosenEvent` (its re-declaration is gone). `ListViewer` gained markup properties
+  `framed`, `inset` and `inner_width` (bound in the root block; `rows` and the bar's `y` read `inset`), and
+  `TreeView` paints and hit-tests through them. nav: `commands::ChangeDirectory` (Alt+T, Panel > Change
+  directory), markup+Rust **`ChangeDirDialog(Dialog)`** (`widgets/change_dir_dialog/`; `insert_at(tree, frame,
+  start)`, `buttons_row` of five, OK's answer an `Answer::of(PathBuf)`), whose ids `directory_tree` and `location`
+  are Python's `tree` and `where` (a generated `build`'s parameter, a Rust keyword). Its buttons are built after
+  the tree and `Dialog`'s own row is hidden, so `Dialog::focus_order` already gives Python's order. MkDir over
+  it is a spawned task that reaches the tree back through `Waker::call`; the manager's error dialog is the shared
+  `manager::cannot_make_directory`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -505,9 +516,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `11171fe48` "Directory tree". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `382783769` "Change directory dialog". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`382783769` "Change directory dialog".
+`69b811c2d` "Change directory window".
 
 ## Commands
 

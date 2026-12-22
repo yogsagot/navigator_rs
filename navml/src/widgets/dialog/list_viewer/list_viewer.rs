@@ -135,12 +135,13 @@ pub trait ListPainter {
         index: usize,
         item: &Item,
     ) {
+        let _ = frame;
         surface.draw_text(
-            1,
+            list.inset.get(),
             y,
             &self.row_text(list, index, item),
             self.row_style(list, index, item),
-            Some((frame.width - 2).max(0)),
+            Some(list.inner_width.get()),
         );
     }
 
@@ -256,7 +257,7 @@ impl ListViewer {
 
     /// Which item is painted at `y`, in this widget's coordinates.
     pub fn row_at(&self, y: i32) -> Option<usize> {
-        let row = y - 1 - self.header.get();
+        let row = y - self.inset.get() - self.header.get();
         if (0..self.rows.get()).contains(&row) {
             let index = (self.scroll.get() + row).max(0) as usize;
             if index < self.items.with(Vec::len) {
@@ -331,33 +332,38 @@ impl ListViewer {
     /// The frame, the title and footer, the header band and the rows, as
     /// `painter` says each looks.
     pub fn paint(&self, frame: &Frame, surface: &mut dyn Surface, painter: &dyn ListPainter) {
-        if frame.width < 2 || frame.height < 2 {
-            return;
-        }
         let geometry = self.geometry;
-        surface.draw_box(
-            0,
-            0,
-            frame.width,
-            frame.height,
-            frame.style,
-            geometry.box_charset(),
-            Some(' '),
-        );
-        self.render_label(frame, surface, 0, &painter.title_text(self), "title");
-        self.render_label(
-            frame,
-            surface,
-            frame.height - 1,
-            &painter.footer_text(self),
-            "footer",
-        );
+        let inset = self.inset.get();
+        if self.framed.get() {
+            if frame.width < 2 || frame.height < 2 {
+                return;
+            }
+            surface.draw_box(
+                0,
+                0,
+                frame.width,
+                frame.height,
+                frame.style,
+                geometry.box_charset(),
+                Some(' '),
+            );
+            self.render_label(frame, surface, 0, &painter.title_text(self), "title");
+            self.render_label(
+                frame,
+                surface,
+                frame.height - 1,
+                &painter.footer_text(self),
+                "footer",
+            );
+        } else {
+            surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
+        }
         painter.render_header(self, frame, surface);
         let header = self.header.get();
         if let Some(error) = self.error.get() {
             surface.draw_text(
-                2,
-                1 + header,
+                inset + 1,
+                inset + header,
                 &error,
                 geometry.part_style("error", &[], &[]),
                 Some((frame.width - 4).max(0)),
@@ -373,7 +379,7 @@ impl ListViewer {
             else {
                 break;
             };
-            let y = 1 + header + row;
+            let y = inset + header + row;
             let item = &items[index];
             // **Filled only when it is the cursor row.**  An unselected row is
             // drawn as text on whatever the list already painted, and the
@@ -384,9 +390,9 @@ impl ListViewer {
             // so a fill nobody can see is real bytes on the wire.
             if painter.row_selected(self, index) {
                 surface.fill(
-                    1,
+                    inset,
                     y,
-                    (frame.width - 2).max(0),
+                    self.inner_width.get(),
                     1,
                     ' ',
                     painter.row_style(self, index, item),

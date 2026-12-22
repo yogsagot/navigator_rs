@@ -458,3 +458,14 @@ fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::pat
                 .find_map(|path| component_directory(path, stem))
         })
 }
+
+/// A Rust-only widget's `Deref` target is its base to markup: `TreeView`
+/// has no `framed` of its own, its `ListViewer` does.
+#[test]
+fn a_rust_only_widget_offers_what_it_derefs_to() {
+    let source = generated(
+        "use navml::widgets::dialog::tree_view::TreeView;\n\nPanel:\n    TreeView:\n        id: view\n        framed: false\n",
+    );
+    assert!(source.contains("_view_framed.set(false);"), "{source}");
+    assert!(source.contains("on_view_chosen"), "{source}");
+}

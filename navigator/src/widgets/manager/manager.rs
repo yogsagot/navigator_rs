@@ -20,8 +20,10 @@ use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
 
-use crate::commands::{MakeDirectory, Rescan, SwitchPanel, ToggleTree};
+use crate::commands::{ChangeDirectory, MakeDirectory, Rescan, SwitchPanel, ToggleTree};
+use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::directory_tree::DirectoryTree;
+use crate::widgets::directory_tree::directory_tree::show_path;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::Panel;
 use crate::widgets::panel::panel::error_text;
@@ -167,6 +169,12 @@ impl Manager {
             }
         } else if event.downcast_ref::<ToggleTree>().is_some() {
             self.toggle_tree(tree);
+        } else if event.downcast_ref::<ChangeDirectory>().is_some() {
+            // Started, not awaited, for the reason `MakeDirectory` gives.
+            if let Some(waker) = tree.waker() {
+                let path = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let _ = tree.spawn(change_directory(waker, panel, path));
+            }
         } else if event.downcast_ref::<MakeDirectory>().is_some() {
             // **Started, not awaited.**  A handler that waits for a dialog
             // holds the event queue's only consumer, so the dialog is never
@@ -256,7 +264,7 @@ impl Manager {
             let path = path_of(active.get()).get();
             untracked(|| {
                 if !DirectoryTree::shows(selected_path.get(), &path) {
-                    DirectoryTree::show_in(cells, &path);
+                    show_path(cells, &path);
                 }
             });
         })
@@ -339,25 +347,54 @@ pub async fn make_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
         return;
     };
     if let Err(error) = std::fs::create_dir(path.join(name)) {
-        let prompt = error_text(&error);
-        let _ = Dialog::execute(&waker, move |tree| {
-            let id = Dialog::insert(tree, Frame::default());
-            let dialog = tree.get::<Dialog>(id).expect("a Dialog");
-            dialog
-                .modal()
-                .title
-                .set("Cannot make directory".to_string());
-            dialog.prompt.set(prompt);
-            dialog.buttons.set("ok".to_string());
-            id
-        })
-        .await;
+        cannot_make_directory(&waker, &error).await;
     }
     waker.call(move |context| {
         if let Some(panel) = context.tree.get::<Panel>(panel) {
             panel.reload();
         }
     });
+}
+
+/// Alt+T: *Choose Directory*, and the active panel goes where it says.
+///
+/// `panel` is the panel that asked, remembered before the dialog takes the
+/// keyboard: while it is up the focus is in the dialog, and which panel was
+/// active is no longer something the focus can say.
+pub async fn change_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        ChangeDirDialog::insert_at(tree, Frame::default(), &path)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(chosen) = answer.get::<PathBuf>().cloned() else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<Panel>(panel) {
+            found.path.set(chosen);
+            context.tree.focus(panel);
+        }
+    });
+}
+
+/// Say that a directory could not be made, and why, and wait for OK.
+pub async fn cannot_make_directory(waker: &Waker, error: &std::io::Error) {
+    let prompt = error_text(error);
+    let _ = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog
+            .modal()
+            .title
+            .set("Cannot make directory".to_string());
+        dialog.prompt.set(prompt);
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
 }
 
 impl Widget for Manager {
@@ -438,6 +475,7 @@ impl Widget for Manager {
             EventType::of::<Rescan>(),
             EventType::of::<MakeDirectory>(),
             EventType::of::<ToggleTree>(),
+            EventType::of::<ChangeDirectory>(),
         ]
     }
 

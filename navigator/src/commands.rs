@@ -48,6 +48,10 @@ commands! {
     SwitchPanel => "";
     /// Ctrl+R: read the active panel's directory again.
     Rescan => "";
+    /// Alt+T: choose a directory from a tree, and send the active panel there.
+    ///
+    /// DOS Navigator's `cmChangeDir`, Panel > Change directory.
+    ChangeDirectory => "ChDir";
     /// Ctrl+T: the passive panel becomes a directory tree, or a panel again.
     ///
     /// DOS Navigator's `cmDirTree`, Manager > Directory tree.
