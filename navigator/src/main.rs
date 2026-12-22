@@ -198,7 +198,7 @@ fn resolve(argument: &str) -> PathBuf {
 const USAGE: &str = "\
 usage: nav [-h] [--version] [--theme NAME] [--list-themes]
            [--palette {dos,terminal}] [--glyphs {auto,ascii,unicode,nerd}]
-           [--reprogram-palette]
+           [--reprogram-palette] [--dim-modal | --no-dim-modal]
            [left] [right]";
 
 const HELP: &str = "\
@@ -224,7 +224,10 @@ options:
   --reprogram-palette
                  rewrite the terminal's sixteen colour registers to the DOS
                  palette for as long as Navigator runs -- the only thing
-                 that helps on a terminal that names no other colours";
+                 that helps on a terminal that names no other colours
+  --dim-modal, --no-dim-modal
+                 paint what lies behind a dialog faint while the dialog
+                 is open (default: on; experimental)";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -238,6 +241,8 @@ struct Arguments {
     /// `--glyphs`: a `GLYPHS_*` tier, or `None` for `auto`.
     glyphs: Option<u8>,
     reprogram_palette: bool,
+    /// `--dim-modal` / `--no-dim-modal`, or `None` for the default, on.
+    is_dim_modal: Option<bool>,
     help: bool,
     version: bool,
 }
@@ -259,6 +264,16 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
             }
             "--list-themes" => parsed.list_themes = true,
             "--reprogram-palette" => parsed.reprogram_palette = true,
+            "--dim-modal" => parsed.is_dim_modal = Some(true),
+            "--no-dim-modal" => parsed.is_dim_modal = Some(false),
+            option
+                if option.starts_with("--dim-modal=") || option.starts_with("--no-dim-modal=") =>
+            {
+                let (_, value) = option.split_once('=').unwrap_or_default();
+                return Err(format!(
+                    "argument --dim-modal/--no-dim-modal: ignored explicit argument '{value}'"
+                ));
+            }
             "--palette" => match rest.next() {
                 Some(choice) => parsed.is_dos_palette = Some(palette_choice(choice)?),
                 None => return Err("argument --palette: expected one argument".to_string()),
@@ -403,7 +418,11 @@ fn main() -> ExitCode {
         Terminal::with_info(true, info).reprogramming_palette(arguments.reprogram_palette);
 
     let outcome = Navigator::application(left, right, scheme)
-        .map(|application| application.with_terminal(terminal))
+        .map(|application| {
+            application
+                .with_terminal(terminal)
+                .with_dim_modal(arguments.is_dim_modal.unwrap_or(true))
+        })
         .map_err(|error| error.to_string())
         .and_then(|mut application| application.run().map_err(|error| error.to_string()));
     match outcome {

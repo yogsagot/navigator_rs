@@ -1304,6 +1304,82 @@ fn overlay_refuses_when_there_is_no_root() {
     tree.overlay(widget);
 }
 
+// -- dimming what a modal blocks ----------------------------------------------
+
+/// Python's `Filled`: paints its whole area with `x` in green.
+struct Filled;
+
+impl Widget for Filled {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        let style = Style {
+            fg: Some(Color::Indexed(2)),
+            ..Style::default()
+        };
+        surface.fill(0, 0, frame.width, frame.height, 'x', style);
+    }
+}
+
+/// A 40x10 root and, not yet mounted, a modal dialog over part of it.
+fn dimming_tree(dim_modal: bool) -> (Tree, WidgetId, WidgetId) {
+    let mut tree = Tree::new();
+    tree.set_dim_modal(dim_modal);
+    let root = tree.insert(Filled, frame(0, 0, 40, 10));
+    tree.set_root(Some(root));
+    let dialog = tree.insert(Filled, frame(10, 3, 20, 4));
+    tree.geometry(dialog).modal.set(true);
+    (tree, root, dialog)
+}
+
+fn painted(tree: &Tree, root: WidgetId) -> ScreenBuffer {
+    let mut buffer = ScreenBuffer::new(40, 10, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    buffer
+}
+
+fn is_dim(buffer: &ScreenBuffer, x: i32, y: i32) -> bool {
+    buffer.get(x, y).style.dim
+}
+
+#[test]
+fn what_lies_behind_the_top_modal_is_painted_faint() {
+    let (mut tree, root, dialog) = dimming_tree(true);
+    let drop_down = tree.insert(Filled, frame(30, 8, 4, 2));
+    tree.overlay(dialog);
+    tree.overlay(drop_down);
+    let buffer = painted(&tree, root);
+    assert!(is_dim(&buffer, 0, 0));
+    assert!(!is_dim(&buffer, 12, 4));
+    // Painted after the modal, so above what it blocks: an overlay a control
+    // inside the dialog opened stays at full strength outside the dialog.
+    assert!(!is_dim(&buffer, 32, 9));
+}
+
+#[test]
+fn nothing_is_dimmed_unless_asked_for() {
+    let (mut tree, root, dialog) = dimming_tree(false);
+    tree.overlay(dialog);
+    assert!(!is_dim(&painted(&tree, root), 0, 0));
+}
+
+#[test]
+fn a_closed_modal_leaves_nothing_dimmed() {
+    let (mut tree, root, dialog) = dimming_tree(true);
+    tree.overlay(dialog);
+    assert!(is_dim(&painted(&tree, root), 0, 0));
+    tree.remove(root, dialog);
+    assert!(!is_dim(&painted(&tree, root), 0, 0));
+}
+
+/// Python's `Application(dim_modal=...)`: the application's option, kept on
+/// the tree its render walk reads.
+#[test]
+fn the_application_says_whether_to_dim() {
+    let app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 10));
+    assert!(!app.context.tree.is_dim_modal());
+    let app = app.with_dim_modal(true);
+    assert!(app.context.tree.is_dim_modal());
+}
+
 // -- dispatching a refinement of a mouse action ------------------------------
 //
 // Python's `dispatch_mouse` looks the handler up under `event.handler`, the

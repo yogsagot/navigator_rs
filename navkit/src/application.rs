@@ -453,6 +453,13 @@ impl<H: Hooks> Application<H> {
         self
     }
 
+    /// Paint what lies beneath the top modal faint while it is open.  Off by
+    /// default and experimental; see [`Tree::set_dim_modal`].
+    pub fn with_dim_modal(mut self, dim: bool) -> Self {
+        self.context.tree.set_dim_modal(dim);
+        self
+    }
+
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self

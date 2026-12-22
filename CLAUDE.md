@@ -546,6 +546,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `KeyBar::items` reads its row from `tree.modifiers()` (function keys, then held letters in bindings order) and shows
   a key without its modifiers. On the pty, pyte prints the final `u` of the kitty pop at the hidden cursor, so an exit
   screen's text differs where that cursor does.
+- Modal overlay dimming (Python's `b9e48b6f0`): **`Tree::set_dim_modal`** (opt-in, experimental; the tree's because the
+  render walk is, set by `Application::with_dim_modal`, Python's `dim_modal=`): just before the *top* modal paints,
+  `Tree::render_tree` restyles every cell painted so far faint through **`Surface::restyle_whole`** (a `View` forwards
+  to its target, a `ScreenBuffer` runs `ScreenBuffer::restyle`, once per distinct style; any other surface does
+  nothing). Python's `MenuSession` overrides `render_tree` and so never reaches the hook: an open menu dims nothing.
+  Rust's walk is the tree's, so that is **`Widget::dims_beneath`** (true; `MenuSession` says false). nav's
+  `--dim-modal`/`--no-dim-modal` (argparse's `BooleanOptionalAction`, default on); `Navigator::application` leaves it
+  off, as Python's `Navigator(...)` does, so tests paint undimmed. pyte has no faint attribute: the pty driver tracks
+  SGR 2 per drawn cell itself (skipping `38;2;r;g;b`'s parameters) and compares a `.faint` grid.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -557,11 +566,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9c6c01ca7` "dynamic navbar". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `b9e48b6f0` "Madal overlay dimming". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
-`1e6a8fdcd` "readme" touch only docs.) Next: `b9e48b6f0` "Madal overlay dimming".
+`1e6a8fdcd` "readme" touch only docs.) Next: `322cebb68` "Window open event shows desktop".
 
 ## Commands
 
@@ -569,7 +578,8 @@ from the repository root, and `cargo test` always runs a package's tests from th
 - Run: `cargo run -p navigator-fm --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10 opens the menu, Alt+X quits; Alt+Z zooms,
   F9 / Shift+F9 cycle, Ctrl+F4 closes the window, the mouse drags a title or the grip); `--theme NAME` picks a
   colour scheme, `--list-themes` names them, `--palette {dos,terminal}` and `--reprogram-palette` decide what a colour name
-  paints, `--glyphs {auto,ascii,unicode,nerd}` what the terminal's font is assumed to draw
+  paints, `--glyphs {auto,ascii,unicode,nerd}` what the terminal's font is assumed to draw, `--no-dim-modal`
+  leaves the screen behind a dialog at full strength
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out
   navigator/styles/themes`; `--dump ONE.PAL` prints one palette's decoded slots instead; `--names path/to/DN.DNR` re-derives the entry table
 - One test file: `cargo test -p navkit --test test_screen`; one test: `... --test test_screen only_changed_cells_are_emitted`;

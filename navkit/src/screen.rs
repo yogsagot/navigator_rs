@@ -189,6 +189,17 @@ pub trait Surface {
         None
     }
 
+    /// Restyle every cell of the grid this surface paints into -- the whole
+    /// of it, not only this surface's own area -- keeping each character.
+    ///
+    /// What dims a frame behind a modal ([`crate::Tree::set_dim_modal`]): the
+    /// modal paints through a view, and what it blocks is everything painted
+    /// so far, wherever it is.  A [`View`] forwards to its target; a surface
+    /// that is no grid has nothing painted to restyle, and does nothing.
+    fn restyle_whole(&mut self, transform: &mut dyn FnMut(Style) -> Style) {
+        let _ = transform;
+    }
+
     /// A surface onto the `width` x `height` area at `x`, `y`.
     ///
     /// Painting through it is offset by `x`, `y` and clipped to the
@@ -317,6 +328,10 @@ impl Surface for View<'_> {
         self
     }
 
+    fn restyle_whole(&mut self, transform: &mut dyn FnMut(Style) -> Style) {
+        self.target.restyle_whole(transform);
+    }
+
     fn width(&self) -> i32 {
         self.width
     }
@@ -435,6 +450,26 @@ impl ScreenBuffer {
         self.index(x, y).map(|index| &self.cells[index])
     }
 
+    /// Replace every cell's style with `transform(style)`, keeping its
+    /// character.
+    ///
+    /// `transform` is called once per distinct style rather than once per
+    /// cell, since a frame holds a few dozen styles over thousands of cells.
+    pub fn restyle(&mut self, mut transform: impl FnMut(Style) -> Style) {
+        let mut seen: Vec<(Style, Style)> = Vec::new();
+        for cell in &mut self.cells {
+            let new = match seen.iter().find(|(old, _)| *old == cell.style) {
+                Some(&(_, new)) => new,
+                None => {
+                    let new = transform(cell.style);
+                    seen.push((cell.style, new));
+                    new
+                }
+            };
+            cell.style = new;
+        }
+    }
+
     /// Make this buffer an independent copy of `other`.
     pub fn copy_from(&mut self, other: &ScreenBuffer) {
         self.width = other.width;
@@ -450,6 +485,10 @@ impl ScreenBuffer {
 }
 
 impl Surface for ScreenBuffer {
+    fn restyle_whole(&mut self, transform: &mut dyn FnMut(Style) -> Style) {
+        self.restyle(transform);
+    }
+
     fn as_surface(&mut self) -> &mut dyn Surface {
         self
     }

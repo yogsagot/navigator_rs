@@ -756,3 +756,32 @@ fn a_disabled_menu_on_the_bar_does_not_drop() {
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [0]);
 }
+
+/// An open menu is modal, but leaves what is behind it at full strength even
+/// where the application dims behind a modal: Python's session paints its own
+/// tree and never reaches the dimming.
+#[test]
+fn an_open_menu_dims_nothing() {
+    let mut menus = build();
+    menus.app.context.tree.set_dim_modal(true);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut menus.app,
+        vec![
+            open(menus.bar, 0, true),
+            probe(&seen, |tree| {
+                let mut buffer = ScreenBuffer::new(40, 12, DEFAULT_STYLE);
+                tree.render_tree(tree.root().unwrap(), &mut buffer);
+                let session = tree
+                    .modal()
+                    .filter(|&modal| tree.get::<MenuSession>(modal).is_some());
+                (
+                    session.is_some(),
+                    (0..40).any(|x| buffer.get(x, 11).style.dim),
+                )
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(true, false)]);
+}

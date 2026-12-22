@@ -908,6 +908,17 @@ pub trait Widget: Any {
         self.render(frame, surface);
     }
 
+    /// Whether, as the top modal, this widget has what it blocks painted
+    /// faint ([`Tree::set_dim_modal`]).  True; a modal layer that is no
+    /// dialog says no.
+    ///
+    /// Python's walk dims from `Widget.render_tree`, which a menu layer
+    /// overrides to lay its shadows, so an open menu never dims; Rust's walk
+    /// is the tree's, so the menu says so instead.
+    fn dims_beneath(&self) -> bool {
+        true
+    }
+
     /// Paint on this widget's surface just before `child` is painted, over
     /// whatever the children before it left there.
     ///
@@ -1355,6 +1366,9 @@ pub struct Tree {
     mouse_capture: Option<WidgetId>,
     /// Set by [`Tree::exit`], for the application to act on.
     is_exit_requested: Cell<bool>,
+    /// Whether what lies beneath the top modal is painted faint; see
+    /// [`Tree::set_dim_modal`].
+    is_dim_modal: bool,
     /// [`Tree::focused`], read-only, for a binding that has no tree to ask;
     /// see [`Tree::focus_cell`].
     focus_cell: Computed<Option<WidgetId>>,
@@ -1387,6 +1401,7 @@ impl Default for Tree {
             modal_changes: 0,
             mouse_capture: None,
             is_exit_requested: Cell::new(false),
+            is_dim_modal: false,
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
             repeats: Repeats::default(),
@@ -1429,6 +1444,28 @@ impl Tree {
 
     pub fn glyphs(&self) -> u8 {
         self.glyphs.get()
+    }
+
+    /// Paint what lies beneath the top modal faint while it is open: Python's
+    /// `Application.dim_modal`, the tree's because the render walk is.  Off
+    /// by default and experimental; [`crate::Application::with_dim_modal`]
+    /// sets it.
+    ///
+    /// Just before the top modal paints, [`Tree::render_tree`] restyles every
+    /// cell painted so far with SGR 2 (faint): that is what the modal blocks.
+    /// Everything after it -- the modal, its children, and any overlay a
+    /// control inside it opened, such as a history drop-down -- is painted
+    /// over the dimmed cells at full strength.  Only the *top* modal dims, so
+    /// a dialog opened from a dialog dims the first one once, not twice.
+    /// Rewriting cells after they are painted needs no widget's cooperation,
+    /// which is why it is done here rather than by a style state.  A terminal
+    /// that ignores faint shows nothing.
+    pub fn set_dim_modal(&mut self, dim: bool) {
+        self.is_dim_modal = dim;
+    }
+
+    pub fn is_dim_modal(&self) -> bool {
+        self.is_dim_modal
     }
 
     // -- tree ---------------------------------------------------------------
@@ -1975,6 +2012,15 @@ impl Tree {
             return;
         }
         let mut own = surface.view(frame.x, frame.y, frame.width, frame.height);
+        if self.is_dim_modal
+            && self.modal() == Some(id)
+            && node
+                .behaviour
+                .as_ref()
+                .is_none_or(|widget| widget.dims_beneath())
+        {
+            own.restyle_whole(&mut |style| Style { dim: true, ..style });
+        }
         if let Some(widget) = &node.behaviour {
             widget.render_in_tree(id, self, &frame, &mut own);
         }

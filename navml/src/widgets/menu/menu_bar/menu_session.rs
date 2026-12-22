@@ -365,6 +365,13 @@ impl Widget for MenuSession {
     /// The boxes are placed by the session, never by a cascade.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
 
+    /// An open menu leaves the screen behind it at full strength, as Turbo
+    /// Vision's did: Python's session paints its own tree and so never
+    /// reaches the dimming.
+    fn dims_beneath(&self) -> bool {
+        false
+    }
+
     fn on_key<'a>(
         &'a mut self,
         id: WidgetId,

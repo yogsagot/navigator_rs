@@ -1553,6 +1553,31 @@ fn the_command_line_names_a_glyph_tier() {
     );
 }
 
+/// argparse's `BooleanOptionalAction`: either spelling, the last one
+/// winning, and neither taking a value.
+#[test]
+fn the_command_line_turns_dimming_on_or_off() {
+    let arguments = |line: &[&str]| {
+        parse_arguments(&line.iter().map(|word| word.to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(arguments(&[]).unwrap().is_dim_modal, None);
+    assert_eq!(
+        arguments(&["--dim-modal"]).unwrap().is_dim_modal,
+        Some(true)
+    );
+    assert_eq!(
+        arguments(&["--dim-modal", "--no-dim-modal"])
+            .unwrap()
+            .is_dim_modal,
+        Some(false)
+    );
+    assert_eq!(
+        arguments(&["--dim-modal=x"]).unwrap_err(),
+        "argument --dim-modal/--no-dim-modal: ignored explicit argument 'x'"
+    );
+    assert!(USAGE.contains("[--dim-modal | --no-dim-modal]"));
+}
+
 /// Not the version alone: *which* copy printed it.
 ///
 /// Navigator can be installed as a system package, a `cargo install` copy and
