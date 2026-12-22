@@ -180,6 +180,25 @@ fn a_pinned_index_means_the_colour_the_palette_holds() {
     assert_eq!(info.adapt(Some(WHITE)), Some(Color::Rgb(255, 255, 255)));
 }
 
+/// A program's `ESC [ 34 m` means the user's blue, inside Navigator or not.
+///
+/// The console's cells say so with `terminal_palette`, and the pinned
+/// palette then leaves their indices alone -- so `ls --color` looks the same
+/// in the console as in the plain terminal, whatever theme Navigator wears.
+#[test]
+fn a_child_program_s_colours_are_never_pinned() {
+    let info = pinned(TRUECOLOR);
+    let child = Style {
+        terminal_palette: true,
+        ..Style::new(BLUE, Color::Indexed(7))
+    };
+    assert_eq!(info.adapt_style(child), child);
+    assert_eq!(info.adapt_with(Some(BLUE), false), Some(BLUE));
+    // A triple is a triple either way.
+    let triple = Some(Color::Rgb(1, 2, 3));
+    assert_eq!(info.adapt_with(triple, false), triple);
+}
+
 #[test]
 fn pinning_changes_nothing_a_sixteen_colour_terminal_could_show() {
     // The property that makes pinning safe to do by default.  Resolving an

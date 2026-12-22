@@ -629,6 +629,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `display`). `Navigator`: Alt+X is vetoed only while a program runs; a paste goes to the program, else onto the
   line (`split_lines` is `str.splitlines`). The sheet's three `CommandLine` rules are literal colours, as Python's.
   `test_subshell.py` is `subshell.rs`'s tests, on a bare application (tokio is a dev-dependency for its timeout).
+- Terminal palette (Python's `50025800e`): **a child program's cells are never pinned** -- navkit's
+  `Style::terminal_palette` (per cell like `link`, not in `STYLE_FIELDS`, ignored by `sgr`), set by
+  `console::style_of`; `TerminalInfo::adapt_style` then resolves its colours with `adapt_with(color, false)`
+  (Python's `adapt(color, pinned=False)`; `adapt` is `adapt_with(color, true)`), so `ls --color` in the console
+  paints the user's theme whatever `--palette` says.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -640,12 +645,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `cfe9b5748` "Command line". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `50025800e` "Terminal palette". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `50025800e` "Terminal palette".
+screenshot tool and its docs.) Next: `a3f50726b` "Terminal input".
 
 ## Commands
 

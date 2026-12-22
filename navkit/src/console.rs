@@ -131,6 +131,8 @@ pub fn style_of(cell: &vt100::Cell) -> Style {
         italic: cell.italic(),
         underline: cell.underline(),
         reverse: cell.inverse(),
+        // The program asked for the terminal's colours, not DOS Navigator's.
+        terminal_palette: true,
         ..DEFAULT_STYLE
     }
 }

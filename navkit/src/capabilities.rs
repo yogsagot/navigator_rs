@@ -517,11 +517,21 @@ impl TerminalInfo {
     /// started with.  So pinning only ever changes what a terminal that can
     /// do better is asked for, which is what makes it safe to do by default.
     pub fn adapt(&self, color: Option<Color>) -> Option<Color> {
+        self.adapt_with(color, true)
+    }
+
+    /// [`TerminalInfo::adapt`], saying whether the palette applies: `pinned`
+    /// false skips it for this colour, so an index then means what the
+    /// terminal's own theme says, whatever [`TerminalInfo::palette`] holds --
+    /// which is what a child program's output asks for.  Python's
+    /// `adapt(color, pinned=False)`.
+    pub fn adapt_with(&self, color: Option<Color>, pinned: bool) -> Option<Color> {
         let mut color = color?;
         if self.is_monochrome() {
             return None;
         }
-        if let (Some(palette), Color::Indexed(index)) = (&self.palette, color)
+        if pinned
+            && let (Some(palette), Color::Indexed(index)) = (&self.palette, color)
             && let Some(&(r, g, b)) = palette.get(usize::from(index))
         {
             color = Color::Rgb(r, g, b);
@@ -555,7 +565,12 @@ impl TerminalInfo {
     /// A `dim` style is dimmed here, by colour, wherever that colour is known
     /// -- see [`dim_colors`].
     pub fn adapt_style(&self, style: Style) -> Style {
-        let (mut fg, mut bg, mut dim) = (self.adapt(style.fg), self.adapt(style.bg), style.dim);
+        let pinned = !style.terminal_palette;
+        let (mut fg, mut bg, mut dim) = (
+            self.adapt_with(style.fg, pinned),
+            self.adapt_with(style.bg, pinned),
+            style.dim,
+        );
         if dim && self.colors >= TRUECOLOR {
             (fg, bg, dim) = dim_colors(fg, bg);
         }

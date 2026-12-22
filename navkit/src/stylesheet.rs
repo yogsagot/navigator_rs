@@ -36,7 +36,8 @@ use crate::style::{Color, Style};
 /// sheet declares is a widget property -- see [`StyleProperty`].  `link` is a
 /// `Style` field and not a declaration: where a cell points is content, which
 /// a widget knows and a sheet does not, so it is set while painting and never
-/// cascades.
+/// cascades.  `terminal_palette` is the same: it says whose colours a child
+/// program's cells are, which only the widget showing them knows.
 pub const STYLE_FIELDS: [&str; 7] = ["fg", "bg", "bold", "dim", "italic", "underline", "reverse"];
 
 /// The `Style` fields that hold a colour; the rest are flags.

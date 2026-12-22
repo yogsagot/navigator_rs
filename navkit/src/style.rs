@@ -81,6 +81,16 @@ pub struct Style {
     /// A `&'static str`, where Python's is a `str`, so that a style stays
     /// `Copy`: [`link_to`] interns each address once.
     pub link: Option<&'static str>,
+    /// This cell's palette indices are the *terminal's* colours, never
+    /// resolved through a pinned palette.  Set on what a child program
+    /// painted: a program asking for `ESC [ 34 m` means the blue the user's
+    /// own theme paints, which is what it would have got outside Navigator,
+    /// and a DOS register value would make its output a different -- and on
+    /// a dark theme often unreadable -- colour from the same command run in
+    /// the plain terminal.  Like [`Style::link`], per cell and never declared
+    /// by a sheet; [`Style::sgr`] ignores it, since an unresolved index is
+    /// exactly what SGR sends anyway.
+    pub terminal_palette: bool,
 }
 
 /// `url` as a [`Style::link`]: the one copy of it this process keeps.
@@ -117,6 +127,7 @@ impl Style {
             underline: false,
             reverse: false,
             link: None,
+            terminal_palette: false,
         }
     }
 
@@ -161,6 +172,7 @@ pub const DEFAULT_STYLE: Style = Style {
     underline: false,
     reverse: false,
     link: None,
+    terminal_palette: false,
 };
 
 pub const RESET_SGR: &str = "\x1b[0m";

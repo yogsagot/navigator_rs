@@ -106,6 +106,7 @@ fn sgr_attributes_reach_the_style() {
             bold: true,
             underline: true,
             reverse: true,
+            terminal_palette: true,
             ..DEFAULT_STYLE
         }
     );
