@@ -753,6 +753,17 @@ impl<H: Hooks> Application<H> {
     }
 
     async fn handle_event(&mut self, event: Event) {
+        if let Event::MouseClick(mouse) = &event
+            && is_plain_motion(mouse)
+        {
+            // The pointer moving with no button held.  A fact the tree keeps
+            // rather than an event anybody is offered: mode 1003 reports one
+            // per cell crossed, every existing `on_mouse_click` was written
+            // for presses, releases and drags, and all a motion can mean on
+            // its own is "the pointer is here now".
+            hover(&self.context.tree, mouse);
+            return;
+        }
         match &event {
             Event::Wake => return,
             Event::Resize(resize) => self.resize(resize.width, resize.height),
@@ -790,6 +801,11 @@ impl<H: Hooks> Application<H> {
                 }
                 let now = self.started.elapsed().as_secs_f64();
                 let clicks = self.clicks.press(mouse, now);
+                // A press says where the pointer is as well, which keeps the
+                // hover right on a terminal that never reports plain motion.
+                if mouse.action == MouseAction::Press {
+                    hover(&context.tree, mouse);
+                }
                 if !hooks.on_mouse_click(context, mouse).await {
                     dispatch_mouse(&mut context.tree, mouse).await;
                 }
@@ -836,6 +852,28 @@ impl<H: Hooks> Application<H> {
                 self.hooks.on_custom_event(&mut self.context, &*event).await;
             }
         }
+    }
+}
+
+/// A report of the pointer moving with no button held -- mode 1003's.
+fn is_plain_motion(event: &MouseClickEvent) -> bool {
+    event.action == MouseAction::Move && event.button == MouseButton::None
+}
+
+/// Move [`Tree::hovered`] to whatever is under `event`'s position.
+///
+/// Confined to the modal the way delivery is: outside it nothing is hovered,
+/// because nothing out there is reachable.  Left alone while the mouse is
+/// captured: a drag is not the pointer wandering.
+fn hover(tree: &Tree, event: &MouseClickEvent) {
+    if tree.mouse_capture().is_some() {
+        return;
+    }
+    if let Some(modal) = tree.modal() {
+        let (offset_x, offset_y) = tree.offset(modal);
+        tree.set_hovered(tree.widget_at(modal, event.x - offset_x, event.y - offset_y));
+    } else if let Some(root) = tree.root() {
+        tree.set_hovered(tree.widget_at(root, event.x, event.y));
     }
 }
 

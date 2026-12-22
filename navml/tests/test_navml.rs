@@ -133,8 +133,9 @@ fn both_halves_state_is_the_component_s() {
     let id = Button::insert(&mut tree, sized(10, 3));
     let button = tree.get::<Button>(id).unwrap();
     button.text.set("x".to_string()); // declared by the markup half
-    assert!(!button.disabled.get()); // declared by the base, Control
+    assert_eq!(button.shortcut_text.get(), "x"); // declared by the base, Control
     assert_eq!(button.geometry.width.get(), 10); // navkit's
+    assert!(!button.geometry.disabled.get()); // navkit's too, since `026ab9eac`
 }
 
 // -- derivation -------------------------------------------------------------
@@ -499,7 +500,7 @@ fn a_click_bubbles_to_an_ancestor_that_never_named_the_button() {
 fn a_disabled_button_emits_nothing() {
     let mut tree = Tree::new();
     let (_, button, seen) = listened_button(&mut tree);
-    tree.get::<Button>(button).unwrap().disabled.set(true);
+    tree.geometry(button).disabled.set(true);
     assert!(!awaited(tree.dispatch_key(button, &KeyEvent::new("enter"))));
     assert_eq!(*seen.borrow(), 0);
 }

@@ -92,7 +92,7 @@ impl InputLine {
         }
     }
 
-    /// The base every control shares: `disabled`, the shortcut.
+    /// The base every control shares: the tab order, the shortcut.
     pub fn control(&self) -> &Control {
         &self.markup.base
     }
@@ -181,7 +181,7 @@ impl InputLine {
     // -- input --------------------------------------------------------------
 
     fn take_key(&self, event: &KeyEvent) -> bool {
-        if self.control().disabled.get() {
+        if self.control().geometry.inert.get() {
             return false;
         }
         let (shift, cursor) = (event.shift, self.cursor.get() as isize);
@@ -313,7 +313,7 @@ impl Widget for InputLine {
         self.control().press_focus(id, tree, event);
         if event.action != MouseAction::Press
             || event.button != MouseButton::Left
-            || self.control().disabled.get()
+            || self.control().geometry.inert.get()
         {
             return navkit::handled(false);
         }

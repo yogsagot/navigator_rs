@@ -633,9 +633,40 @@ pub struct Compound {
     pub part: Option<String>,
     pub part_classes: BTreeSet<String>,
     pub part_states: BTreeSet<String>,
+    /// One compound per `:not(..)` written before the `::part`, each of
+    /// which must fail to match the widget.
+    pub negated: Vec<Compound>,
+    /// One per `:not(..)` written after it.  These hold classes and states
+    /// alone (as `part_classes`/`part_states`), which are the only things a
+    /// part carries.
+    pub part_negated: Vec<Compound>,
 }
 
 impl Compound {
+    /// This compound's share of [`Selector::specificity`].
+    ///
+    /// A `:not(x)` adds what `x` would, as CSS counts it: the negation itself
+    /// is free, and `:not(#left)` still outranks any number of classes.
+    pub fn specificity(&self) -> Specificity {
+        let mut names = self.name.is_some() as u32;
+        let mut classes = (self.classes.len() + self.states.len()) as u32;
+        classes += (self.part_classes.len() + self.part_states.len()) as u32;
+        // A part counts as a type, the way CSS counts a pseudo-element.
+        let mut types = self.type_name.is_some() as u32 + self.part.is_some() as u32;
+        for negation in self.negated.iter().chain(&self.part_negated) {
+            let (n, c, t) = negation.specificity();
+            (names, classes, types) = (names + n, classes + c, types + t);
+        }
+        (names, classes, types)
+    }
+
+    /// The widget states this compound reads, negated ones included.
+    pub fn state_names(&self) -> impl Iterator<Item = &String> {
+        self.states
+            .iter()
+            .chain(self.negated.iter().flat_map(|negation| &negation.states))
+    }
+
     pub fn matches<S: Stylable>(&self, widget: &S, request: &PartRequest) -> bool {
         if self.part != request.part {
             return false;
@@ -659,7 +690,21 @@ impl Compound {
         if !self.part_classes.is_subset(&request.classes) {
             return false;
         }
-        self.part_states.is_subset(&request.states)
+        if !self.part_states.is_subset(&request.states) {
+            return false;
+        }
+        let whole = PartRequest::widget();
+        if self
+            .negated
+            .iter()
+            .any(|negation| negation.matches(widget, &whole))
+        {
+            return false;
+        }
+        !self.part_negated.iter().any(|negation| {
+            negation.part_classes.is_subset(&request.classes)
+                && negation.part_states.is_subset(&request.states)
+        })
     }
 }
 
@@ -695,12 +740,8 @@ impl Selector {
     pub fn specificity(&self) -> Specificity {
         let (mut names, mut classes, mut types) = (0, 0, 0);
         for compound in self.compounds() {
-            names += compound.name.is_some() as u32;
-            classes += (compound.classes.len() + compound.states.len()) as u32;
-            classes += (compound.part_classes.len() + compound.part_states.len()) as u32;
-            types += compound.type_name.is_some() as u32;
-            // A part counts as a type, the way CSS counts a pseudo-element.
-            types += compound.part.is_some() as u32;
+            let (n, c, t) = compound.specificity();
+            (names, classes, types) = (names + n, classes + c, types + t);
         }
         (names, classes, types)
     }
@@ -801,7 +842,7 @@ impl Stylesheet {
         self.rules
             .iter()
             .flat_map(|rule| rule.selector.compounds())
-            .flat_map(|compound| compound.states.iter().cloned())
+            .flat_map(|compound| compound.state_names().cloned())
             .collect()
     }
 
@@ -1212,6 +1253,51 @@ pub fn check_declarations(text: &str, line: usize, filename: &str) -> Result<(),
     read_declarations(text, &BTreeMap::new(), line, filename, true).map(|_| ())
 }
 
+/// The argument of one `:not(..)`: a single compound, and a plain one.
+///
+/// One compound because a combinator inside would have to be matched against
+/// a chain the negation cannot see, and CSS 3 drew the line in the same
+/// place.  Several things to exclude are written `:not(.a):not(.b)`.
+fn parse_negation(text: &str, line: usize, filename: &str) -> Result<Compound, StylesheetError> {
+    if text.is_empty() {
+        return Err(StylesheetError::new(
+            "':not()' needs a selector",
+            line,
+            filename,
+        ));
+    }
+    let compound = parse_compound(text, line, filename)?;
+    if compound.part.is_some() {
+        return Err(StylesheetError::new(
+            format!(
+                "':not({text})' names a part; write the part outside it, as '::part:not(:state)'"
+            ),
+            line,
+            filename,
+        ));
+    }
+    Ok(compound)
+}
+
+/// Every `:not(..)` argument in `text` that holds no parenthesis -- Python's
+/// `:not\(([^()]*)\)`, found anywhere.
+fn negation_arguments(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(":not(") {
+        let after = &rest[at + 5..];
+        match after.find([')', '(']) {
+            Some(end) if after[end..].starts_with(')') => {
+                found.push(&after[..end]);
+                rest = &after[end + 1..];
+            }
+            Some(end) => rest = &after[end..],
+            None => break,
+        }
+    }
+    found
+}
+
 fn parse_compound(text: &str, line: usize, filename: &str) -> Result<Compound, StylesheetError> {
     let unreadable =
         || StylesheetError::new(format!("cannot read selector '{text}'"), line, filename);
@@ -1235,6 +1321,42 @@ fn parse_compound(text: &str, line: usize, filename: &str) -> Result<Compound, S
 
     let mut has_pieces = false;
     while index < chars.len() {
+        if chars[index] == ':' && chars[index + 1..].starts_with(&['n', 'o', 't', '(']) {
+            // `:not(..)`, whose argument holds no parenthesis: a nested
+            // `:not` cannot be read at all, as in Python's pattern.
+            let open = index + 5;
+            let close = chars[open..]
+                .iter()
+                .position(|&char| char == ')')
+                .map(|at| open + at)
+                .ok_or_else(unreadable)?;
+            let argument: String = chars[open..close].iter().collect();
+            if argument.contains('(') {
+                return Err(unreadable());
+            }
+            index = close + 1;
+            has_pieces = true;
+            let inner = parse_negation(&argument, line, filename)?;
+            let Some(part) = &compound.part else {
+                compound.negated.push(inner);
+                continue;
+            };
+            // After a `::part` the negation is about the part, which carries
+            // classes and states and nothing else.
+            if inner.type_name.is_some() || inner.name.is_some() {
+                return Err(StylesheetError::new(
+                    format!("':not({argument})' after '::{part}' may only name classes and states"),
+                    line,
+                    filename,
+                ));
+            }
+            compound.part_negated.push(Compound {
+                part_classes: inner.classes,
+                part_states: inner.states,
+                ..Compound::default()
+            });
+            continue;
+        }
         let sigil = if chars[index] == ':' && chars.get(index + 1) == Some(&':') {
             index += 2;
             "::"
@@ -1285,6 +1407,19 @@ fn parse_compound(text: &str, line: usize, filename: &str) -> Result<Compound, S
 }
 
 fn parse_selector(text: &str, line: usize, filename: &str) -> Result<Selector, StylesheetError> {
+    for argument in negation_arguments(text) {
+        // Refused here, before the split below would turn `:not(A > B)` into
+        // three compounds and a confusing complaint about the first.
+        if argument.contains('>') || argument.contains(char::is_whitespace) {
+            return Err(StylesheetError::new(
+                format!(
+                    "':not({argument})' takes one compound, with no combinator; write ':not(.a):not(.b)' to exclude several"
+                ),
+                line,
+                filename,
+            ));
+        }
+    }
     let spaced = text.replace('>', " > ");
     let tokens: Vec<&str> = spaced.split_whitespace().collect();
     if tokens.is_empty() {
@@ -1423,6 +1558,38 @@ fn io_error_text(error: &std::io::Error) -> String {
 }
 
 /// [`parse_source`], but against an already-merged variable table.
+/// A selector list, split on the commas that are not inside `:not(..)`.
+///
+/// A comma inside is refused rather than supported: `:not(.a, .b)` is CSS 4,
+/// and `:not(.a):not(.b)` already says it.
+fn split_group<'a>(
+    selectors: &'a str,
+    line: usize,
+    filename: &str,
+) -> Result<Vec<&'a str>, StylesheetError> {
+    let (mut pieces, mut depth, mut start) = (Vec::new(), 0i32, 0);
+    for (index, char) in selectors.char_indices() {
+        match char {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth != 0 => {
+                return Err(StylesheetError::new(
+                    "':not()' takes one compound; write ':not(.a):not(.b)' to exclude several",
+                    line,
+                    filename,
+                ));
+            }
+            ',' => {
+                pieces.push(&selectors[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(&selectors[start..]);
+    Ok(pieces)
+}
+
 fn parse_with(
     text: &str,
     filename: &str,
@@ -1443,7 +1610,7 @@ fn parse_with(
         consumed = close + 1;
         let line = line_of(&source, open + 1);
         let declarations = parse_declarations(&source[open + 1..close], variables, line, filename)?;
-        for piece in selectors.split(',') {
+        for piece in split_group(selectors, line, filename)? {
             if piece.trim().is_empty() {
                 return Err(StylesheetError::new(
                     "empty selector in a group",

@@ -4,7 +4,7 @@
 //! [`ButtonMarkup`] and dereferences to it, so `button.text` and
 //! `button.caption` read as the component's own, the way Python's rebased
 //! class inherits them.  The markup half embeds the base, [`Control`], which
-//! holds `disabled` and the shortcut.
+//! holds the tab order and the shortcut.
 
 use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::screen::{Cell, Surface};
@@ -98,14 +98,14 @@ impl Button {
         Button { markup }
     }
 
-    /// The base every control shares: `disabled`, the shortcut.
+    /// The base every control shares: the tab order, the shortcut.
     pub fn control(&self) -> &Control {
         &self.markup.base
     }
 
-    /// Emit the click.  False if disabled, or if nothing claimed it.
+    /// Emit the click.  False if inert, or if nothing claimed it.
     pub async fn press(&mut self, id: WidgetId, tree: &mut Tree) -> bool {
-        if self.control().disabled.get() {
+        if self.control().geometry.inert.get() {
             return false;
         }
         self.emit(id, tree, ClickEvent).await

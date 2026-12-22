@@ -196,6 +196,8 @@ fn mouse_reports() {
             MouseButton::Left,
             MouseAction::Move,
         ), // \x1b[<32;7;8M
+        // Mode 1003: the pointer moving with no button held.
+        (Moved, 6, 7, MouseButton::None, MouseAction::Move), // \x1b[<35;7;8M
         (ScrollUp, 2, 2, MouseButton::WheelUp, MouseAction::Press), // \x1b[<64;3;3M
         (ScrollDown, 2, 2, MouseButton::WheelDown, MouseAction::Press), // \x1b[<65;3;3M
     ];

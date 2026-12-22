@@ -71,10 +71,12 @@ pub fn place_cursor(x: i32, y: i32, shape: &str) -> String {
 pub fn move_cursor(x: i32, y: i32) -> String {
     format!("\x1b[{};{}H", y + 1, x + 1)
 }
-// 1000: report button presses, 1002: also report drags, 1006: report them in
-// the unambiguous SGR format.
-pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
-pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+// 1000: report button presses, 1002: also report drags, 1003: also report plain
+// motion, 1006: report them in the unambiguous SGR format.  Plain motion is
+// what makes `:hovered` possible; the application keeps it to itself, so no
+// widget sees the extra traffic.
+pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 pub const PASTE_ON: &str = "\x1b[?2004h";
 pub const PASTE_OFF: &str = "\x1b[?2004l";
 pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";

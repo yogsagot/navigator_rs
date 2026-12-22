@@ -8,8 +8,9 @@
 //!
 //! Three things live here, and each is the same in every control that has it:
 //!
-//! * **`disabled`**, which is a *state* and so reactive, and which takes the
-//!   control out of the tab order without anything else being told.
+//! * **the tab order following `inert`**, so that setting
+//!   [`Geometry::disabled`] on the control or on anything holding it takes
+//!   the control out of the order without anything else being told.
 //! * **the `~A~` shortcut**, parsed once so that ten widgets do not each parse
 //!   it, and reachable as the letter a container looks for.
 //! * **focus on a mouse press**, which is what a pointing device means by
@@ -142,13 +143,6 @@ impl ActivateEvent {
 /// A widget a dialog can put the keyboard into.
 pub struct Control {
     pub geometry: Geometry,
-    /// Refused input, painted greyed, and out of the tab order.  Spelled
-    /// positively rather than as `enabled` because that is the only spelling
-    /// a sheet can use: `:state` matches a true value and the selector grammar
-    /// has no `:not()`, so `Button:disabled { }` is one line while `enabled`
-    /// could never reach the case DOS Navigator gives a colour slot of its
-    /// own.  Registered as the `disabled` state.
-    pub disabled: Reactive<bool>,
     /// Whether this control would take the keyboard if it were enabled.  A
     /// fact about the kind of control rather than about one of them, so plain
     /// and given at construction: a `Label` is never focusable and a `Button`
@@ -185,21 +179,21 @@ impl Control {
         geometry: Geometry,
         accepts_focus: bool,
     ) -> Control {
-        let disabled = Reactive::new(false).named("Control.disabled");
         let shortcut_text = Reactive::new(String::new()).named("Control.shortcut_text");
         let shortcut =
             Computed::new(move || parse_shortcut(&shortcut_text.get()).2).named("Control.shortcut");
-        geometry.add_state("disabled", disabled);
         // Bound rather than assigned, so that `disabled` is the only thing
-        // anybody sets and the tab order follows it.  That makes `can_focus`
-        // read-only on a control -- the same shape as *a property a widget
-        // navigates cannot be bound*, arrived at from the other end.
+        // anybody sets and the tab order follows it -- through `inert`, so a
+        // disabled container takes its controls out of the order as well.
+        // That makes `can_focus` read-only on a control -- the same shape as
+        // *a property a widget navigates cannot be bound*, arrived at from
+        // the other end.
+        let inert = geometry.inert;
         geometry
             .can_focus
-            .bind(move || accepts_focus && !disabled.get());
+            .bind(move || accepts_focus && !inert.get());
         Control {
             geometry,
-            disabled,
             accepts_focus,
             shortcut_text,
             shortcut,
@@ -212,7 +206,7 @@ impl Control {
         !shortcut.is_empty()
             && shortcut == letter.to_lowercase()
             && self.geometry.visible.get()
-            && !self.disabled.get()
+            && !self.geometry.inert.get()
     }
 
     /// What the shortcut does: focusing, unless a control built on this one
@@ -222,7 +216,7 @@ impl Control {
         tree.focus(id)
     }
 
-    /// Take the keyboard on a left press, unless disabled, and claim
+    /// Take the keyboard on a left press, unless inert, and claim
     /// nothing: what every control's `on_mouse_click` starts with, Python's
     /// `await super().on_mouse_click(event)`.
     pub fn press_focus(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) {
@@ -231,11 +225,11 @@ impl Control {
         }
     }
 
-    /// A left press, unless disabled: take the keyboard.
+    /// A left press, unless inert: take the keyboard.
     fn focuses_on(&self, event: &MouseClickEvent) -> bool {
         event.action == MouseAction::Press
             && event.button == MouseButton::Left
-            && !self.disabled.get()
+            && !self.geometry.inert.get()
     }
 }
 

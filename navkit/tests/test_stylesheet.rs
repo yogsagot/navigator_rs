@@ -985,3 +985,139 @@ fn parts_union_down_the_bases() {
     geometry.part_style("divider", &[], &[]); // the base's parts do not refuse it
     geometry.part_style("row", &[], &[]);
 }
+
+// -- :not() -------------------------------------------------------------------
+
+#[test]
+fn not_excludes_a_state() {
+    let sheet = sheet("Panel:not(:active) { fg: red }");
+    let mut tree = Tree::new();
+    let (id, active) = panel(&mut tree);
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        declarations_of(&sheet, geometry),
+        Declarations::from([("fg", color(1))])
+    );
+    active.set(true);
+    assert_eq!(declarations_of(&sheet, geometry), Declarations::new());
+}
+
+#[test]
+fn not_excludes_a_class_a_type_and_a_name() {
+    let sheet =
+        sheet("*:not(.wide) { fg: red } *:not(Label) { bg: blue } *:not(#left) { bold: true }");
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        declarations_of(&sheet, geometry),
+        Declarations::from([
+            ("fg", color(1)),
+            ("bg", color(4)),
+            ("bold", Value::Flag(true))
+        ])
+    );
+    geometry.add_class(&["wide"]);
+    geometry.name.set("left".to_string());
+    assert_eq!(
+        declarations_of(&sheet, geometry),
+        Declarations::from([("bg", color(4))])
+    );
+    let label = tree.insert(Label, Frame::default());
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(label)),
+        Declarations::from([("fg", color(1)), ("bold", Value::Flag(true))])
+    );
+}
+
+#[test]
+fn chained_negations_must_all_hold() {
+    let sheet = sheet("Panel:not(.a):not(.b) { fg: red }");
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        declarations_of(&sheet, geometry),
+        Declarations::from([("fg", color(1))])
+    );
+    geometry.add_class(&["b"]);
+    assert_eq!(declarations_of(&sheet, geometry), Declarations::new());
+}
+
+#[test]
+fn not_after_a_part_is_about_the_part() {
+    let sheet = sheet("Panel::row:not(:selected) { fg: red } Panel::row:not(.dir) { bg: blue }");
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    let geometry = tree.geometry(id);
+    assert_eq!(
+        sheet.declarations_for(&geometry, &PartRequest::part("row")),
+        Declarations::from([("fg", color(1)), ("bg", color(4))])
+    );
+    let request = PartRequest {
+        part: Some("row".to_string()),
+        classes: ["dir".to_string()].into(),
+        states: ["selected".to_string()].into(),
+    };
+    assert_eq!(
+        sheet.declarations_for(&geometry, &request),
+        Declarations::new()
+    );
+    // And it says nothing about the widget itself.
+    assert_eq!(declarations_of(&sheet, geometry), Declarations::new());
+}
+
+#[test]
+fn not_adds_the_specificity_of_its_argument() {
+    // CSS counts the argument, not the negation: `:not(#x)` outranks classes.
+    let rules = sheet("Panel:not(#x):not(.a) { fg: red }").rules;
+    assert_eq!(rules[0].selector.specificity(), (1, 1, 1));
+    let sheet = sheet("Panel:not(#x) { fg: red } Panel.a.b.c { fg: blue }");
+    let mut tree = Tree::new();
+    let (id, _) = panel(&mut tree);
+    tree.geometry(id).add_class(&["a", "b", "c"]);
+    assert_eq!(
+        declarations_of(&sheet, tree.geometry(id)),
+        Declarations::from([("fg", color(1))])
+    );
+}
+
+/// `part_style` keys its cache on these, so a negated state has to count.
+#[test]
+fn a_negated_state_is_one_the_sheet_names() {
+    assert_eq!(
+        sheet("Panel:not(:active)::row { fg: red }").state_names(),
+        ["active".to_string()].into()
+    );
+}
+
+#[test]
+fn a_negated_reactive_state_restyles() {
+    let mut tree = tree_with("Panel:not(:active) { fg: red }");
+    let (id, active) = panel(&mut tree);
+    assert_eq!(tree.frame(id).style.fg, Some(Color::Indexed(1)));
+    active.set(true);
+    assert_eq!(tree.frame(id).style.fg, None);
+}
+
+#[test]
+fn a_malformed_negation_is_refused() {
+    let cases = [
+        ("Panel:not(.a, .b) { }", "one compound"),
+        ("Panel:not(A > B) { }", "one compound"),
+        ("Panel:not(A B) { }", "one compound"),
+        ("Panel:not(Panel::row) { }", "names a part"),
+        ("Panel::row:not(Label) { }", "classes and states"),
+        ("Panel:not() { }", "needs a selector"),
+        ("Panel:not(:not(.a)) { }", "cannot read"),
+    ];
+    for (source, expected) in cases {
+        let text = parse(source).expect_err(source).to_string();
+        assert!(text.contains(expected), "{source}: {text}");
+    }
+}
+
+#[test]
+fn a_comma_outside_not_still_separates_selectors() {
+    assert_eq!(sheet("Panel:not(.a), Label { fg: red }").rules.len(), 2);
+}

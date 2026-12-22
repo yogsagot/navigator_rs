@@ -271,7 +271,7 @@ fn a_disabled_control_leaves_the_tab_order() {
     let id = Control::insert(&mut tree, Frame::default());
     let geometry = tree.geometry(id);
     assert!(geometry.can_focus.get());
-    tree.get::<Control>(id).unwrap().disabled.set(true);
+    geometry.disabled.set(true);
     assert!(!geometry.can_focus.get());
     let label = Label::insert(&mut tree, Frame::default());
     assert!(!tree.geometry(label).can_focus.get()); // never, whatever `disabled` says
@@ -285,8 +285,35 @@ fn a_control_answers_to_its_shortcut_while_it_can() {
     control.shortcut_text.set("~S~ave".to_string());
     assert!(control.shortcut_match("S"));
     assert!(!control.shortcut_match("a"));
-    control.disabled.set(true);
+    control.geometry.disabled.set(true);
     assert!(!control.shortcut_match("s"));
+}
+
+/// Disabling what holds a control is disabling the control: it leaves the
+/// tab order, refuses the focus and its shortcut, and does not press -- and
+/// re-enabling the container gives all of it back.
+#[test]
+fn a_control_in_a_disabled_container_is_out_of_reach() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, at(0, 0, 20, 4));
+    tree.set_root(Some(root));
+    let button = Button::insert(&mut tree, at(0, 0, 10, 2));
+    tree.add(root, button);
+    tree.get::<Button>(button)
+        .unwrap()
+        .text
+        .set("~O~K".to_string());
+    let geometry = tree.geometry(button);
+    assert!(geometry.can_focus.get());
+    tree.geometry(root).disabled.set(true);
+    assert!(!geometry.can_focus.get());
+    assert!(!tree.focus(button));
+    assert!(!tree.get::<Button>(button).unwrap().shortcut_match("o"));
+    // Pressed by its key, which calls the same `press`.
+    let enter = navkit::events::KeyEvent::new("enter");
+    assert!(!awaited(tree.dispatch_key(button, &enter)));
+    tree.geometry(root).disabled.set(false);
+    assert!(geometry.can_focus.get());
 }
 
 /// A tree with a focusable control and a label naming it, both mounted.

@@ -138,7 +138,7 @@ impl Widget for Label {
         Box::pin(async move {
             if event.action == MouseAction::Press
                 && event.button == MouseButton::Left
-                && !self.disabled.get()
+                && !self.geometry.inert.get()
             {
                 return self.activate(tree, "").await;
             }

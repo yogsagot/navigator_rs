@@ -57,7 +57,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   stand-in for the MRO (`Button` returns its `Control`; `Widget::base_mut` is the same walk for `&mut`, and
   `navkit::widget::find`/`find_mut::<T>` search it). navkit declares only the events it raises; navml's
   `Button` declares `ClickEvent` beside it and emits it from one `press(id, tree)` that Enter, Space and a left press
-  share, unless `disabled` (Control's) is true. The input events (`KeyEvent`, `MouseClickEvent`, `DoubleClickEvent`) are
+  share, unless the button is `inert`. The input events (`KeyEvent`, `MouseClickEvent`, `DoubleClickEvent`) are
   `CustomEvent`s too, so `set_handler::<KeyEvent, _>` gives one widget its own `on_key` (Python's assigned
   `widget.on_key`, what a markup `on_key:` line compiles to); `offer_key`/`offer_mouse` try it before the method.
 - Focus, mounting and modals live on the `Tree`, where Python keeps them on the `Application`: a widget reaches only the
@@ -202,7 +202,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `accepts_focus` is a fact about the kind of control, and each binds `base.shortcut_text` -- Python's overridable
   `caption` property, renamed because `Button` has a child whose id is `caption`), `Cluster` Rust only and derived from
   `Control`, `CheckBoxes`/`RadioButtons` Rust only and derived from `Cluster`. A Rust-only base needs only `build(tree,
-  id, geometry)`. `Control` holds `disabled` (a state; `can_focus` is bound to `accepts_focus && !disabled`),
+  id, geometry)`. `Control` binds `can_focus` to `accepts_focus && !inert` (`disabled` is the geometry's since `026ab9eac`), holds
   `shortcut_text`, the `shortcut` computed from `parse_shortcut` (`~A~`, `~~`), `shortcut_match`, and focuses on a left
   press without claiming it (`press_focus`). `Label::selected` is a bound `Reactive` registered as the `selected` state
   (a state must be a `Reactive`). `Button`, `Dialog` and `Label` compose `StaticText` (plain text, `wrap`,
@@ -394,6 +394,23 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `generator::MARKER` and that it did not write this time, and the directories that leaves empty; never a foreign
   file, and never inside a nested directory another call marked as its own `out` (`build::OUT_MARKER`,
   `.navml-out`: navml generates its fixtures into `out/tests`).
+- `:not()` and hover (Python's `026ab9eac`): a `Compound` carries `negated` (a `:not(..)` before the `::part`, matched
+  against the widget) and `part_negated` (after it: classes and states of the part only); `Compound::specificity`
+  adds the argument's, as CSS, and `Compound::state_names` includes negated states, so `Stylesheet::state_names`
+  (the part cache's key) does. The hand parser refuses what Python's patterns do, in its words: a combinator,
+  whitespace or a comma inside, a part inside, a type or name after a part, an empty or a nested `:not`.
+  `disabled` moved from navml's `Control` onto every **`Geometry`**, beside three computeds: `inert` (disabled here
+  or above -- what `focus`, `focusable`, `focus_path`, the mouse hit test and every control's input ask),
+  `focus_within` and `hovered`. All four are built-in states like `:focused` (nav's sheet now says `Button:inert`).
+  `focus_within`/`hovered` cannot hold the tree, so every geometry is made with the tree's shared cells
+  (`TreeCells`: sheet, glyphs, and the focused and hovered widgets' *geometries*, which `set_focused`/`set_hovered`
+  write) and walks `parent` from there, telling itself apart by its `x` handle -- reactive, so a reparenting
+  re-answers. **`Tree::hovered`/`set_hovered`** (Python's `Application.hovered`; the tree's, as the focus is),
+  cleared when the hovered widget is removed; `Tree::widget_at(id, x, y)` is the hit test as a question. The terminal
+  asks for mode 1003 (`MOUSE_ON`); the application turns a plain motion (`Move` with `MouseButton::None`, crossterm's
+  `Moved`) into a hover move before `on_event` and offers it to nobody, a press moves the hover too, the modal
+  confines it, and a captured mouse leaves it alone. Any reactive write marks the tree dirty, so a hover restyle
+  repaints untold.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -405,8 +422,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `ecd4ddc53` "Widget gruoping". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
-root, and `cargo test` always runs a package's tests from that package's directory.) Next: `026ab9eac` ":not() and :hover styles".
+Last ported Python commit: `026ab9eac` ":not() and :hover styles". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
+root, and `cargo test` always runs a package's tests from that package's directory.) Next: `2fe84d300` "Commands".
 
 ## Commands
 

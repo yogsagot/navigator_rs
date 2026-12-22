@@ -138,7 +138,7 @@ impl Cluster {
 
     /// A cluster answers to every letter any of its items marks.
     pub fn shortcut_match(&self, letter: &str) -> bool {
-        if self.disabled.get() || !self.geometry.visible.get() {
+        if self.geometry.inert.get() || !self.geometry.visible.get() {
             return false;
         }
         let letter = letter.to_lowercase();
@@ -160,7 +160,7 @@ impl Cluster {
     /// Up and down move, Space toggles.  What a derived widget's own `on_key`
     /// builds on.
     pub fn take_key(&self, event: &KeyEvent) -> bool {
-        if self.disabled.get() || self.items.with(|items| items.is_empty()) {
+        if self.geometry.inert.get() || self.items.with(|items| items.is_empty()) {
             return false;
         }
         if event.key == "up" {
@@ -179,7 +179,7 @@ impl Cluster {
         self.base.press_focus(id, tree, event);
         if event.action != MouseAction::Press
             || event.button != MouseButton::Left
-            || self.disabled.get()
+            || self.geometry.inert.get()
         {
             return false;
         }

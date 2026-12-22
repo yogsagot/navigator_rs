@@ -1458,3 +1458,154 @@ fn a_double_click_outside_a_modal_reaches_nothing() {
     run_app(&mut app, vec![inside]).unwrap();
     assert_eq!(clickable(&app.context.tree, dialog).doubles, ["dialog"]);
 }
+
+// -- focus_within, inert and the hit test ----------------------------------
+
+#[test]
+fn focus_within_holds_for_the_focused_widget_and_its_ancestors() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let boxed = tree.insert_child(root, Container, Frame::default());
+    let inner = tree.insert_child(boxed, Container, Frame::default());
+    let other = tree.insert_child(root, Container, Frame::default());
+    tree.set_root(Some(root));
+    focusable(&tree, &[inner, other]);
+    let within = |tree: &Tree, id: WidgetId| tree.geometry(id).focus_within.get();
+    assert!(!within(&tree, boxed));
+    tree.focus(inner);
+    assert_eq!(
+        (
+            within(&tree, root),
+            within(&tree, boxed),
+            within(&tree, inner)
+        ),
+        (true, true, true)
+    );
+    assert!(!within(&tree, other));
+    tree.focus(other);
+    assert_eq!((within(&tree, boxed), within(&tree, other)), (false, true));
+    tree.set_focused(None);
+    assert!(!within(&tree, root));
+}
+
+#[test]
+fn focus_within_follows_a_reparented_focus() {
+    let (mut tree, _, children) = mounted(2);
+    let (left, right) = (children[0], children[1]);
+    let widget = tree.insert_child(left, Container, Frame::default());
+    focusable(&tree, &[widget]);
+    tree.focus(widget);
+    let within = |tree: &Tree| {
+        (
+            tree.geometry(left).focus_within.get(),
+            tree.geometry(right).focus_within.get(),
+        )
+    };
+    assert_eq!(within(&tree), (true, false));
+    // Moving a widget removes it first, which lets go of the focus -- so the
+    // move is followed by taking it back, and the answer follows the parent.
+    tree.add(right, widget);
+    assert_eq!(within(&tree), (false, false));
+    tree.focus(widget);
+    assert_eq!(within(&tree), (false, true));
+}
+
+#[test]
+fn focus_within_is_a_stylesheet_state() {
+    let mut tree = Tree::new();
+    tree.set_stylesheet(parse("Widget:focus_within { bold: true }").unwrap());
+    let root = tree.insert(Container, Frame::default());
+    let boxed = tree.insert_child(root, Container, Frame::default());
+    let inner = tree.insert_child(boxed, Container, Frame::default());
+    tree.set_root(Some(root));
+    focusable(&tree, &[inner]);
+    assert!(!tree.geometry(boxed).style.get().bold);
+    tree.focus(inner);
+    assert!(tree.geometry(boxed).style.get().bold);
+}
+
+#[test]
+fn disabling_a_container_makes_its_subtree_inert() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let boxed = tree.insert_child(root, Container, Frame::default());
+    let inner = tree.insert_child(boxed, Container, Frame::default());
+    let inert = |tree: &Tree| {
+        (
+            tree.geometry(boxed).inert.get(),
+            tree.geometry(inner).inert.get(),
+        )
+    };
+    tree.geometry(inner).disabled.set(true);
+    assert_eq!(inert(&tree), (false, true));
+    tree.geometry(boxed).disabled.set(true);
+    assert_eq!(inert(&tree), (true, true));
+    tree.geometry(boxed).disabled.set(false);
+    // Re-enabling the container hands back the child's own flag, untouched.
+    assert_eq!(inert(&tree), (false, true));
+    tree.geometry(inner).disabled.set(false);
+    assert!(!tree.geometry(inner).inert.get());
+}
+
+#[test]
+fn an_inert_subtree_leaves_the_tab_order_and_refuses_focus() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, Frame::default());
+    let first = tree.insert_child(root, Container, Frame::default());
+    let boxed = tree.insert_child(root, Container, Frame::default());
+    let inner = tree.insert_child(boxed, Container, Frame::default());
+    tree.set_root(Some(root));
+    focusable(&tree, &[first, inner]);
+    tree.geometry(boxed).disabled.set(true);
+    assert_eq!(tree.focusable(root), [first]);
+    assert!(!tree.focus(inner));
+    tree.geometry(boxed).disabled.set(false);
+    assert_eq!(tree.focusable(root), [first, inner]);
+}
+
+/// Decided at delivery, the way visibility is: disabling the container does
+/// not move the focus, it stops the keys arriving.
+#[test]
+fn keys_are_not_delivered_into_an_inert_subtree() {
+    let mut tree = Tree::new();
+    let root = tree.insert(RecordingWidget::default(), Frame::default());
+    let boxed = tree.insert_child(root, RecordingWidget::default(), Frame::default());
+    let inner = tree.insert_child(boxed, RecordingWidget::default(), Frame::default());
+    tree.set_root(Some(root));
+    focusable(&tree, &[inner]);
+    tree.focus(inner);
+    tree.geometry(boxed).disabled.set(true);
+    assert_eq!(tree.focused(), Some(inner));
+    awaited(tree.dispatch_key(root, &KeyEvent::new("a")));
+    assert!(recording(&tree, inner).keys.is_empty());
+    assert!(recording(&tree, boxed).keys.is_empty());
+    assert_eq!(recording(&tree, root).keys, ["a"]);
+}
+
+#[test]
+fn a_click_passes_over_an_inert_child() {
+    let mut tree = Tree::new();
+    let root = tree.insert(RecordingWidget::default(), frame(0, 0, 10, 4));
+    let child = tree.insert_child(root, RecordingWidget::default(), frame(0, 0, 10, 4));
+    tree.geometry(child).disabled.set(true);
+    awaited(tree.dispatch_mouse(root, &click(2, 1)));
+    assert!(recording(&tree, child).mice.is_empty());
+    assert_eq!(recording(&tree, root).mice, [(2, 1)]);
+}
+
+#[test]
+fn widget_at_answers_the_innermost_visible_widget() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Container, frame(0, 0, 20, 10));
+    let lower = tree.insert_child(root, Container, frame(0, 0, 10, 10));
+    let upper = tree.insert_child(root, Container, frame(5, 0, 10, 10));
+    let inner = tree.insert_child(upper, Container, frame(1, 1, 2, 2));
+    assert_eq!(tree.widget_at(root, 2, 2), Some(lower));
+    assert_eq!(tree.widget_at(root, 5, 0), Some(upper)); // the topmost of two overlapping
+    assert_eq!(tree.widget_at(root, 6, 1), Some(inner)); // upper's (1, 1), in root's frame
+    assert_eq!(tree.widget_at(root, 25, 2), None);
+    tree.geometry(upper).visible.set(false);
+    assert_eq!(tree.widget_at(root, 6, 1), Some(lower));
+    tree.geometry(lower).disabled.set(true);
+    assert_eq!(tree.widget_at(root, 6, 1), Some(root));
+}

@@ -148,6 +148,30 @@ pub struct Geometry {
     /// it reaches nothing.  Read when the widget is mounted, because that is
     /// when the tree is told -- a dialog says it before it is opened.
     pub modal: Reactive<bool>,
+    /// Refused input, painted greyed, and out of the tab order -- together
+    /// with everything beneath it, which is [`Geometry::inert`].  This is the
+    /// flag anybody sets; `inert` is what anybody asks.  Spelled positively
+    /// as `disabled` rather than `enabled` because it is the one that gets
+    /// set: a widget is enabled by saying nothing.  A stylesheet state.
+    pub disabled: Reactive<bool>,
+    /// Whether this widget or any ancestor is [`Geometry::disabled`] --
+    /// HTML's word for a subtree that takes no input.  Disabling a container
+    /// disables what it holds without anybody walking it, and re-enabling it
+    /// gives back exactly the flags the children had of their own.  Asked at
+    /// delivery, the way `visible` is, so nothing chases the focus out of a
+    /// subtree that has just been disabled: it stops being delivered to.  A
+    /// stylesheet state.
+    pub inert: Computed<bool>,
+    /// Whether the focused widget is this one or somewhere beneath it: CSS's
+    /// `:focus-within`, spelled as the state it is (`Widget:focus_within`).
+    /// What lets a frame light up while any control inside it has the
+    /// keyboard, which `:focused` alone says of one widget.
+    pub focus_within: Computed<bool>,
+    /// Whether the mouse pointer is over this widget or anything in it -- an
+    /// ancestor of the widget under the pointer is under it too, as in CSS.
+    /// Read off [`Tree::hovered`], which the application moves on every
+    /// report of the pointer's position.  A stylesheet state.
+    pub hovered: Computed<bool>,
     /// Whether the tree sends keys here; see [`Geometry::is_focused`].
     /// Written only by the tree, which moves it with the focus.
     focused: Reactive<bool>,
@@ -220,6 +244,10 @@ pub struct StyleTarget {
     classes: Reactive<BTreeSet<String>>,
     states: Reactive<Vec<(String, Reactive<bool>)>>,
     focused: Reactive<bool>,
+    disabled: Reactive<bool>,
+    inert: Computed<bool>,
+    focus_within: Computed<bool>,
+    hovered: Computed<bool>,
     parent: Reactive<Option<Geometry>>,
 }
 
@@ -239,12 +267,18 @@ impl Stylable for StyleTarget {
     }
 
     /// Only a registered state matches, and a registered state is reactive:
-    /// so a state that matches also restyles when it flips.  `focused` is
-    /// every widget's without registering it, as Python's computed matched
-    /// through the same lookup as any other attribute.
+    /// so a state that matches also restyles when it flips.  `focused`,
+    /// `disabled`, `inert`, `focus_within` and `hovered` are every widget's
+    /// without registering them, as Python's attributes matched through the
+    /// same lookup as any other.
     fn state(&self, state: &str) -> bool {
-        if state == "focused" {
-            return self.focused.get();
+        match state {
+            "focused" => return self.focused.get(),
+            "disabled" => return self.disabled.get(),
+            "inert" => return self.inert.get(),
+            "focus_within" => return self.focus_within.get(),
+            "hovered" => return self.hovered.get(),
+            _ => {}
         }
         let found = self.states.with(|states| {
             states
@@ -282,6 +316,41 @@ impl Stylable for Geometry {
     }
 }
 
+/// Whether the widget whose `x` cell is `own` is `start` or one of its
+/// ancestors -- read reactively, so a reparenting re-answers it.
+fn holds(own: Reactive<i32>, start: Option<Geometry>) -> bool {
+    let mut current = start;
+    while let Some(geometry) = current {
+        if geometry.x == own {
+            return true;
+        }
+        current = geometry.parent.get();
+    }
+    false
+}
+
+/// What every widget of one tree shares: the tree's sheet and glyph tier, and
+/// where its keyboard and its pointer are, which `focus_within` and `hovered`
+/// are read off.  A geometry made outside a tree gets cells of its own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TreeCells {
+    stylesheet: Reactive<Rc<Stylesheet>>,
+    glyphs: Reactive<u8>,
+    focused: Reactive<Option<Geometry>>,
+    hovered: Reactive<Option<Geometry>>,
+}
+
+impl Default for TreeCells {
+    fn default() -> TreeCells {
+        TreeCells {
+            stylesheet: stylesheet_value(Stylesheet::default()),
+            glyphs: Reactive::new(GLYPHS_UNICODE).named("Widget.glyphs"),
+            focused: Reactive::new(None).named("Tree.focused_geometry"),
+            hovered: Reactive::new(None).named("Tree.hovered_geometry"),
+        }
+    }
+}
+
 /// Resolves the parts a widget paints itself, memoising for as long as it
 /// lives -- which is until the sheet or the widget's own style changes.
 struct PartResolver {
@@ -295,22 +364,21 @@ impl Geometry {
     /// Observable values starting from `frame`, without a parent and with a
     /// stylesheet of its own that says nothing.
     pub fn new(frame: Frame) -> Geometry {
-        Geometry::with_stylesheet(
-            frame,
-            stylesheet_value(Stylesheet::default()),
-            Reactive::new(GLYPHS_UNICODE).named("Widget.glyphs"),
-        )
+        Geometry::in_tree(frame, TreeCells::default())
     }
 
-    /// Observable values starting from `frame`, resolving against
-    /// `tree_stylesheet` unless a sheet nearer to the widget says otherwise
-    /// -- which is how a [`Tree`] hands every widget its sheet -- and drawing
-    /// with what `tree_glyphs` admits to.
-    pub fn with_stylesheet(
-        frame: Frame,
-        tree_stylesheet: Reactive<Rc<Stylesheet>>,
-        tree_glyphs: Reactive<u8>,
-    ) -> Geometry {
+    /// Observable values starting from `frame`, resolving against the tree's
+    /// stylesheet unless a sheet nearer to the widget says otherwise -- which
+    /// is how a [`Tree`] hands every widget its sheet -- drawing with what
+    /// its glyph tier admits to, and asking it where the keyboard and the
+    /// pointer are.
+    pub(crate) fn in_tree(frame: Frame, cells: TreeCells) -> Geometry {
+        let TreeCells {
+            stylesheet: tree_stylesheet,
+            glyphs: tree_glyphs,
+            focused: tree_focused,
+            hovered: tree_hovered,
+        } = cells;
         let parent = Reactive::new(None::<Geometry>).named("Widget.parent");
         let brought_stylesheet =
             Reactive::with_equal(None::<Rc<Stylesheet>>, |old, new| match (old, new) {
@@ -338,12 +406,27 @@ impl Geometry {
             Declarations::from(frame.style)
         };
         let inline_style = Reactive::new(inline).named("Widget.inline_style");
+        let x = Reactive::new(frame.x).named("Widget.x");
+        let disabled = Reactive::new(false).named("Widget.disabled");
+        let inert = Computed::new(move || {
+            disabled.get() || parent.get().is_some_and(|parent| parent.inert.get())
+        })
+        .named("Widget.inert");
+        // This widget is told apart from the others by its `x` cell, the one
+        // handle that exists before the geometry does.
+        let focus_within =
+            Computed::new(move || holds(x, tree_focused.get())).named("Widget.focus_within");
+        let hovered = Computed::new(move || holds(x, tree_hovered.get())).named("Widget.hovered");
         let target = StyleTarget {
             type_names: Reactive::new(Vec::new()).named("Widget.type_names"),
             name: Reactive::new(String::new()).named("Widget.name"),
             classes: Reactive::new(BTreeSet::new()).named("Widget.classes"),
             states: Reactive::new(Vec::new()).named("Widget.states"),
             focused: Reactive::new(false).named("Widget.focused"),
+            disabled,
+            inert,
+            focus_within,
+            hovered,
             parent,
         };
         let style_declarations = Computed::new(move || {
@@ -377,13 +460,17 @@ impl Geometry {
         )
         .named("Widget.part_styles");
         Geometry {
-            x: Reactive::new(frame.x).named("Widget.x"),
+            x,
             y: Reactive::new(frame.y).named("Widget.y"),
             width: Reactive::new(frame.width).named("Widget.width"),
             height: Reactive::new(frame.height).named("Widget.height"),
             visible: Reactive::new(frame.visible).named("Widget.visible"),
             can_focus: Reactive::new(false).named("Widget.can_focus"),
             modal: Reactive::new(false).named("Widget.modal"),
+            disabled,
+            inert,
+            focus_within,
+            hovered,
             focused: target.focused,
             parent,
             name: target.name,
@@ -422,6 +509,10 @@ impl Geometry {
             classes: self.classes,
             states: self.states,
             focused: self.focused,
+            disabled: self.disabled,
+            inert: self.inert,
+            focus_within: self.focus_within,
+            hovered: self.hovered,
             parent: self.parent,
         }
     }
@@ -679,6 +770,10 @@ impl Geometry {
         self.visible.dispose();
         self.can_focus.dispose();
         self.modal.dispose();
+        self.hovered.dispose();
+        self.focus_within.dispose();
+        self.inert.dispose();
+        self.disabled.dispose();
         self.focused.dispose();
         self.parent.dispose();
         self.name.dispose();
@@ -734,6 +829,10 @@ pub const GEOMETRY_FIELDS: &[GeometryField] = &[
     GeometryField::reactive("visible", "bool"),
     GeometryField::reactive("can_focus", "bool"),
     GeometryField::reactive("modal", "bool"),
+    GeometryField::reactive("disabled", "bool"),
+    GeometryField::computed("inert", "bool"),
+    GeometryField::computed("focus_within", "bool"),
+    GeometryField::computed("hovered", "bool"),
     GeometryField::reactive(
         "parent",
         "::std::option::Option<::navkit::widget::Geometry>",
@@ -1150,6 +1249,12 @@ pub struct Tree {
     /// The widget keys are sent to, or `None` while nothing holds the
     /// keyboard.  Observable, as Python's `Application.focused` is.
     focused: Reactive<Option<WidgetId>>,
+    /// The innermost widget under the mouse pointer; see [`Tree::hovered`].
+    hovered: Reactive<Option<WidgetId>>,
+    /// The geometries of the focused and the hovered widget, which every
+    /// widget's `focus_within` and `hovered` are read off.
+    focused_geometry: Reactive<Option<Geometry>>,
+    hovered_geometry: Reactive<Option<Geometry>>,
     /// Modal widgets, innermost last, each with whatever held the focus when
     /// it took over.  Maintained by the mount walks.
     modals: Vec<(WidgetId, Option<WidgetId>)>,
@@ -1181,6 +1286,9 @@ impl Default for Tree {
             unclaimed: Vec::new(),
             soon: Vec::new(),
             focused,
+            hovered: Reactive::new(None).named("Tree.hovered"),
+            focused_geometry: Reactive::new(None).named("Tree.focused_geometry"),
+            hovered_geometry: Reactive::new(None).named("Tree.hovered_geometry"),
             modals: Vec::new(),
             modal_changes: 0,
             mouse_capture: None,
@@ -1195,6 +1303,16 @@ impl Default for Tree {
 impl Tree {
     pub fn new() -> Tree {
         Tree::default()
+    }
+
+    /// What every widget made in this tree shares with it.
+    fn cells(&self) -> TreeCells {
+        TreeCells {
+            stylesheet: self.stylesheet,
+            glyphs: self.glyphs,
+            focused: self.focused_geometry,
+            hovered: self.hovered_geometry,
+        }
     }
 
     // -- style --------------------------------------------------------------
@@ -1232,7 +1350,7 @@ impl Tree {
         frame: Frame,
         make: impl FnOnce(Geometry) -> W,
     ) -> WidgetId {
-        let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
+        let geometry = Geometry::in_tree(frame, self.cells());
         let widget = make(geometry);
         geometry.set_type_names(widget.type_names());
         geometry.set_parts(parts_of(&widget));
@@ -1255,7 +1373,7 @@ impl Tree {
         frame: Frame,
         build: impl FnOnce(&mut Tree, WidgetId, Geometry) -> W,
     ) -> WidgetId {
-        let geometry = Geometry::with_stylesheet(frame, self.stylesheet, self.glyphs);
+        let geometry = Geometry::in_tree(frame, self.cells());
         let id = self.nodes.insert(Node::new(geometry, None));
         let widget = build(self, id, geometry);
         geometry.set_type_names(widget.type_names());
@@ -1323,6 +1441,9 @@ impl Tree {
         // being removed from.
         if self.holds(child, self.focused.get_untracked()) {
             self.set_focused(None);
+        }
+        if self.holds(child, self.hovered.get_untracked()) {
+            self.set_hovered(None);
         }
         self.unmount(child);
         let children = &mut self.nodes[parent].children;
@@ -2172,12 +2293,63 @@ impl Tree {
             node.geometry.focused.set(true);
         }
         self.focused.set(id);
+        self.focused_geometry.set(
+            id.and_then(|id| self.nodes.get(id))
+                .map(|node| node.geometry),
+        );
+    }
+
+    // -- hover --------------------------------------------------------------
+
+    /// The innermost widget under the mouse pointer, or `None`.  Moved by
+    /// the application on every report of the pointer's position -- a plain
+    /// motion, which reaches no widget, and a press -- so
+    /// [`Geometry::hovered`] and the `:hovered` state follow it the way
+    /// `:focused` follows the keyboard.  Kept on the tree, where Python keeps
+    /// it on the application, for the reason the focus is.
+    pub fn hovered(&self) -> Option<WidgetId> {
+        self.hovered.get()
+    }
+
+    /// Point the hover at `id`, or at nothing.  Unpoliced, as
+    /// [`Tree::set_focused`] is.
+    pub fn set_hovered(&self, id: Option<WidgetId>) {
+        if self.hovered.get_untracked() == id {
+            return;
+        }
+        self.hovered.set(id);
+        self.hovered_geometry.set(
+            id.and_then(|id| self.nodes.get(id))
+                .map(|node| node.geometry),
+        );
+    }
+
+    /// The innermost widget at `x`, `y` -- in the coordinates of `id`'s
+    /// parent, the ones its own `x` and `y` are in.
+    ///
+    /// The hit test [`Tree::dispatch_mouse`] makes, as a question rather than
+    /// a delivery: topmost child first, skipping what is invisible or
+    /// [`Geometry::inert`], and answering `id` itself when no child is
+    /// there.  `None` if the point is not inside `id` at all.
+    pub fn widget_at(&self, id: WidgetId, x: i32, y: i32) -> Option<WidgetId> {
+        let node = &self.nodes[id];
+        let frame = node.geometry.frame();
+        if !frame.visible || node.geometry.inert.get_untracked() || !frame.contains(x, y) {
+            return None;
+        }
+        let (x, y) = (x - frame.x, y - frame.y);
+        node.children
+            .iter()
+            .rev()
+            .find_map(|&child| self.widget_at(child, x, y))
+            .or(Some(id))
     }
 
     /// Give `id` the keyboard.  False if it cannot have it.
     ///
-    /// It must be [`Geometry::can_focus`], visible, under the root, and
-    /// inside the active modal if there is one.  Under the root rather than
+    /// It must be [`Geometry::can_focus`], visible, not
+    /// [`Geometry::inert`], under the root, and inside the active modal if
+    /// there is one.  Under the root rather than
     /// mounted, as Python asks for an application rather than the flag: a
     /// mount handler runs before its children are mounted, and may focus
     /// one of them.  Whether it is *reachable* -- inside a
@@ -2189,6 +2361,7 @@ impl Tree {
         if !self.root.is_some_and(|root| self.holds(root, Some(id)))
             || !node.geometry.can_focus.get_untracked()
             || !node.geometry.visible.get_untracked()
+            || node.geometry.inert.get_untracked()
         {
             return false;
         }
@@ -2218,7 +2391,7 @@ impl Tree {
 
     fn collect_focusable(&self, id: WidgetId, order: &mut Vec<WidgetId>) {
         let node = &self.nodes[id];
-        if !node.geometry.visible.get_untracked() {
+        if !node.geometry.visible.get_untracked() || node.geometry.inert.get_untracked() {
             return;
         }
         if node.geometry.can_focus.get_untracked() {
@@ -2262,8 +2435,8 @@ impl Tree {
 
     /// The focused widget and its ancestors up to `scope`, innermost first.
     ///
-    /// Empty if the focus is outside `scope` or behind something invisible,
-    /// which is the eligibility test [`Tree::dispatch_key`] makes at delivery
+    /// Empty if the focus is outside `scope` or behind something invisible
+    /// or [`Geometry::inert`], which is the eligibility test [`Tree::dispatch_key`] makes at delivery
     /// time rather than when the focus was set.
     pub fn focus_path(&self, scope: WidgetId) -> Vec<WidgetId> {
         let mut path = Vec::new();
@@ -2272,7 +2445,7 @@ impl Tree {
             let Some(node) = self.nodes.get(id) else {
                 return Vec::new();
             };
-            if !node.geometry.visible.get_untracked() {
+            if !node.geometry.visible.get_untracked() || node.geometry.inert.get_untracked() {
                 return Vec::new();
             }
             path.push(id);
@@ -2334,8 +2507,10 @@ impl Tree {
                 return true;
             }
             for child in self.nodes[id].children.clone().into_iter().rev() {
-                let frame = self.nodes[child].geometry.frame();
+                let child_geometry = self.nodes[child].geometry;
+                let frame = child_geometry.frame();
                 if frame.visible
+                    && !child_geometry.inert.get_untracked()
                     && frame.contains(local.mouse().x, local.mouse().y)
                     && self.dispatch_mouse(child, &local).await
                 {
@@ -2475,6 +2650,10 @@ mod tests {
             visible,
             can_focus,
             modal,
+            disabled,
+            inert,
+            focus_within,
+            hovered,
             focused: _,
             parent,
             name,
@@ -2499,6 +2678,10 @@ mod tests {
             ("visible", std::any::type_name_of_val(&visible)),
             ("can_focus", std::any::type_name_of_val(&can_focus)),
             ("modal", std::any::type_name_of_val(&modal)),
+            ("disabled", std::any::type_name_of_val(&disabled)),
+            ("inert", std::any::type_name_of_val(&inert)),
+            ("focus_within", std::any::type_name_of_val(&focus_within)),
+            ("hovered", std::any::type_name_of_val(&hovered)),
             ("parent", std::any::type_name_of_val(&parent)),
             ("name", std::any::type_name_of_val(&name)),
             ("classes", std::any::type_name_of_val(&classes)),

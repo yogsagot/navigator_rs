@@ -191,7 +191,7 @@ impl ListViewer {
         ListViewer { markup, selected }
     }
 
-    /// The base every control shares: `disabled`, the shortcut.
+    /// The base every control shares: the tab order, the shortcut.
     pub fn control(&self) -> &Control {
         &self.markup.base
     }
@@ -264,7 +264,7 @@ impl ListViewer {
 
     /// The list's keys.  Enter asks the embedder to choose.
     pub fn take_key(&self, event: &KeyEvent) -> ListKey {
-        if self.control().disabled.get() {
+        if self.control().geometry.inert.get() {
             return ListKey::Declined;
         }
         let count = self.items.with(Vec::len) as i32;
@@ -284,7 +284,7 @@ impl ListViewer {
     /// The press: take the keyboard, then the wheel or the row under it.
     pub fn take_press(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) -> bool {
         self.control().press_focus(id, tree, event);
-        if self.control().disabled.get() {
+        if self.control().geometry.inert.get() {
             return false;
         }
         if event.is_wheel() {

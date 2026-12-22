@@ -1227,3 +1227,154 @@ fn call_every_refuses_a_zero_interval() {
     let tree = Tree::new();
     tree.call_every(Duration::ZERO, ticking(|| {}));
 }
+
+// -- hover ---------------------------------------------------------------------
+
+/// What mode 1003 reports for the pointer moving with no button held.
+fn motion(x: i32, y: i32) -> MouseClickEvent {
+    MouseClickEvent {
+        x,
+        y,
+        button: MouseButton::None,
+        action: MouseAction::Move,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+}
+
+/// A root and two 20x10 widgets side by side under it, `right` made modal
+/// if asked, on a running application's tree.
+fn hover_tree<H: Hooks>(
+    hooks: H,
+    terminal: &FakeTerminal,
+    right_is_modal: bool,
+) -> (Application<H>, WidgetId, WidgetId, WidgetId) {
+    let (mut app, root) = application(hooks, RecordingWidget::default(), terminal);
+    let tree = &mut app.context.tree;
+    let left = tree.insert(
+        RecordingWidget::default(),
+        Frame {
+            width: 20,
+            height: 10,
+            ..Frame::default()
+        },
+    );
+    let right = tree.insert(
+        RecordingWidget::default(),
+        Frame {
+            x: 20,
+            width: 20,
+            height: 10,
+            ..Frame::default()
+        },
+    );
+    tree.geometry(right).modal.set(right_is_modal);
+    tree.add(root, left);
+    tree.add(root, right);
+    (app, root, left, right)
+}
+
+/// What [`hovers_after`] records: the hovered widget after each motion.
+type Hovers = Arc<Mutex<Vec<Option<WidgetId>>>>;
+
+/// Each hover read in turn by a closure the loop runs.
+fn hovers_after(events: &[MouseClickEvent]) -> (Vec<Action>, Hovers) {
+    let hovered = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = Vec::new();
+    for &event in events {
+        actions.push(event.into());
+        let hovered = hovered.clone();
+        actions.push(Action::call(move |context| {
+            hovered.lock().unwrap().push(context.tree.hovered());
+        }));
+    }
+    (actions, hovered)
+}
+
+#[test]
+fn the_terminal_asks_for_plain_motion() {
+    use navkit::terminal::{MOUSE_OFF, MOUSE_ON};
+    assert!(MOUSE_ON.contains("\x1b[?1003h"));
+    assert!(MOUSE_OFF.contains("\x1b[?1003l"));
+}
+
+#[test]
+fn plain_motion_moves_the_hover_and_reaches_nobody() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root, left, right) = hover_tree(Watching::default(), &terminal, false);
+    let (actions, hovered) = hovers_after(&[motion(3, 3), motion(25, 3)]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*hovered.lock().unwrap(), [Some(left), Some(right)]);
+    let is_hovered = |id| app.context.tree.geometry(id).hovered.get();
+    assert_eq!(
+        (is_hovered(left), is_hovered(right), is_hovered(root)),
+        (false, true, true)
+    );
+    assert!(!app.hooks.seen.contains(&"MouseClick".to_string()));
+    for id in [root, left, right] {
+        assert!(recording(&app, id).mice.is_empty());
+    }
+}
+
+#[test]
+fn a_drag_is_still_delivered() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, left, _) = hover_tree(NoHooks, &terminal, false);
+    let drag = MouseClickEvent {
+        button: MouseButton::Left,
+        ..motion(3, 3)
+    };
+    run_app(&mut app, vec![drag.into()]).unwrap();
+    assert_eq!(recording(&app, left).mice, [(3, 3)]);
+}
+
+#[test]
+fn a_press_moves_the_hover_too() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, _, right) = hover_tree(NoHooks, &terminal, false);
+    let press = MouseClickEvent {
+        button: MouseButton::Left,
+        action: MouseAction::Press,
+        ..motion(25, 3)
+    };
+    run_app(&mut app, vec![press.into()]).unwrap();
+    assert_eq!(app.context.tree.hovered(), Some(right));
+}
+
+#[test]
+fn a_modal_confines_the_hover() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _, _, right) = hover_tree(NoHooks, &terminal, true);
+    let (actions, hovered) = hovers_after(&[motion(3, 3), motion(25, 3)]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*hovered.lock().unwrap(), [None, Some(right)]);
+}
+
+#[test]
+fn removing_the_hovered_widget_clears_the_hover() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root, left, _) = hover_tree(NoHooks, &terminal, false);
+    app.context.tree.set_hovered(Some(left));
+    app.context.tree.remove(root, left);
+    assert_eq!(app.context.tree.hovered(), None);
+}
+
+#[test]
+fn hovered_is_a_stylesheet_state_and_repaints() {
+    let terminal = FakeTerminal::default();
+    let (app, _, _, _) = hover_tree(NoHooks, &terminal, false);
+    let mut app =
+        app.with_stylesheet(parse("RecordingWidget RecordingWidget:hovered { bg: red }").unwrap());
+    let tree = &app.context.tree;
+    let root = tree.root().unwrap();
+    let (left, right) = (tree.children(root)[0], tree.children(root)[1]);
+    run_app(&mut app, vec![motion(3, 3).into()]).unwrap();
+    assert_eq!(
+        app.context.tree.frame(left).style.bg,
+        Some(navkit::style::Color::Indexed(1))
+    );
+    assert_eq!(app.context.tree.frame(right).style.bg, None);
+    // The frame after the motion carries the colour: no second event needed.
+    assert!(terminal.state().frames.last().unwrap().contains("41m"));
+}
