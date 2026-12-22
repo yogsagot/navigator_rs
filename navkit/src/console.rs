@@ -212,6 +212,13 @@ impl ConsoleScreen {
         self.is_synced = false;
     }
 
+    /// The rows on view as text, top to bottom: pyte's `screen.display`,
+    /// without the blanks a row is padded with on the right.
+    pub fn display(&self) -> Vec<String> {
+        let screen = self.parser.screen();
+        screen.rows(0, screen.size().1.get()).collect()
+    }
+
     // -- scrollback -----------------------------------------------------------
 
     /// How many lines one page of scrolling moves.

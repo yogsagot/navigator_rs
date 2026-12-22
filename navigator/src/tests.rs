@@ -19,7 +19,7 @@ use navkit::screen::char_width;
 use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
 use navkit::terminal::{SHOW_CURSOR, encode_key};
-use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, settle};
+use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, run_app_settling, settle};
 use navkit::widget::{BORDER, Geometry};
 use navkit::{
     Application, Event, Frame, Handled, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree,
@@ -43,6 +43,7 @@ use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::clock::Clock;
+use crate::widgets::command_line::CommandLine;
 use crate::widgets::console::Console;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::{count_files, files_line};
@@ -417,7 +418,8 @@ fn manager_layout_splits_the_screen() {
     assert_eq!((right.x, right.width), (40, 40));
     assert_eq!(tree.frame(shell.menu).y, 0);
     assert_eq!(tree.frame(shell.keybar).y, 23);
-    assert_eq!((left.height, right.height), (22, 22));
+    assert_eq!(tree.frame(shell.command_line).y, 22);
+    assert_eq!((left.height, right.height), (21, 21));
 }
 
 #[test]
@@ -443,8 +445,10 @@ fn the_panels_follow_the_desktop_without_a_layout_method() {
         (tree.frame(manager.left).width, tree.frame(manager.right).x),
         (60, 60)
     );
-    assert_eq!(tree.frame(manager.left).height, 38);
+    assert_eq!(tree.frame(manager.left).height, 37);
     assert_eq!(tree.frame(shell.keybar).y, 39);
+    let line = tree.frame(shell.command_line);
+    assert_eq!((line.y, line.width), (38, 120));
 }
 
 // -- the screen is markup ----------------------------------------------------
@@ -478,9 +482,10 @@ fn the_geometry_in_the_document_is_what_places_the_children() {
     assert!(!tree.geometry(manager).width.is_bound());
     assert_eq!((left.width.get(), right.x.get()), (50, 50));
     let console = tree.geometry(shell.console);
-    assert_eq!((console.y.get(), console.height.get()), (1, 28));
+    assert_eq!((console.y.get(), console.height.get()), (1, 27));
     let (keybar, desktop) = (tree.geometry(shell.keybar), tree.geometry(shell.desktop));
-    assert_eq!((keybar.y.get(), desktop.height.get()), (29, 28));
+    assert_eq!((keybar.y.get(), desktop.height.get()), (29, 27));
+    assert_eq!(tree.geometry(shell.command_line).y.get(), 28);
 }
 
 #[test]
@@ -497,7 +502,7 @@ fn the_file_manager_opens_zoomed_on_the_desktop() {
     let frame = tree.frame(manager);
     assert_eq!(
         (frame.x, frame.y, frame.width, frame.height),
-        (0, 0, 80, 22)
+        (0, 0, 80, 21)
     );
 }
 
@@ -1155,6 +1160,13 @@ fn console(app: &Application<Navigator>) -> &Console {
     app.context.tree.get::<Console>(shell(app).console).unwrap()
 }
 
+fn command_line(app: &Application<Navigator>) -> &CommandLine {
+    app.context
+        .tree
+        .get::<CommandLine>(shell(app).command_line)
+        .unwrap()
+}
+
 /// The application on `path`, its console kept from forking a shell.
 ///
 /// Most of what Ctrl+O does has nothing to do with the child: it is which
@@ -1255,14 +1267,19 @@ fn the_console_is_the_size_of_the_band_the_panels_shared() {
     let mut app = quiet_navigator(&root);
     run_app(&mut app, vec![ctrl("o").into()]).unwrap();
     let frame = app.context.tree.frame(shell(&app).console);
-    assert_eq!((frame.width, frame.height), (80, 22));
+    assert_eq!((frame.width, frame.height), (80, 21));
     // And the screen behind it was resized to match, without a layout pass.
     let screen = console(&app).screen.borrow();
-    assert_eq!((screen.columns(), screen.lines()), (80, 22));
+    assert_eq!((screen.columns(), screen.lines()), (80, 21));
+}
+
+/// Pretend a command the command line sent is running on the console.
+fn running() -> Action {
+    on_console(|console| console.busy.set(true))
 }
 
 #[test]
-fn keys_go_to_the_console_while_it_is_showing() {
+fn keys_go_to_the_program_while_a_command_runs() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     let x = KeyEvent {
@@ -1273,17 +1290,32 @@ fn keys_go_to_the_console_while_it_is_showing() {
         &mut app,
         vec![
             ctrl("o").into(),
+            running(),
             on_console(|console| *console.typed.borrow_mut() = Some(Vec::new())),
             key("down").into(),
             x.into(),
+            key("enter").into(),
         ],
     )
     .unwrap();
     let typed = console(&app).typed.borrow().clone().unwrap();
-    assert_eq!(typed, [b"\x1b[B".to_vec(), b"x".to_vec()]);
+    assert_eq!(typed, [b"\x1b[B".to_vec(), b"x".to_vec(), b"\r".to_vec()]);
     assert_eq!(typed[0], encode_key(&key("down")));
-    // The panel did not also act on them.
+    // The panel did not also act on them, and nothing reached the line.
     assert_eq!(left(&app).cursor.get(), 0);
+    assert_eq!(command_line(&app).value(), "");
+}
+
+/// Ctrl+O shows output; the prompt the user types at is still the line.
+#[test]
+fn typing_at_the_idle_console_reaches_the_command_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions: Vec<Action> = vec![ctrl("o").into()];
+    actions.extend(typed("ls"));
+    run_app(&mut app, actions).unwrap();
+    assert!(shell(&app).console_visible.get());
+    assert_eq!(command_line(&app).value(), "ls");
 }
 
 /// Alt+X is the child's while the console is over the windows, so the way
@@ -1342,26 +1374,50 @@ fn the_wheel_scrolls_the_console_rather_than_a_panel() {
     assert_eq!(left(&app).cursor.get(), 0);
 }
 
+/// What is typed, as one batch of keys: what a paste of keystrokes or fast
+/// typing posts, so a test with a slow settle need not wait between letters.
+fn typed_at_once(text: &str) -> Action {
+    Action::Batch(
+        text.chars()
+            .map(|char| {
+                Event::Key(KeyEvent {
+                    char: Some(char),
+                    ..key(&char.to_string())
+                })
+            })
+            .collect(),
+    )
+}
+
+/// `nav` on `path` whose command line runs a real `/bin/sh` -- Python sets
+/// `SHELL`, which a parallel test may not.
+fn navigator_with_sh(path: &Path) -> Application<Navigator> {
+    let app = navigator(path);
+    console(&app).subshell.borrow_mut().shell = "/bin/sh".to_string();
+    app
+}
+
+/// End to end: a command line's output really does end up behind the panels.
+///
+/// Typed on the line, run by a real shell in the panel's directory, echoed
+/// after the prompt the shell printed, and the panels back once it is done.
 #[test]
 fn the_console_runs_a_real_child() {
-    // End to end: a program's output really does end up behind the panels.
     let (_directory, root) = fixture();
-    let mut app = navigator(&root);
-    let start_child = Action::call(|context| {
-        let root = context.tree.root().unwrap();
-        let shell = context.tree.get::<Shell>(root).unwrap();
-        // Started before the toggle, so `toggle_console' finds a child
-        // already running and does not lay a shell over it.
-        let argv = ["/bin/sh", "-c", "printf 'captured\\r\\n'; sleep 5"];
-        let argv = argv.map(String::from).to_vec();
-        let console = context.tree.get::<Console>(shell.console).unwrap();
-        console.start(shell.console, &context.waker(), Some(argv));
-        shell.console_visible.set(true);
-    });
-    // Generous: the child's output reaches the loop from a reader thread.
-    let wait = || Action::now(|| std::thread::sleep(std::time::Duration::from_millis(150)));
-    run_app(&mut app, vec![start_child, wait(), wait()]).unwrap();
-    assert!(row_of(&desktop(&mut app), 1).contains("captured"));
+    let mut app = navigator_with_sh(&root);
+    // A generous settle: the child's output reaches the loop from a reader
+    // thread, and the shell has its rc file to read first.
+    let mut actions = vec![typed_at_once("echo captured"), key("enter").into()];
+    actions.extend((0..6).map(|_| Action::call(|_| {})));
+    run_app_settling(&mut app, actions, std::time::Duration::from_millis(300)).unwrap();
+    let screen = console(&app).screen.borrow().display().join("\n");
+    assert!(
+        screen.contains(&format!("{}>echo captured", root.display())),
+        "{screen}"
+    );
+    assert!(screen.contains("\ncaptured"), "{screen}");
+    assert!(!shell(&app).console_visible.get());
+    assert_eq!(command_line(&app).value(), "");
 }
 
 // -- glyphs: what the terminal's font can actually draw ------------------------
@@ -1671,9 +1727,15 @@ fn the_console_reports_the_childs_cursor() {
     let mut app = quiet_navigator(&root);
     run_app(
         &mut app,
-        vec![show_console_with(b"hello: "), Action::call(|_| {})],
+        vec![
+            running(),
+            show_console_with(b"hello: "),
+            Action::call(|_| {}),
+        ],
     )
     .unwrap();
+    // Stopping stopped the shell, which is no longer running anything.
+    console(&app).busy.set(true);
     // Seven characters in, on the first line of the console's own area.
     assert_eq!(console(&app).cursor_position(), Some((7, 0)));
     // The console starts one row down, under the menu bar.
@@ -1687,7 +1749,11 @@ fn the_terminals_cursor_is_placed_where_the_child_put_it() {
     let mut app = quiet_navigator_on(&root, &terminal);
     run_app(
         &mut app,
-        vec![show_console_with(b"hello: "), Action::call(|_| {})],
+        vec![
+            running(),
+            show_console_with(b"hello: "),
+            Action::call(|_| {}),
+        ],
     )
     .unwrap();
     assert!(
@@ -1698,13 +1764,38 @@ fn the_terminals_cursor_is_placed_where_the_child_put_it() {
     );
 }
 
+/// The panel holds the keyboard and has no caret; what it declines is typed
+/// on the line, so that is where the terminal's cursor goes.
 #[test]
-fn no_cursor_is_shown_while_the_panels_are_up() {
+fn the_caret_is_on_the_command_line_while_the_panels_are_up() {
     let (_directory, root) = fixture();
     let terminal = FakeTerminal::new(80, 24);
     let mut app = quiet_navigator_on(&root, &terminal);
-    run_app(&mut app, vec![]).unwrap();
-    assert!(!terminal.state().painted().contains(SHOW_CURSOR));
+    let mut actions = typed("l");
+    actions.push(Action::call(|_| {}));
+    run_app(&mut app, actions).unwrap();
+    let prompt = command_line(&app).shown_prompt().chars().count() as i32;
+    // "default": the user's own cursor shape, as at any other shell prompt.
+    assert_eq!(app.cursor(), Some((prompt + 1, 22, "default".to_string())));
+    assert!(
+        terminal
+            .state()
+            .painted()
+            .contains(&format!("\x1b[23;{}H{SHOW_CURSOR}", prompt + 2))
+    );
+}
+
+#[test]
+fn the_idle_console_leaves_the_caret_to_the_command_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![show_console_with(b"hello: "), Action::call(|_| {})],
+    )
+    .unwrap();
+    assert_eq!(console(&app).cursor_position(), None);
+    assert_eq!(app.cursor().map(|(_, y, _)| y), Some(22));
 }
 
 #[test]
@@ -1715,6 +1806,7 @@ fn the_console_reports_no_cursor_while_it_is_scrolled_back() {
     run_app(
         &mut app,
         vec![
+            running(),
             show_console_with(lines),
             on_console(|console| console.scroll_back()),
             Action::call(|_| {}),
@@ -1722,8 +1814,9 @@ fn the_console_reports_no_cursor_while_it_is_scrolled_back() {
     )
     .unwrap();
     assert!(console(&app).screen.borrow().scrolled_back());
+    console(&app).busy.set(true); // as it was before the stop
     // The rows on screen are history; the live cursor means nothing among
-    // them.
+    // them -- and the program still has the keys, so the line gets no caret.
     assert_eq!(console(&app).cursor_position(), None);
     assert_eq!(app.cursor(), None);
 }
@@ -1735,9 +1828,14 @@ fn a_hidden_child_cursor_is_not_drawn() {
     // The child hides its own cursor.
     run_app(
         &mut app,
-        vec![show_console_with(b"\x1b[?25l"), Action::call(|_| {})],
+        vec![
+            running(),
+            show_console_with(b"\x1b[?25l"),
+            Action::call(|_| {}),
+        ],
     )
     .unwrap();
+    console(&app).busy.set(true); // as it was before the stop
     assert_eq!(console(&app).cursor_position(), None);
 }
 
@@ -1757,6 +1855,7 @@ fn ctrl_o_and_the_key_behind_it_arrive_in_one_batch() {
     run_app(
         &mut app,
         vec![
+            running(),
             on_console(|console| *console.typed.borrow_mut() = Some(Vec::new())),
             Action::Batch(vec![Event::Key(ctrl("o")), Event::Key(x)]),
         ],
@@ -1777,10 +1876,15 @@ fn the_console_swallows_keys_it_has_no_child_for() {
     let mut app = quiet_navigator(&root);
     run_app(
         &mut app,
-        vec![ctrl("o").into(), key("down").into(), key("down").into()],
+        vec![
+            ctrl("o").into(),
+            running(),
+            key("down").into(),
+            key("down").into(),
+        ],
     )
     .unwrap();
-    assert!(console(&app).process.borrow().is_none());
+    assert!(!console(&app).is_running());
     assert_eq!(left(&app).cursor.get(), 0);
 }
 
@@ -1850,6 +1954,7 @@ fn alt_x_goes_to_the_child_from_the_console() {
         &mut app,
         vec![
             ctrl("o").into(),
+            running(),
             on_console(|console| *console.typed.borrow_mut() = Some(Vec::new())),
             alt_x().into(),
             // run_app exits the application itself once the actions are
@@ -1891,7 +1996,11 @@ fn the_application_keeps_only_what_is_global() {
     let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
     assert_eq!(
         keys,
-        BTreeSet::from(["ctrl+o", "ctrl+f3", "f1", "f10", "alt+x"])
+        BTreeSet::from([
+            "ctrl+o", "ctrl+f3", "f1", "f10", "alt+x",
+            // The command line's, while it has text; the panel's otherwise.
+            "enter", "home", "end",
+        ])
     );
     assert!(bound::<ToggleConsole>(&table["ctrl+o"]).is_some());
     assert!(bound::<Help>(&table["f1"]).is_some());
@@ -2699,7 +2808,7 @@ fn a_window_s_own_function_key_takes_the_bar() {
 }
 
 #[test]
-fn alt_x_is_vetoed_while_the_console_is_over_the_windows() {
+fn alt_x_is_vetoed_while_a_program_is_over_the_windows() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     let answers = Arc::new(Mutex::new(Vec::new()));
@@ -2717,12 +2826,15 @@ fn alt_x_is_vetoed_while_the_console_is_over_the_windows() {
         vec![
             ask(Quit { desktop: true }),
             ctrl("o").into(),
+            // Idle, the console is only showing output: Alt+X still quits.
+            ask(Quit { desktop: true }),
+            running(),
             ask(Quit { desktop: true }),
             ask(Quit::default()),
         ],
     )
     .unwrap();
-    assert_eq!(*answers.lock().unwrap(), [true, false, true]);
+    assert_eq!(*answers.lock().unwrap(), [true, true, false, true]);
 }
 
 // -- DOS Navigator's main menu -------------------------------------------------
@@ -4483,4 +4595,296 @@ fn the_home_page_is_a_link() {
         *links.lock().unwrap(),
         vec![std::collections::BTreeSet::from([homepage])]
     );
+}
+
+// -- the command line ----------------------------------------------------------
+
+/// The shell, taken out of the tree to call `call` on it, as a handler would.
+fn with_shell(call: impl FnOnce(&mut Shell, &mut Tree) + Send + 'static) -> Action {
+    Action::call(move |context| {
+        let root = context.tree.root().unwrap();
+        let mut shell = context.tree.take_widget::<Shell>(root).unwrap();
+        call(&mut shell, &mut context.tree);
+        context.tree.restore_widget(root, shell);
+    })
+}
+
+/// The shell reports the command line's command done, in `cwd`.
+fn finished(cwd: PathBuf) -> Action {
+    with_shell(move |shell, tree| shell.command_finished(tree, 0, Some(&cwd)))
+}
+
+/// What the console would have run is kept, and nothing finishes.
+fn recording() -> Action {
+    on_console(|console| *console.ran.borrow_mut() = Some(Vec::new()))
+}
+
+fn prompt_of(tree: &Tree) -> String {
+    let root = tree.root().unwrap();
+    tree.get::<Shell>(root).unwrap().command_prompt(tree)
+}
+
+#[test]
+fn the_command_line_sits_above_the_key_bar_with_the_panel_s_prompt() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = typed("ls");
+    actions.push(Action::call(|_| {}));
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    assert_eq!(
+        row_of(&buffer, 22).trim_end(),
+        format!("{}ls", command_line(&app).shown_prompt())
+    );
+    assert!(row_of(&buffer, 23).contains("F1"));
+}
+
+#[test]
+fn the_prompt_follows_the_active_panel() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = || {
+        let seen = seen.clone();
+        Action::call(move |context| seen.lock().unwrap().push(prompt_of(&context.tree)))
+    };
+    let alpha = root.join("alpha");
+    run_app(
+        &mut app,
+        vec![
+            look(),
+            Action::call(move |context| {
+                let root = context.tree.root().unwrap();
+                let manager = context.tree.get::<Shell>(root).unwrap().manager;
+                let right = context.tree.get::<Manager>(manager).unwrap().right;
+                context.tree.get::<Panel>(right).unwrap().path.set(alpha);
+            }),
+            key("tab").into(),
+            look(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            format!("{}>", root.display()),
+            format!("{}>", root.join("alpha").display())
+        ]
+    );
+}
+
+#[test]
+fn printable_keys_on_a_panel_are_typed_on_the_command_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = typed("lsx");
+    actions.extend([
+        key("backspace").into(),
+        key("left").into(),
+        KeyEvent {
+            char: Some(' '),
+            ..key("space")
+        }
+        .into(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(command_line(&app).value(), "l s");
+    assert_eq!(left(&app).cursor.get(), 0);
+}
+
+#[test]
+fn enter_on_an_empty_line_is_still_the_panel_s() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            key("down").into(),
+            key("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+    assert!(!shell(&app).console_visible.get());
+}
+
+#[test]
+fn home_and_end_are_the_line_s_only_while_it_has_text() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = || {
+        let seen = seen.clone();
+        Action::call(move |context| {
+            let root = context.tree.root().unwrap();
+            let shell = context.tree.get::<Shell>(root).unwrap();
+            let line = context.tree.get::<CommandLine>(shell.command_line).unwrap();
+            let manager = context.tree.get::<Manager>(shell.manager).unwrap();
+            let left = context.tree.get::<Panel>(manager.left).unwrap();
+            seen.lock()
+                .unwrap()
+                .push((line.cursor.get(), left.cursor.get()));
+        })
+    };
+    let mut actions = vec![key("end").into(), look(), key("home").into()];
+    actions.extend(typed("abc"));
+    actions.extend([key("home").into(), look(), key("end").into(), look()]);
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    // End went to the panel's last row; then Home and End were the line's.
+    assert!(seen[0].1 > 0);
+    assert_eq!(seen[1..], [(0, 0), (3, 0)]);
+}
+
+#[test]
+fn escape_clears_the_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = typed("rm -rf");
+    actions.push(key("escape").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(command_line(&app).value(), "");
+}
+
+#[test]
+fn enter_runs_the_line_and_the_panels_come_back() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = seen.clone();
+    let mut actions = vec![
+        recording(),
+        Action::call(|context| {
+            let root = context.tree.root().unwrap();
+            let manager = context.tree.get::<Shell>(root).unwrap().manager;
+            let right = context.tree.get::<Manager>(manager).unwrap().right;
+            context.tree.focus(right);
+        }),
+    ];
+    actions.extend(typed("make"));
+    actions.extend([
+        key("enter").into(),
+        Action::call(move |context| {
+            let root = context.tree.root().unwrap();
+            let shell = context.tree.get::<Shell>(root).unwrap();
+            let line = context.tree.get::<CommandLine>(shell.command_line).unwrap();
+            look.lock().unwrap().push((
+                shell.console_visible.get(),
+                context.tree.focused() == Some(shell.console),
+                line.value(),
+            ));
+        }),
+        finished(root.clone()),
+        Action::call(|_| {}),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        console(&app).ran.borrow().clone().unwrap(),
+        [("make".to_string(), Some(root.clone()))]
+    );
+    assert_eq!(*seen.lock().unwrap(), [(true, true, String::new())]);
+    assert!(!shell(&app).console_visible.get());
+    assert_eq!(app.context.tree.focused(), Some(manager(&app).right));
+}
+
+#[test]
+fn a_cd_in_the_shell_moves_the_active_panel() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = vec![recording()];
+    actions.extend(typed("cd alpha"));
+    actions.extend([
+        key("enter").into(),
+        finished(root.join("alpha")),
+        Action::call(|_| {}),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+}
+
+#[test]
+fn a_command_run_from_ctrl_o_leaves_the_console_up() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = vec![recording(), ctrl("o").into()];
+    actions.extend(typed("ls"));
+    actions.extend([
+        key("enter").into(),
+        finished(root.clone()),
+        Action::call(|_| {}),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert!(shell(&app).console_visible.get());
+    assert_eq!(app.context.tree.focused(), Some(shell(&app).console));
+}
+
+/// A quiet console has no shell to run in: the command finishes at once,
+/// with 127, and the panels are back.
+#[test]
+fn a_command_with_no_shell_finishes_at_once() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = typed("ls");
+    actions.extend([key("enter").into(), Action::call(|_| {})]);
+    run_app(&mut app, actions).unwrap();
+    assert!(!shell(&app).console_visible.get());
+    assert_eq!(command_line(&app).value(), "");
+}
+
+#[test]
+fn ctrl_e_and_ctrl_x_walk_the_command_history() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = || {
+        let seen = seen.clone();
+        Action::call(move |context| {
+            let root = context.tree.root().unwrap();
+            let line = context.tree.get::<Shell>(root).unwrap().command_line;
+            let value = context.tree.get::<CommandLine>(line).unwrap().value();
+            seen.lock().unwrap().push(value);
+        })
+    };
+    let mut actions = vec![recording()];
+    for command in ["one", "two"] {
+        actions.extend(typed(command));
+        actions.extend([key("enter").into(), finished(root.clone())]);
+    }
+    actions.extend([
+        ctrl("e").into(),
+        record(),
+        ctrl("e").into(),
+        record(),
+        ctrl("e").into(), // no older one: stays
+        record(),
+        ctrl("x").into(),
+        record(),
+        ctrl("x").into(), // past the newest: the empty line
+        record(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["two", "one", "one", "two", ""]);
+}
+
+#[test]
+fn a_paste_lands_on_the_command_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let paste = Event::Paste(navkit::events::PasteEvent {
+        text: "echo a\nb".to_string(),
+    });
+    run_app(&mut app, vec![paste.into()]).unwrap();
+    assert_eq!(command_line(&app).value(), "echo a b");
+}
+
+#[test]
+fn a_real_cd_moves_the_panel() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with_sh(&root);
+    let mut actions = vec![typed_at_once("cd alpha"), key("enter").into()];
+    actions.extend((0..6).map(|_| Action::call(|_| {})));
+    run_app_settling(&mut app, actions, std::time::Duration::from_millis(300)).unwrap();
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+    assert!(!shell(&app).console_visible.get());
 }

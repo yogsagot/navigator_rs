@@ -6,27 +6,31 @@
 //! the desktop and gives it the keyboard.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use navkit::application::Waker;
 use navkit::console::{ConsoleScreen, seed_from_host};
-use navkit::process::PtyProcess;
 use navkit::reactive::{Reactive, effect};
 use navkit::terminal::encode_key;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
+
+use crate::subshell::{CommandFinished, Connection, Report, Subshell};
 
 /// The screen a program Navigator started paints on.
 ///
 /// This is what Ctrl+O reveals.  DOS Navigator could show the last command's
 /// output behind its panels because in DOS there was one screen and the
 /// output was still in it; a terminal will not give its cells back, so the
-/// only way to have them is to have received them.  A shell runs on a pty
-/// this widget owns, its output goes through [`ConsoleScreen`], and what
-/// arrives is a grid of cells like any other -- which is why the menu bar and
-/// the key bar can stay painted over it, and why it can be scrolled back
-/// through.
+/// only way to have them is to have received them.  The command line's shell
+/// ([`Subshell`]) runs on a pty this widget owns, its output goes through
+/// [`ConsoleScreen`], and what arrives is a grid of cells like any other --
+/// which is why the menu bar and the key bar can stay painted over it, and
+/// why it can be scrolled back through.
+/// A command [`Console::run`] was asked to run, and where.
+pub type Ran = (String, Option<PathBuf>);
+
 pub struct Console {
     pub geometry: Geometry,
     pub cwd: PathBuf,
@@ -35,13 +39,23 @@ pub struct Console {
     /// mutable state that changes together -- so one counter stands for it.
     pub revision: Reactive<u64>,
     pub screen: Rc<RefCell<ConsoleScreen>>,
-    pub process: Rc<RefCell<Option<PtyProcess>>>,
+    /// The shell the command line runs its commands in.  What a finished
+    /// command means is the `Shell`'s: the console only raises
+    /// [`CommandFinished`].
+    pub subshell: RefCell<Subshell>,
+    /// A command the command line sent is running, so what is typed is the
+    /// program's: the subshell's own cell, kept here as a `Copy` handle.
+    pub busy: Reactive<bool>,
     pub is_seeded: Cell<bool>,
-    /// Never start a child: most of what Ctrl+O does is which widgets paint,
-    /// and that is worth testing without a process in the way.
+    /// Never start a shell: most of what Ctrl+O does is which widgets paint,
+    /// and that is worth testing without a process in the way.  A command run
+    /// on a quiet console finishes at once, with 127, as a failed start does.
     pub is_quiet: Cell<bool>,
     /// When set, what [`Console::send`] would have typed is kept here instead.
     pub typed: RefCell<Option<Vec<Vec<u8>>>>,
+    /// When set, what [`Console::run`] would have run is kept here instead,
+    /// and nothing finishes -- a test says when, as Python's replaces `run`.
+    pub ran: RefCell<Option<Vec<Ran>>>,
 }
 
 impl Console {
@@ -56,19 +70,10 @@ impl Console {
 
     pub fn new(cwd: PathBuf, geometry: Geometry) -> Console {
         let screen = Rc::new(RefCell::new(ConsoleScreen::new(80, 24)));
-        let process = Rc::new(RefCell::new(None::<PtyProcess>));
-        // The pty is told how big it is whenever this widget is, which is the
-        // whole of the resize handling: the kernel raises SIGWINCH on the
-        // child itself once the size is set.
-        let (follow_screen, follow_process) = (screen.clone(), process.clone());
-        effect(move || {
-            let (columns, lines) = (geometry.width.get().max(1), geometry.height.get().max(1));
-            follow_screen.borrow_mut().resize(columns, lines);
-            if let Some(process) = follow_process.borrow_mut().as_mut() {
-                process.set_size(clamp_u16(columns), clamp_u16(lines));
-            }
-        })
-        .named("Console.follow_size");
+        let subshell = Subshell::new(screen.clone());
+        let busy = subshell.busy;
+        let subshell = RefCell::new(subshell);
+        Console::follow_size(geometry, &screen, &subshell);
         // It has the screen, so it should have the keyboard -- which is what
         // `Navigator::on_key' always said in words.  Saying it to navkit as
         // well is what gets the child's own cursor drawn: the application
@@ -79,86 +84,149 @@ impl Console {
             cwd,
             revision: Reactive::new(0).named("Console.revision"),
             screen,
-            process,
+            subshell,
+            busy,
             is_seeded: Cell::new(false),
             is_quiet: Cell::new(false),
             typed: RefCell::new(None),
+            ran: RefCell::new(None),
         }
+    }
+
+    /// The pty is told how big it is whenever this widget is, which is the
+    /// whole of the resize handling: the kernel raises SIGWINCH on the child
+    /// itself once the size is set.
+    fn follow_size(
+        geometry: Geometry,
+        screen: &Rc<RefCell<ConsoleScreen>>,
+        subshell: &RefCell<Subshell>,
+    ) {
+        let process = subshell.borrow().process.clone();
+        let screen = screen.clone();
+        effect(move || {
+            let (columns, lines) = (geometry.width.get().max(1), geometry.height.get().max(1));
+            screen.borrow_mut().resize(columns, lines);
+            if let Some(process) = process.borrow_mut().as_mut() {
+                process.set_size(clamp_u16(columns), clamp_u16(lines));
+            }
+        })
+        .named("Console.follow_size");
     }
 
     // -- the child ------------------------------------------------------------
 
-    /// Start a program on the console -- `$SHELL` unless `argv` says -- unless
-    /// one is already running.  `id` is this widget's, which is how the
-    /// child's output finds its way back here on the loop.
-    pub fn start(&self, id: WidgetId, waker: &Waker, argv: Option<Vec<String>>) {
-        if self.is_quiet.get() || self.is_running() {
-            return;
+    /// How console `id`'s shell reaches the loop: `None` with no application
+    /// running, or on a quiet console.
+    fn connection(&self, id: WidgetId, tree: &Tree) -> Option<Connection> {
+        if self.is_quiet.get() {
+            return None;
         }
+        Some(Connection {
+            waker: tree.waker()?,
+            on_output: Arc::new(move |context, data: Vec<u8>| {
+                let Some(console) = context.tree.get::<Console>(id) else {
+                    return;
+                };
+                let report = console.subshell.borrow_mut().on_output(&data);
+                let revision = console.revision;
+                Console::report(revision, id, &mut context.tree, report);
+            }),
+            on_exit: Arc::new(move |context, status| {
+                let Some(console) = context.tree.get::<Console>(id) else {
+                    return;
+                };
+                let report = console.subshell.borrow_mut().on_exit(status);
+                let revision = console.revision;
+                Console::report(revision, id, &mut context.tree, report);
+            }),
+            on_quiet: Arc::new(move |context, wait| {
+                let Some(console) = context.tree.get::<Console>(id) else {
+                    return;
+                };
+                let report = console.subshell.borrow_mut().on_quiet(wait);
+                let revision = console.revision;
+                Console::report(revision, id, &mut context.tree, report);
+            }),
+        })
+    }
+
+    /// Act on what the shell did: repaint, and raise a finished command from
+    /// console `id`, to be heard after the call returns.
+    fn report(revision: Reactive<u64>, id: WidgetId, tree: &mut Tree, report: Report) {
+        if report.fed {
+            revision.update(|revision| revision + 1);
+        }
+        if let Some(finished) = report.finished {
+            tree.emit_soon(id, finished);
+        }
+    }
+
+    fn seed(&self) {
         if !self.is_seeded.get() {
             // Whatever was on the real screen before Navigator ran, if this
-            // host happens to keep it.  Once only, and before the shell's
-            // first prompt lands on top of it.
+            // host happens to keep it.  Once only, and before the shell's rc
+            // files print anything on top of it.
             self.is_seeded.set(true);
             seed_from_host(&mut self.screen.borrow_mut());
         }
-        let shell = argv.unwrap_or_else(|| {
-            vec![
-                std::env::var("SHELL")
-                    .ok()
-                    .filter(|shell| !shell.is_empty())
-                    .unwrap_or_else(|| "/bin/sh".to_string()),
-            ]
-        });
-        let frame = self.geometry.frame();
-        let mut process = PtyProcess::new(&shell)
-            .with_cwd(self.cwd.clone())
-            .with_size(clamp_u16(frame.width), clamp_u16(frame.height))
-            .on_output(move |context, data| {
-                if let Some(console) = context.tree.get::<Console>(id) {
-                    console.on_output(&data);
-                }
-            })
-            .on_exit(move |context, _status| {
-                if let Some(console) = context.tree.get::<Console>(id) {
-                    console.on_exit();
-                }
-            });
-        if process.start(waker).is_ok() {
-            *self.process.borrow_mut() = Some(process);
+    }
+
+    /// Start the shell behind the command line, if it is not running.  `id`
+    /// is this widget's, which is how the shell's output finds its way back
+    /// here on the loop.
+    pub fn start(&self, id: WidgetId, tree: &Tree) {
+        if self.is_running() {
+            return;
         }
+        self.seed();
+        let frame = self.geometry.frame();
+        let connection = self.connection(id, tree);
+        self.subshell.borrow_mut().start(
+            Some(&self.cwd),
+            clamp_u16(frame.width),
+            clamp_u16(frame.height),
+            connection.as_ref(),
+        );
+    }
+
+    /// Run `command` in the shell, in `cwd`.  What a command that cannot even
+    /// start reports is answered here, for the caller to act on: there is no
+    /// shell to say it later.
+    pub fn run(
+        &self,
+        id: WidgetId,
+        tree: &Tree,
+        command: &str,
+        cwd: Option<&Path>,
+    ) -> Option<CommandFinished> {
+        if let Some(ran) = self.ran.borrow_mut().as_mut() {
+            ran.push((command.to_string(), cwd.map(Path::to_path_buf)));
+            return None;
+        }
+        self.seed();
+        let connection = self.connection(id, tree);
+        let report = self
+            .subshell
+            .borrow_mut()
+            .run(command, cwd, connection.as_ref());
+        if report.fed {
+            self.revision.update(|revision| revision + 1);
+        }
+        report.finished
     }
 
     pub fn is_running(&self) -> bool {
-        self.process
-            .borrow()
-            .as_ref()
-            .is_some_and(PtyProcess::is_running)
+        self.subshell.borrow().is_running()
     }
 
     pub fn stop(&self) {
-        if let Some(mut process) = self.process.borrow_mut().take() {
-            process.terminate();
-            process.close();
-        }
+        self.subshell.borrow_mut().stop();
     }
 
+    /// Paint `data` straight onto the screen, past the shell's filter.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_output(&self, data: &[u8]) {
         self.screen.borrow_mut().feed(data);
-        self.revision.update(|revision| revision + 1);
-    }
-
-    pub fn on_exit(&self) {
-        // Only the child that finished: a newer one may have been started
-        // while its exit was on its way here.
-        let mut process = self.process.borrow_mut();
-        if process
-            .as_ref()
-            .is_some_and(|process| !process.is_running())
-        {
-            *process = None;
-        }
-        drop(process);
         self.revision.update(|revision| revision + 1);
     }
 
@@ -170,15 +238,15 @@ impl Console {
             typed.push(encode_key(event));
             return true;
         }
-        let process = self.process.borrow();
-        let Some(process) = process.as_ref().filter(|process| process.is_running()) else {
+        let subshell = self.subshell.borrow();
+        if !subshell.is_running() {
             return false;
-        };
+        }
         let data = encode_key(event);
         if data.is_empty() {
             return false;
         }
-        process.write(&data);
+        subshell.write(&data);
         true
     }
 
@@ -211,11 +279,13 @@ impl Widget for Console {
     /// blinks the way the user configured it, is the shape they chose, and is
     /// where a screen reader and the terminal's own copy-mode agree it is.
     ///
-    /// `None` while the view is scrolled back: the rows on screen are history
-    /// then, and the live cursor's position means nothing among them.
+    /// `None` while the shell is idle: the prompt is the command line's then,
+    /// and the caret belongs there.  `None` while the view is scrolled back:
+    /// the rows on screen are history then, and the live cursor's position
+    /// means nothing among them.
     fn cursor_position(&self) -> Option<(i32, i32)> {
         let screen = self.screen.borrow();
-        if screen.scrolled_back() {
+        if !self.busy.get() || screen.scrolled_back() {
             return None;
         }
         let (column, row, is_hidden) = screen.cursor();
@@ -224,11 +294,12 @@ impl Widget for Console {
 
     /// Everything typed while the console has the keyboard.
     ///
-    /// It has the screen, so it has the keys: the two scrollback bindings are
-    /// kept back and the rest goes to the child.  **Including the keys it has
-    /// nobody to send to** -- a console with no child still swallows them
-    /// rather than letting them fall through to the desktop underneath, which
-    /// is showing nothing and would act on keys the user aimed at a shell.
+    /// The two scrollback bindings are kept back.  **While a command runs the
+    /// rest is the program's**, swallowed whether or not there is a child to
+    /// send it to, so a keystroke aimed at `vim` never lands on the panels
+    /// underneath.  While the shell is idle the console is only showing
+    /// output, and a key goes on up to the shell's command line -- which is
+    /// the prompt the user is looking at.
     ///
     /// The way out is not here.  Ctrl+O and quit are the application's, and
     /// the application sees every key before the tree does.
@@ -242,8 +313,10 @@ impl Widget for Console {
             self.scroll_back();
         } else if event.matches(&["shift+pagedown"]) {
             self.scroll_forward();
-        } else {
+        } else if self.busy.get_untracked() {
             self.send(event);
+        } else {
+            return handled(false);
         }
         handled(true)
     }

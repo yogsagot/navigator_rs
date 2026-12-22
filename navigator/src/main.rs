@@ -18,11 +18,14 @@ use navkit::terminal::{Terminal, is_a_tty};
 use std::any::Any;
 
 use navkit::commands::{Binding, Command, binding};
-use navkit::events::{CustomEvent, EventType};
+use navkit::events::{CustomEvent, EventType, PasteEvent};
 use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, WidgetId};
 
-use crate::commands::{Help, NewManager, Quit, ToggleConsole};
+use crate::commands::{
+    CommandLineEnd, CommandLineHome, ExecuteCommandLine, Help, NewManager, Quit, ToggleConsole,
+};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
+use crate::widgets::command_line::CommandLine;
 use crate::widgets::console::Console;
 use crate::widgets::{Manager, Shell};
 use navml::commands::OpenMenu;
@@ -56,7 +59,11 @@ impl Navigator {
         tree.get::<Shell>(self.shell).expect("the root is a Shell")
     }
 
-    /// Whether Ctrl+O has put windows away to show the console.
+    /// Whether a program on the console has the keys, over the windows.
+    ///
+    /// Only while a command runs: an idle console is showing output, and
+    /// what is typed at it goes to the command line, as it would over the
+    /// panels.
     ///
     /// Asked of the tree alone, since the application's veto
     /// ([`Hooks::enables`]) is: the shell is the root.
@@ -64,7 +71,11 @@ impl Navigator {
         let Some(shell) = tree.root().and_then(|root| tree.get::<Shell>(root)) else {
             return false;
         };
+        let busy = tree
+            .get::<Console>(shell.console)
+            .is_some_and(|console| console.busy.get());
         shell.console_visible.get()
+            && busy
             && tree
                 .get::<Desktop>(shell.desktop)
                 .is_some_and(|desktop| desktop.active_window.get().is_some())
@@ -110,6 +121,13 @@ impl Hooks for Navigator {
     /// one, which is what `Quit { desktop: true }` and [`Hooks::enables`]
     /// say: while Ctrl+O has put the windows away it is Meta+X for the child.
     ///
+    /// **Enter, Home and End are the command line's while it has text on
+    /// it**, and the panel's otherwise -- `FLPANELX.PAS` sent
+    /// `cmExecCommandLine` from the panel's own Enter and fell back when the
+    /// line was blank.  They are here because this table is asked before the
+    /// panel is, and the command is disabled while the line is empty, which
+    /// lets the key fall through to the list.
+    ///
     /// **Nothing here reaches past a modal**, and nothing here has to say so:
     /// navkit stands the application's table aside while one is up.
     fn keys() -> Vec<(&'static str, Binding)> {
@@ -119,6 +137,9 @@ impl Hooks for Navigator {
             ("f1", binding(Help)),
             ("f10", binding(OpenMenu)),
             ("alt+x", binding(Quit { desktop: true })),
+            ("enter", binding(ExecuteCommandLine)),
+            ("home", binding(CommandLineHome)),
+            ("end", binding(CommandLineEnd)),
         ]
     }
 
@@ -157,6 +178,29 @@ impl Hooks for Navigator {
     ///
     /// What is left genuinely needs the desktop: a wheel over the console
     /// scrolls its history, and the console is not a list.
+    /// A paste goes where typing would: the running program, or the command
+    /// line.
+    async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {
+        let tree = &context.tree;
+        if tree.modal().is_some() {
+            return;
+        }
+        let shell = self.shell(tree);
+        let Some(console) = tree.get::<Console>(shell.console) else {
+            return;
+        };
+        if console.busy.get() {
+            console.subshell.borrow().paste(&event.text);
+            return;
+        }
+        let text = split_lines(&event.text).join(" ");
+        if !text.is_empty()
+            && let Some(line) = tree.get::<CommandLine>(shell.command_line)
+        {
+            line.type_text(&text);
+        }
+    }
+
     async fn on_mouse_click(&mut self, context: &mut AppContext, event: &MouseClickEvent) -> bool {
         if context.tree.modal().is_some() {
             return false;
@@ -182,6 +226,46 @@ impl Hooks for Navigator {
 
 /// Expand a leading `~` and make `argument` absolute, resolving symbolic
 /// links where the path exists.
+/// `text`'s lines, as Python's `str.splitlines` breaks them: on `\n`, `\r`,
+/// `\r\n` and the other line boundaries, with no empty last line for a
+/// trailing break.
+fn split_lines(text: &str) -> Vec<&str> {
+    let is_break = |c: char| {
+        matches!(
+            c,
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+    };
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut characters = text.char_indices().peekable();
+    while let Some((at, c)) = characters.next() {
+        if !is_break(c) {
+            continue;
+        }
+        lines.push(&text[start..at]);
+        start = at + c.len_utf8();
+        if c == '\r'
+            && let Some(&(next, '\n')) = characters.peek()
+        {
+            characters.next();
+            start = next + 1;
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
 fn resolve(argument: &str) -> PathBuf {
     let path = match argument.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => match std::env::var_os("HOME") {
@@ -438,6 +522,7 @@ mod about;
 mod commands;
 mod icons;
 mod scheme;
+mod subshell;
 #[cfg(test)]
 mod tests;
 mod widgets;

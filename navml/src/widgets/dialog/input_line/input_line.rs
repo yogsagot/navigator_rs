@@ -89,7 +89,19 @@ impl InputLine {
     }
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> InputLine {
-        let base = Control::build(tree, id, geometry);
+        InputLine::build_accepting(tree, id, geometry, true)
+    }
+
+    /// An input line saying whether it ever takes the keyboard -- what a
+    /// derived widget whose keys reach it some other way builds (nav's
+    /// command line, Python's `accepts_focus = False`).
+    pub fn build_accepting(
+        tree: &mut Tree,
+        id: WidgetId,
+        geometry: Geometry,
+        accepts_focus: bool,
+    ) -> InputLine {
+        let base = Control::build_accepting(tree, id, geometry, accepts_focus);
         InputLine {
             markup: InputLineMarkup::build(tree, id, base),
             cursor: Reactive::new(0).named("InputLine.cursor"),
@@ -126,7 +138,8 @@ impl InputLine {
             .set(self.value.with(|value| value.chars().count()));
     }
 
-    fn replace_selection(&self, text: &str) {
+    /// Put `text` where the selection is, or at the caret, as typing does.
+    pub fn replace_selection(&self, text: &str) {
         let (start, stop) = self.selection();
         let value = chars(&self.value.get());
         let mut replaced: String = value[..start].iter().collect();
@@ -141,7 +154,9 @@ impl InputLine {
         self.anchor.set(None);
     }
 
-    fn move_to(&self, place: isize, extend: bool) {
+    /// Put the caret at `place`, clamped to the text; `extend` grows the
+    /// selection from where the caret was.
+    pub fn move_to(&self, place: isize, extend: bool) {
         let length = self.value.with(|value| value.chars().count());
         let place = place.clamp(0, length as isize) as usize;
         if extend && self.anchor.get().is_none() {

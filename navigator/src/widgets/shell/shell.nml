@@ -1,4 +1,5 @@
 use crate::widgets::clock::Clock;
+use crate::widgets::command_line::CommandLine;
 use crate::widgets::console::Console;
 use crate::widgets::keybar::KeyBar;
 use crate::widgets::main_menu::MainMenu;
@@ -6,7 +7,7 @@ use navml::widgets::desktop::Desktop;
 use navml::widgets::layout::dock_layout::DockLayout;
 
 #: The Navigator screen: menu bar and clock, the console, the desktop over it,
-#: key bar.
+#: the command line, key bar.
 #:
 #: The band between the two bars holds two layers, and the order of the
 #: children is the whole of how they stack.  The console is the bottom one and
@@ -21,6 +22,11 @@ use navml::widgets::layout::dock_layout::DockLayout;
 #: *fill*, which a dock layout gives them as one shared rectangle -- it places
 #: every fill after every edge, so the key bar can come last in the child
 #: order, and so last in the paint, and still be carved off first.
+#:
+#: The command line docks after the key bar, which is what puts it on the row
+#: above it: edges are carved in child order, so the key bar takes the last
+#: row and the line the one left at the bottom.  DOS Navigator's
+#: `InitCommandLine` put it there, and gave up that row from the desktop.
 Shell(DockLayout):
     #: Whether Ctrl+O has put the windows away.  One flag that the desktop's
     #: `visible` line reads, which is the whole of Ctrl+O.
@@ -50,6 +56,15 @@ Shell(DockLayout):
 
     KeyBar:
         id: keybar
+        style:
+            dock: bottom
+            basis: 1
+
+    #: `TCommandLine`.  Never focused: the keys a window declines walk up to
+    #: this screen, which hands them to it.  Its prompt is not a line here:
+    #: the shell hands it a source to ask when it paints (see `shell.rs`).
+    CommandLine:
+        id: command_line
         style:
             dock: bottom
             basis: 1

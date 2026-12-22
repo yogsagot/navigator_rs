@@ -31,3 +31,5 @@ navml-build.workspace = true
 [dev-dependencies]
 navkit = { workspace = true, features = ["testing"] }
 tempfile = "3"
+# The subshell tests run a bare application for longer than `run_app` allows.
+tokio.workspace = true

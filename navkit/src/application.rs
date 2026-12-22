@@ -696,17 +696,23 @@ impl<H: Hooks> Application<H> {
     /// Screen position and shape of the terminal's cursor for the next
     /// frame, or `None` for none.
     ///
-    /// **Shown exactly where the keys go.**  The widget asked is the one at
-    /// the head of the focus path -- the same walk [`Tree::dispatch_key`]
-    /// makes, so the same modal, the same visibility test and the same answer
-    /// of "nobody" when nothing holds the keyboard.  A caret on a widget that
-    /// could not receive what is typed into it would be a lie told once per
-    /// frame.
+    /// **Shown exactly where the keys go.**  The widgets asked are the ones
+    /// on the focus path -- the same walk [`Tree::dispatch_key`] makes, so the
+    /// same modal, the same visibility test and the same answer of "nobody"
+    /// when nothing holds the keyboard.  A caret on a widget that could not
+    /// receive what is typed into it would be a lie told once per frame.
+    ///
+    /// **The nearest one with a caret wins**, head first, which is the order
+    /// a key is offered in.  A widget holding the keyboard with no caret of
+    /// its own -- a list -- declines the printable keys, they walk up, and an
+    /// ancestor that types them somewhere is where they are really going.
     pub fn cursor(&self) -> Option<(i32, i32, String)> {
         let tree = &self.context.tree;
         let scope = tree.modal().or(tree.root())?;
-        let widget = *tree.focus_path(scope).first()?;
-        let (x, y) = tree.cursor_position(widget)?;
+        let (widget, (x, y)) = tree
+            .focus_path(scope)
+            .into_iter()
+            .find_map(|widget| Some((widget, tree.cursor_position(widget)?)))?;
         let frame = tree.frame(widget);
         if !(0..frame.width).contains(&x) || !(0..frame.height).contains(&y) {
             return None;

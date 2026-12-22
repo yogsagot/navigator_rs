@@ -1023,8 +1023,10 @@ pub trait Widget: Any {
     /// is every widget that is not editable.  A text field returns the
     /// column and row of its insertion point and gets a real caret: the
     /// terminal's own, blinking the way the user configured it, in the shape
-    /// [`CARET`] asks for.  Only the widget the keys are going to is asked,
-    /// so a widget need not check whether it is focused.
+    /// [`CARET`] asks for.  Only a widget on the focus path is asked, nearest
+    /// the keyboard first, and the first answer wins -- so a widget need not
+    /// check whether it is focused, and an ancestor that types what its
+    /// focused descendant declines may answer for it.
     fn cursor_position(&self) -> Option<(i32, i32)> {
         None
     }

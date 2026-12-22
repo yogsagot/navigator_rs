@@ -207,6 +207,7 @@ dependencies = [
  "navml",
  "navml-build",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

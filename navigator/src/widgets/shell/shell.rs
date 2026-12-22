@@ -1,12 +1,16 @@
 //! The handlers behind `shell.nml`.
 //!
-//! What the document says is the two bars and the two layers between them;
-//! what is left here is opening the file manager on the desktop, and Ctrl+O.
+//! What the document says is the two bars, the command line and the two
+//! layers between them; what is left here is opening the file manager on the
+//! desktop, Ctrl+O, and running what is typed on the command line.
 
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use navml::widgets::dialog::tree_view::ChosenEvent;
 
+use navkit::commands::Command;
 use navkit::events::{CustomEvent, EventType, KeyEvent};
 use navkit::reactive::Reactive;
 use navkit::stylesheet::Stylesheet;
@@ -18,9 +22,14 @@ use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::layout::dock_layout::DockLayout;
 use navml::widgets::menu::menu_bar::MenuBar;
 
-use crate::commands::{About, NewManager, OpenTreeWindow};
+use crate::commands::{
+    About, CommandLineEnd, CommandLineHome, ExecuteCommandLine, NewManager, OpenTreeWindow,
+};
 use crate::scheme::default_scheme;
+use crate::subshell::CommandFinished;
 use crate::widgets::about_dialog::AboutDialog;
+use crate::widgets::command_line::CommandLine;
+use crate::widgets::command_line::command_line::HISTORY_ID;
 use crate::widgets::console::Console;
 use crate::widgets::manager::Manager;
 use crate::widgets::panel::Panel;
@@ -46,6 +55,17 @@ pub struct Shell {
     /// what it was; whether it is still on the desktop is
     /// `tree.parent(manager).is_some()`.
     pub manager: WidgetId,
+    /// Whether the console was put up by a command rather than by Ctrl+O,
+    /// and so is to be taken down again when the command is done.
+    shown_for_command: bool,
+    /// The command line's caret, as it last painted it.
+    caret: Rc<Cell<Option<(i32, i32)>>>,
+    /// The command line's and the console's geometry, for the caret: asked
+    /// without a tree.
+    line: Geometry,
+    console_geometry: Geometry,
+    /// The console's `busy`, for the caret and the commands.
+    busy: Reactive<bool>,
 }
 
 impl std::ops::Deref for Shell {
@@ -78,9 +98,23 @@ impl Shell {
             let base = DockLayout::build(tree, id, geometry);
             let markup = ShellMarkup::build(tree, id, base);
             geometry.set_stylesheet(scheme);
+            let (line, console) = (markup.command_line, markup.console);
+            let line_widget = tree.get_mut::<CommandLine>(line).expect("a CommandLine");
+            line_widget.set_prompt_source(move |tree| {
+                tree.get::<Shell>(id)
+                    .map(|shell| shell.command_prompt(tree))
+                    .unwrap_or_default()
+            });
+            let caret = line_widget.caret();
+            let busy = tree.get::<Console>(console).expect("a Console").busy;
             Shell {
+                line: tree.geometry(line),
+                console_geometry: tree.geometry(console),
                 markup,
                 manager: WidgetId::default(),
+                shown_for_command: false,
+                caret,
+                busy,
             }
         });
         let shell = tree.get::<Shell>(id).expect("a Shell");
@@ -107,32 +141,161 @@ impl Shell {
     /// window left there is nothing to go back to, and the console stays.
     pub fn toggle_console(tree: &mut Tree, id: WidgetId) {
         let shell = tree.get::<Shell>(id).expect("a Shell");
-        let (console, desktop, console_visible) =
-            (shell.console, shell.desktop, shell.console_visible);
-        let Some(active_window) = tree.get::<Desktop>(desktop).map(|on| on.active_window) else {
-            return;
-        };
-        let showing = !console_visible.get();
-        let window = active_window.get();
-        if !showing && window.is_none() {
-            return;
+        toggle(tree, shell.console, shell.desktop, shell.console_visible);
+    }
+
+    // -- the command line ---------------------------------------------------
+
+    /// `<directory>>`: where the file manager in front is, as `GetDir` said.
+    ///
+    /// DOS Navigator's prompt was the process's current directory, which a
+    /// focused panel kept equal to its own.  A command runs in the active
+    /// panel's directory here, so the prompt says that one.  With no file
+    /// manager open it is where the shell last was.
+    pub fn command_prompt(&self, tree: &Tree) -> String {
+        let window = tree
+            .get::<Desktop>(self.desktop)
+            .and_then(|desktop| desktop.active_window.get());
+        let manager = window
+            .filter(|&window| tree.get::<Manager>(window).is_some())
+            .or_else(|| self.active_manager(tree));
+        if let Some(manager) = manager {
+            return format!("{}>", Shell::active_path(tree, manager).display());
         }
-        if showing {
-            start_console(tree, console);
-            if let (Some(window), Some(focused)) = (window, tree.focused())
-                && tree.holds(window, Some(focused))
-            {
-                Desktop::with(tree, desktop, |on, _| on.save_focus(window, focused));
-            }
-        }
-        console_visible.set(showing);
-        if showing {
-            tree.focus(console);
-        } else if let Some(window) = window {
-            Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
+        match self.shell_directory(tree) {
+            Some(where_) => format!("{}>", where_.display()),
+            None => ">".to_string(),
         }
     }
 
+    /// Where the shell last said it was, else where the console started it.
+    fn shell_directory(&self, tree: &Tree) -> Option<PathBuf> {
+        let console = tree.get::<Console>(self.console)?;
+        let reported = console.subshell.borrow().cwd.clone();
+        Some(reported.unwrap_or_else(|| console.cwd.clone()))
+    }
+
+    fn command_directory(&self, tree: &Tree) -> Option<PathBuf> {
+        match self.active_manager(tree) {
+            Some(manager) => Some(Shell::active_path(tree, manager)),
+            None => self.shell_directory(tree),
+        }
+    }
+
+    fn command_line<'a>(&self, tree: &'a Tree) -> &'a CommandLine {
+        tree.get::<CommandLine>(self.command_line)
+            .expect("a CommandLine")
+    }
+
+    /// Enter: run the line in the shell, with the console up while it runs.
+    ///
+    /// The console takes the keyboard for the length of the command, so a
+    /// program that reads the terminal -- an editor, a pager, a password
+    /// prompt -- gets what is typed.  The windows come back when the shell
+    /// reports its prompt, in [`Shell::command_finished`].
+    pub fn run_command(&mut self, tree: &mut Tree, command: &str) {
+        if command.trim().is_empty() {
+            return;
+        }
+        navml::history::shared()
+            .borrow_mut()
+            .add(HISTORY_ID, command);
+        self.command_line(tree).clear();
+        let cwd = self.command_directory(tree);
+        let showing = self.console_visible.get();
+        self.shown_for_command = !showing;
+        if !showing {
+            toggle(tree, self.console, self.desktop, self.console_visible);
+        }
+        tree.focus(self.console);
+        let console = self.console;
+        let finished = tree
+            .get::<Console>(console)
+            .and_then(|on| on.run(console, tree, command, cwd.as_deref()));
+        if let Some(finished) = finished {
+            // Nothing was started to say so later: finish in a batch of its
+            // own, as Python posts it, or now with no loop to post to.
+            if tree.waker().is_some() {
+                tree.emit_soon(console, finished);
+            } else {
+                self.command_finished(tree, finished.status, finished.cwd.as_deref());
+            }
+        }
+    }
+
+    /// Bring the windows back, and send the panel wherever the shell went.
+    ///
+    /// DOS Navigator restarted into its panels the moment the command
+    /// returned and re-read them, and the directory it came back to was the
+    /// one DOS had kept -- so a `cd` on the command line moved the panel.
+    pub fn command_finished(&mut self, tree: &mut Tree, _status: i32, cwd: Option<&Path>) {
+        if self.shown_for_command && self.console_visible.get() {
+            self.shown_for_command = false;
+            toggle(tree, self.console, self.desktop, self.console_visible);
+        } else if self.console_visible.get() {
+            // Still up by Ctrl+O: the keys go back to the command line.
+            tree.focus(self.console);
+        }
+        let Some(manager) = self.active_manager(tree) else {
+            return;
+        };
+        let on = tree.get::<Manager>(manager).expect("a Manager");
+        let (panel, left, right) = (on.active_panel.get(), on.left, on.right);
+        let panel = tree.get::<Panel>(panel).expect("a Panel");
+        if let Some(cwd) = cwd
+            && cwd != panel.path.get()
+            && cwd.is_dir()
+        {
+            panel.path.set(cwd.to_path_buf());
+        }
+        for each in [left, right] {
+            if let Some(panel) = tree.get::<Panel>(each) {
+                panel.reload();
+            }
+        }
+    }
+
+    /// Offer `event` to the command line: what a key everything nearer the
+    /// keyboard declined is typed on.
+    async fn type_on_line(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
+        let line = self.command_line;
+        let Some(mut widget) = tree.take_widget::<CommandLine>(line) else {
+            return false;
+        };
+        let taken = widget.on_key(line, tree, event).await;
+        tree.restore_widget(line, widget);
+        taken
+    }
+}
+
+/// Ctrl+O's flip, on the cells it needs rather than on the shell, which may
+/// be lifted out of the tree while its own handler calls it.
+fn toggle(tree: &mut Tree, console: WidgetId, desktop: WidgetId, console_visible: Reactive<bool>) {
+    let Some(active_window) = tree.get::<Desktop>(desktop).map(|on| on.active_window) else {
+        return;
+    };
+    let showing = !console_visible.get();
+    let window = active_window.get();
+    if !showing && window.is_none() {
+        return;
+    }
+    if showing {
+        start_console(tree, console);
+        if let (Some(window), Some(focused)) = (window, tree.focused())
+            && tree.holds(window, Some(focused))
+        {
+            Desktop::with(tree, desktop, |on, _| on.save_focus(window, focused));
+        }
+    }
+    console_visible.set(showing);
+    if showing {
+        tree.focus(console);
+    } else if let Some(window) = window {
+        Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
+    }
+}
+
+impl Shell {
     // -- file managers ------------------------------------------------------
 
     /// The file manager nearest the top of the desktop, or None if none is
@@ -251,8 +414,8 @@ fn show_console(tree: &mut Tree, console_visible: Reactive<bool>, console: Widge
 
 /// Start the console's shell, if an application is running to hear it.
 fn start_console(tree: &Tree, console: WidgetId) {
-    if let (Some(waker), Some(on)) = (tree.waker(), tree.get::<Console>(console)) {
-        on.start(console, &waker, None);
+    if let Some(on) = tree.get::<Console>(console) {
+        on.start(console, tree);
     }
 }
 
@@ -325,7 +488,48 @@ impl Widget for Shell {
             EventType::of::<OpenTreeWindow>(),
             EventType::of::<NewManager>(),
             EventType::of::<About>(),
+            EventType::of::<ExecuteCommandLine>(),
+            EventType::of::<CommandLineHome>(),
+            EventType::of::<CommandLineEnd>(),
         ]
+    }
+
+    /// Enter, Home and End are the command line's only while it has text.
+    ///
+    /// And Enter only while no command is running: the program has the keys
+    /// then, and a second command would be typed at it.
+    fn enables(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        let command = command as &dyn std::any::Any;
+        if command.is::<ExecuteCommandLine>()
+            || command.is::<CommandLineHome>()
+            || command.is::<CommandLineEnd>()
+        {
+            if self.command_line(tree).value.get().trim().is_empty() {
+                return false;
+            }
+            if command.is::<ExecuteCommandLine>() {
+                return !self.busy.get();
+            }
+        }
+        true
+    }
+
+    /// The command line's caret, when the keys that fell this far go there.
+    ///
+    /// Asked because the widget holding the keyboard -- a panel, the idle
+    /// console -- has no caret of its own, and what it declines is what
+    /// reaches [`Widget::on_key`] here and so the command line.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        if !self.line.visible.get() {
+            return None;
+        }
+        if self.busy.get() && self.console_geometry.is_focused() {
+            // A program has the keys, and has hidden its cursor or been
+            // scrolled away from: nothing typed now reaches the line.
+            return None;
+        }
+        let (x, y) = self.caret.get()?;
+        Some((self.line.x.get() + x, self.line.y.get() + y))
     }
 
     /// F10: the menu bar is this screen's, so the command stops here.
@@ -365,21 +569,45 @@ impl Widget for Shell {
         if let Some(chosen) = event.downcast_ref::<ChosenEvent>() {
             return handled(self.on_chosen(tree, chosen));
         }
+        if event.downcast_ref::<CommandLineHome>().is_some() {
+            self.command_line(tree).home();
+            return handled(true);
+        }
+        if event.downcast_ref::<CommandLineEnd>().is_some() {
+            self.command_line(tree).end();
+            return handled(true);
+        }
+        if event.downcast_ref::<ExecuteCommandLine>().is_some() {
+            let command = self.command_line(tree).value();
+            self.run_command(tree, &command);
+            return handled(true);
+        }
+        if let Some(finished) = event.downcast_ref::<CommandFinished>() {
+            // The command line's command is done: raised by the console from
+            // the pty's reader, as Python's application hears it posted.
+            self.command_finished(tree, finished.status, finished.cwd.as_deref());
+            return handled(true);
+        }
         handled(false)
     }
 
-    /// Alt+letter drops the menu whose caption carries that letter.
+    /// Alt+letter drops a menu; anything else is typed on the command line.
     ///
     /// Reached only by a key that everything nearer the keyboard declined,
-    /// so a dialog's Alt+letter walk and the console's child both come
-    /// first: the console sends Meta+F to its program, as DOS Navigator's
-    /// user screen would have.
+    /// so a dialog's Alt+letter walk and a running program both come first:
+    /// the console sends Meta+F to its program, as DOS Navigator's user
+    /// screen would have.  What is left once the menu has passed is what
+    /// `TCommandLine` got by being `ofPostProcess` -- the printable
+    /// characters and the editing keys a panel has no use for.
     fn on_key<'a>(
         &'a mut self,
         _id: WidgetId,
         tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
-        handled(MenuBar::open_hotkey(tree, self.menu, event))
+        if MenuBar::open_hotkey(tree, self.menu, event) {
+            return handled(true);
+        }
+        Box::pin(async move { self.type_on_line(tree, event).await })
     }
 }
