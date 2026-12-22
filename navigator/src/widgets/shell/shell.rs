@@ -9,8 +9,8 @@ use navkit::reactive::Reactive;
 use navkit::stylesheet::Stylesheet;
 use navkit::widget::Geometry;
 use navkit::{Frame, Surface, Tree, Widget, WidgetId};
-use navml::component::Component;
 use navml::widgets::desktop::{Desktop, EmptiedEvent};
+use navml::widgets::layout::dock_layout::DockLayout;
 
 use crate::scheme::default_scheme;
 use crate::widgets::console::Console;
@@ -65,7 +65,8 @@ impl Shell {
     ) -> WidgetId {
         let scheme = scheme.unwrap_or_else(default_scheme);
         let id = tree.insert_building(Frame::default(), |tree, id, geometry: Geometry| {
-            let markup = ShellMarkup::build(tree, id, geometry);
+            let base = DockLayout::build(tree, id, geometry);
+            let markup = ShellMarkup::build(tree, id, base);
             geometry.set_stylesheet(scheme);
             Shell {
                 markup,
@@ -160,8 +161,25 @@ impl ShellEvents for Shell {
 }
 
 impl Widget for Shell {
-    fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
-        Component::layout(&self.markup, width, height);
+    /// `DockLayout`'s: Python's `Shell(DockLayout)` inherits it.
+    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
+        self.markup.base.layout(id, tree, width, height);
+    }
+
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.mounted(id, tree);
+    }
+
+    fn children_changed(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.children_changed(id, tree);
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {

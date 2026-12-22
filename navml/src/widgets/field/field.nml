@@ -1,4 +1,5 @@
 use crate::widgets::input_line::InputLine;
+use crate::widgets::layout::horizontal_layout::HorizontalLayout;
 use crate::widgets::label::Label;
 
 #: A caption and the line it names, side by side.
@@ -12,7 +13,10 @@ use crate::widgets::label::Label;
 #: caller reaching through `field.entry`, and `link: Some(entry)` is what makes
 #: the caption's `~N~` put the keyboard in the line beside it -- which is the
 #: whole of what Turbo Vision's `TLabel` is *for*.
-Field:
+#:
+#: And it is a row, so it *is* a `HorizontalLayout`: the caption asks for
+#: `label_width` columns and no more, and the line takes the rest.
+Field(HorizontalLayout):
     #: The caption, with one `~A~` run.
     property label_text: ""
 
@@ -25,17 +29,10 @@ Field:
 
     Label:
         id: caption
-        x: 0
-        y: 0
-        width: parent.label_width
-        height: 1
+        inline_style: ::navkit::stylesheet::Declarations::parse(&format!("basis: {}; grow: 0", parent.label_width)).expect("two numbers")
         text: parent.label_text
         link: Some(entry)
         align: "left"
 
     InputLine:
         id: entry
-        x: parent.label_width
-        y: 0
-        width: (parent.width - parent.label_width).max(0)
-        height: 1

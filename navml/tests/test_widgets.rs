@@ -27,14 +27,16 @@ use navml::widgets::dialog::Answer;
 use navml::widgets::static_text::wrapped;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
-    Button, CheckBoxes, Cluster, Control, Dialog, Field, InputLine, Label, ListViewer, Modal,
-    RadioButtons, ScrollBar, Spacer, StaticText, Timer, Window,
+    Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, HorizontalLayout,
+    InputLine, Label, Layout, ListViewer, Modal, RadioButtons, ScrollBar, Spacer, StackLayout,
+    StaticText, Timer, VerticalLayout, Window,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
-/// Every component the library publishes, by the name its directory has.
-const WIDGETS: [(&str, Insert); 17] = [
+/// Every component the library publishes, by the name its directory has --
+/// a group's components by their path inside it.
+const WIDGETS: [(&str, Insert); 23] = [
     ("button", Button::insert),
     ("check_boxes", CheckBoxes::insert),
     ("cluster", Cluster::insert),
@@ -45,6 +47,12 @@ const WIDGETS: [(&str, Insert); 17] = [
     ("field", Field::insert),
     ("input_line", InputLine::insert),
     ("label", Label::insert),
+    ("layout/dock_layout", DockLayout::insert),
+    ("layout/grid_layout", GridLayout::insert),
+    ("layout/horizontal_layout", HorizontalLayout::insert),
+    ("layout/layout", Layout::insert),
+    ("layout/stack_layout", StackLayout::insert),
+    ("layout/vertical_layout", VerticalLayout::insert),
     ("list_viewer", ListViewer::insert),
     ("modal", Modal::insert),
     ("radio_buttons", RadioButtons::insert),
@@ -72,16 +80,29 @@ fn at(x: i32, y: i32, width: i32, height: i32) -> Frame {
 }
 
 /// [`WIDGETS`] is every directory under `src/widgets`, so a widget added
-/// there and not here fails this rather than going untested.
+/// there and not here fails this rather than going untested.  A directory
+/// holding no file of its own name is a group, and its directories count.
 #[test]
 fn the_list_is_every_component_directory() {
+    fn components(directory: &std::path::Path, prefix: &str, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let is_component = path.join(format!("{name}.rs")).exists()
+                || path.join(format!("{name}.nml")).exists();
+            if is_component {
+                found.push(format!("{prefix}{name}"));
+            } else {
+                components(&path, &format!("{prefix}{name}/"), found);
+            }
+        }
+    }
     let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets");
-    let mut directories: Vec<String> = std::fs::read_dir(widgets)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
-        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-        .collect();
+    let mut directories = Vec::new();
+    components(&widgets, "", &mut directories);
     directories.sort();
     let listed: Vec<&str> = WIDGETS.iter().map(|(name, _)| *name).collect();
     assert_eq!(directories, listed);

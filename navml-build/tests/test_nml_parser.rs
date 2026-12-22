@@ -104,16 +104,19 @@ fn the_root_block_declares_a_component() {
 fn the_dialog_is_read_the_way_its_generated_half_was_written() {
     let document = parse_file(&widget("dialog.nml")).unwrap();
     let names: Vec<&[String]> = document.imports.iter().map(|i| &i.names[..]).collect();
-    assert_eq!(names, [["Button"], ["StaticText"], ["Modal"]]);
+    assert_eq!(
+        names,
+        [["Button"], ["HorizontalLayout"], ["StaticText"], ["Modal"]]
+    );
     let declared: Vec<&str> = document
         .root
         .declarations
         .iter()
         .map(|d| d.name())
         .collect();
-    assert_eq!(declared, ["buttons", "prompt", "button_row"]);
+    assert_eq!(declared, ["buttons", "prompt"]);
     let ids: Vec<&str> = document.ids().into_iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, ["message", "ok", "cancel", "info"]);
+    assert_eq!(ids, ["message", "row", "ok", "cancel", "info"]);
 
     let types: Vec<&str> = document
         .root
@@ -121,8 +124,14 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
         .iter()
         .map(|child| child.type_name.as_str())
         .collect();
-    assert_eq!(types, ["StaticText", "Button", "Button", "Button"]);
+    assert_eq!(types, ["StaticText", "HorizontalLayout"]);
     let blocks: BTreeMap<&str, &navml_build::parser::Block> = document.ids().into_iter().collect();
+    let row: Vec<&str> = blocks["row"]
+        .children
+        .iter()
+        .map(|child| child.type_name.as_str())
+        .collect();
+    assert_eq!(row, ["Button"; 3]);
     let message: Vec<(&str, &str)> = blocks["message"]
         .properties
         .iter()
@@ -184,6 +193,7 @@ fn the_generated_half_cites_lines_the_parser_found() {
             found.extend(block.handlers.iter().map(|h| h.line));
             found.extend(block.declarations.iter().map(Directive::line));
             if let Some(style) = &block.style {
+                found.push(style.line);
                 found.extend(style.declarations.iter().map(|d| d.line));
             }
         }
@@ -220,6 +230,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
         modules,
         [
             ["crate::widgets::button"],
+            ["crate::widgets::layout::horizontal_layout"],
             ["crate::widgets::static_text"],
             ["crate::widgets::modal"]
         ]
@@ -229,6 +240,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
         sources,
         [
             "use crate::widgets::button::Button;",
+            "use crate::widgets::layout::horizontal_layout::HorizontalLayout;",
             "use crate::widgets::static_text::StaticText;",
             "use crate::widgets::modal::Modal;"
         ]

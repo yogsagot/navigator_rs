@@ -396,36 +396,44 @@ fn a_flat_document_beside_a_component_directory_is_never_read() {
 
 /// Every directory under either component library is a component: a
 /// `mod.rs`, and a `.rs` or `.nml` repeating the directory's name -- with no
-/// flat file of that name left beside it.
+/// flat file of that name left beside it.  Or a **group** (navml's `layout/`,
+/// Python's `navml/widgets/layout`): a `mod.rs` and no file of its own name,
+/// whose directories are held to the same rule.
 ///
 /// Without the `mod.rs` the failure is quiet: rustc never compiles the
 /// directory, navml-build still generates its markup, and the symptom is an
 /// unresolved import far from here.
 #[test]
 fn every_component_directory_is_a_module() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    for library in ["navml/src/widgets", "navigator/src/widgets"] {
-        let library = workspace.join(library);
+    fn components(library: &Path) -> usize {
         let mut count = 0;
-        for entry in std::fs::read_dir(&library).unwrap() {
+        for entry in std::fs::read_dir(library).unwrap() {
             let directory = entry.unwrap().path();
             if !directory.is_dir() {
                 continue;
             }
-            count += 1;
             let stem = directory.file_name().unwrap().to_str().unwrap();
             let shown = directory.display();
             assert!(directory.join("mod.rs").exists(), "{shown} has no mod.rs");
-            assert!(
-                directory.join(format!("{stem}.rs")).exists()
-                    || directory.join(format!("{stem}.nml")).exists(),
-                "{shown} holds no {stem}.rs or {stem}.nml"
-            );
             for suffix in [".rs", ".nml"] {
                 let flat = library.join(format!("{stem}{suffix}"));
                 assert!(!flat.exists(), "{} beside {shown}", flat.display());
             }
+            let is_component = directory.join(format!("{stem}.rs")).exists()
+                || directory.join(format!("{stem}.nml")).exists();
+            if is_component {
+                count += 1;
+            } else {
+                let inside = components(&directory);
+                assert!(inside > 0, "{shown} holds no {stem}.rs or {stem}.nml");
+                count += inside;
+            }
         }
-        assert!(count > 0, "{}", library.display());
+        count
+    }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for library in ["navml/src/widgets", "navigator/src/widgets"] {
+        let library = workspace.join(library);
+        assert!(components(&library) > 0, "{}", library.display());
     }
 }

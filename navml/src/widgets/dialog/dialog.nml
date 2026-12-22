@@ -1,4 +1,5 @@
 use crate::widgets::button::Button;
+use crate::widgets::layout::horizontal_layout::HorizontalLayout;
 use crate::widgets::static_text::StaticText;
 use crate::widgets::modal::Modal;
 
@@ -21,15 +22,6 @@ Dialog(Modal):
     #: The line of text above the buttons.
     property prompt: ""
 
-    #: Where the row of buttons starts, so that it stays centred whether two
-    #: of them are showing or three.  A *conditional expression* rather than a
-    #: conditional: what varies is a value and not the shape of the tree.  Each
-    #: button is 11 columns -- nine of face, two of bracket, one of shadow --
-    #: with two between, so three span 37 and two span 24.  `div_euclid` is
-    #: Python's `//`, which floors where Rust's `/` truncates.
-    property button_row: i32 = if self.buttons == "ok-cancel-help" { (self.width - 37).div_euclid(2) } else { (self.width - 24).div_euclid(2) }
-
-
     StaticText:
         id: message
         x: 2
@@ -39,34 +31,44 @@ Dialog(Modal):
         text: parent.prompt
         wrap: true
 
-    Button:
-        id: ok
-        text: "O~K~"
-        default: true
-        x: parent.button_row.max(1)
+    #: The buttons, centred as a row.  Each is 11 columns -- nine of face, two
+    #: of bracket, one of shadow -- with two between, and a hidden one gives
+    #: up its slot, so two stay centred as well as three do.
+    HorizontalLayout:
+        id: row
+        x: 0
         y: (parent.height - 4).max(0)
-        width: 11
+        width: parent.width
         height: 2
+        spacing: 2
+        justify: "center"
 
-    Button:
-        id: cancel
-        text: "~C~ancel"
-        visible: parent.buttons != "ok"
-        x: (parent.button_row + 13).max(1)
-        width: 11
-        height: 2
-        y: (parent.height - 4).max(0)
+        Button:
+            id: ok
+            text: "O~K~"
+            default: true
+            style:
+                basis: 11
+                grow: 0
 
-    #: Routed by an explicit line, because `show_info` is named for what the
-    #: dialog *does* rather than for what happened to it -- the escape hatch
-    #: from the `on_<id>_<event>` convention, and the third of the three ways a
-    #: child's event reaches this component's hand-written half.
-    Button:
-        id: info
-        text: "~H~elp"
-        visible: parent.buttons == "ok-cancel-help"
-        x: (parent.button_row + 26).max(1)
-        width: 11
-        height: 2
-        y: (parent.height - 4).max(0)
-        on_click: root.show_info(event).await
+        Button:
+            id: cancel
+            text: "~C~ancel"
+            visible: root.buttons != "ok"
+            style:
+                basis: 11
+                grow: 0
+
+        #: Routed by an explicit line, because `show_info` is named for what
+        #: the dialog *does* rather than for what happened to it -- the escape
+        #: hatch from the `on_<id>_<event>` convention, and the third of the
+        #: three ways a child's event reaches this component's hand-written
+        #: half.
+        Button:
+            id: info
+            text: "~H~elp"
+            visible: root.buttons == "ok-cancel-help"
+            style:
+                basis: 11
+                grow: 0
+            on_click: root.show_info(event).await

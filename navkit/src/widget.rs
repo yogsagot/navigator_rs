@@ -903,6 +903,16 @@ pub trait Widget: Any {
     /// Synchronous and eventless, for the reasons [`Widget::mounted`] gives.
     fn unmounting(&mut self, _id: WidgetId, _tree: &mut Tree) {}
 
+    /// Called after [`Tree::add`], [`Tree::remove`], [`Tree::raise_child`] or
+    /// [`Tree::lower_child`] changed this widget's children.
+    ///
+    /// The children list is not reactive, so a widget that arranges its
+    /// children (navml's layouts) hears of a change here -- Python's layout
+    /// overrides `add` and `remove` instead, which a Rust widget cannot,
+    /// since they are the tree's.  Not called while the widget is out of the
+    /// tree (being built, or running its own handler).
+    fn children_changed(&mut self, _id: WidgetId, _tree: &mut Tree) {}
+
     /// Handle a widget's own event, travelling up from the widget that
     /// raised it; see [`Tree::emit`].  Tell event types apart with
     /// `event.downcast_ref::<ClickEvent>()`.  Resolve to true to claim it.
@@ -1292,6 +1302,12 @@ impl Tree {
             self.mount(child);
         }
         self.invalidate();
+        self.children_changed(parent);
+    }
+
+    /// Tell `parent` its children changed; see [`Widget::children_changed`].
+    fn children_changed(&mut self, parent: WidgetId) {
+        self.with_widget(parent, |widget, tree| widget.children_changed(parent, tree));
     }
 
     /// Detach `child` from `parent`, unmounting it and everything under it
@@ -1316,6 +1332,7 @@ impl Tree {
         self.nodes[child].parent = None;
         self.nodes[child].geometry.parent.set(None);
         self.invalidate();
+        self.children_changed(parent);
     }
 
     /// Move `child` to the top of `parent`'s z-order: painted last, hit
@@ -1335,6 +1352,7 @@ impl Tree {
             children.remove(index);
             children.push(child);
             self.invalidate();
+            self.children_changed(parent);
         }
     }
 
@@ -1348,6 +1366,7 @@ impl Tree {
             children.remove(index);
             children.insert(0, child);
             self.invalidate();
+            self.children_changed(parent);
         }
     }
 

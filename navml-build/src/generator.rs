@@ -949,11 +949,22 @@ impl<'a> Build<'a> {
         }
         coder.blank();
         coder.add(0, format!("impl ::navkit::Widget for {name} {{"));
-        coder.add(1, "fn layout(&mut self, _id: ::navkit::WidgetId, _tree: &mut ::navkit::Tree, width: i32, height: i32) {");
-        coder.add(
-            2,
-            format!("{COMPONENT_TRAIT}::layout(&self.markup, width, height);"),
-        );
+        if base.is_some() {
+            // Python's generated class lists the base first, so the base's
+            // `layout` wins over the component's size-only one -- a
+            // `Field(HorizontalLayout)` arranges its children.
+            coder.add(1, "fn layout(&mut self, id: ::navkit::WidgetId, tree: &mut ::navkit::Tree, width: i32, height: i32) {");
+            coder.add(
+                2,
+                "::navkit::Widget::layout(&mut self.markup.base, id, tree, width, height);",
+            );
+        } else {
+            coder.add(1, "fn layout(&mut self, _id: ::navkit::WidgetId, _tree: &mut ::navkit::Tree, width: i32, height: i32) {");
+            coder.add(
+                2,
+                format!("{COMPONENT_TRAIT}::layout(&self.markup, width, height);"),
+            );
+        }
         coder.add(1, "}");
         coder.blank();
         coder.add(1, "fn type_names(&self) -> ::std::vec::Vec<&'static str> {");
@@ -1029,7 +1040,7 @@ impl<'a> Build<'a> {
             );
             coder.add(2, "::navkit::Widget::cursor_position(&self.markup.base)");
             coder.add(1, "}");
-            for method in ["mounted", "unmounting"] {
+            for method in ["mounted", "unmounting", "children_changed"] {
                 coder.blank();
                 coder.add(1, format!("fn {method}(&mut self, id: ::navkit::WidgetId, tree: &mut ::navkit::Tree) {{"));
                 coder.add(

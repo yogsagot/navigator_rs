@@ -195,7 +195,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   it cannot collide with the including module's `use`s; `parent` in a child block resolves statically to the
   component (in the root block it is refused: nothing outside the document can be read while it is built). Every
   component offers `build(tree, id, geometry)` -- a derived markup-only one calls its base's -- and `insert(tree,
-  frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` and `Control` Rust only, `Field` markup only (`pub mod
+  frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` and `Control` Rust only, `Field` markup only and derived from the Rust-only `HorizontalLayout` (`pub mod
   field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Modal`/`Window`/`ScrollBar` both, `Dialog` both and
   derived from `Modal`, `Manager` (nav) both and derived from `Window`, `Desktop` Rust only, `Label`/`Button`/`InputLine`/`ListViewer` both and derived from the Rust-only `Control`
   (`Label(Control):`; Label's hand-written `build` calls `Control::build_accepting(.., false)`, since
@@ -361,6 +361,28 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   Option<String>`, and `rows` bound in the root block to `(self.height - 2 - self.header).max(0)`), no longer the
   hand-written `Reactive`/`Computed`. `Panel::layout` now delegates to its `ListViewer` (Python's inherited
   size-only component layout): navkit's default layout would have handed the bar the panel's width.
+- Layouts (Python's `bbf6e48d4`): navml's `widgets/layout/` is a **group** (a `mod.rs`, no file of its own name;
+  the directory tests recurse into it) of Rust-only components -- `layout` (the shared core `Layout`, Python's plain
+  one, plus `distribute`, `LinearPlan`, `BASIS`/`GROW`, `hint`), `horizontal_layout`, `vertical_layout`,
+  `stack_layout`, `dock_layout` (`DOCK`), `grid_layout`. Python's subclasses override `plan`; here each concrete
+  layout hands its embedded `Layout` an `Rc<dyn Plan>` (`fn plan(width, height, children: &[Geometry]) ->
+  Vec<Option<Rect>>`), and Python's `LinearLayout` has no struct (`LinearPlan`, and the name in `type_names`).
+  Arranging is an effect registered in `mounted`; the children list is not reactive, so navkit gained
+  **`Widget::children_changed`** (called by `Tree::add`/`remove`/`raise_child`/`lower_child` on the parent, unless it
+  is lifted), Python's `add`/`remove` overrides. **Known difference**: the effect cannot hold the tree, so it assigns
+  each child's rectangle directly (bound sides stepped around) where Python calls the child's `layout()`;
+  `Widget::layout` and `children_changed` have the tree and do call it. A hint is a child's `style:` block naming
+  `basis`/`grow`/`dock`: the build-time check only knows the style properties of the components a document imports,
+  read from `const` items with a literal key, so each concrete layout's `impl` spells out the ones its children carry
+  (`HorizontalLayout::BASIS` = `StyleProperty::number("basis", 0)`), and `Layout::with_plan`/`DockLayout::build`
+  register them at run time before any child's inline style is parsed. The resolver now takes a Rust-only type's
+  names from the literals of its `fn type_names` (`ShellMarkup::TYPE_NAMES` is `["Shell", "DockLayout", "Layout",
+  "Component"]`), and a markup-only component derived from another (Field) delegates `layout` and
+  `children_changed` to its base (Python's MRO puts the base's `layout` first). Rewritten onto layouts:
+  `Field(HorizontalLayout)` (the caption's `inline_style` binds `basis`), Dialog's buttons in a centred `row`
+  (`button_row` gone), Manager's panels in a `panels` row, and `Shell(DockLayout)` (bars docked, the clock `dock:
+  none`, console and desktop both `fill`), whose hand-written half delegates `layout`/`mounted`/`children_changed`
+  to its base and keeps its own fill.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -372,8 +394,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `84d32c8b4` "Scrollbar". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
-root, and `cargo test` always runs a package's tests from that package's directory.) Next: `bbf6e48d4` "Layouts".
+Last ported Python commit: `bbf6e48d4` "Layouts". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
+root, and `cargo test` always runs a package's tests from that package's directory.) Next: `ecd4ddc53` "Widget gruoping".
 
 ## Commands
 

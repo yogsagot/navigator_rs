@@ -424,7 +424,11 @@ fn the_desktop_is_built_from_its_document() {
     assert_eq!(<ManagerMarkup as Component>::SOURCE, "manager.nml");
     assert_eq!(<ShellMarkup as Component>::SOURCE, "shell.nml");
     assert_eq!(ManagerMarkup::TYPE_NAMES, ["Manager", "Window", TYPE_NAME]);
-    assert_eq!(ShellMarkup::TYPE_NAMES, ["Shell", TYPE_NAME]);
+    // A layout, so a sheet's `DockLayout { }` or `Layout { }` matches it.
+    assert_eq!(
+        ShellMarkup::TYPE_NAMES,
+        ["Shell", "DockLayout", "Layout", TYPE_NAME]
+    );
 }
 
 #[test]
@@ -432,12 +436,19 @@ fn the_geometry_in_the_document_is_what_places_the_children() {
     let (tree, id) = screen(100, 30);
     let shell = shell_of(&tree, id);
     let manager = shell.manager;
-    let left = tree.geometry(manager_of(&tree, id).left);
-    assert!(left.width.is_bound());
+    let on = manager_of(&tree, id);
+    let (left, right) = (tree.geometry(on.left), tree.geometry(on.right));
+    // The row is bound to the window; the panels in it are arranged by it,
+    // so their own geometry is the layout's to write and carries no binding.
+    assert!(tree.geometry(on.panels).width.is_bound());
+    assert!(!left.width.is_bound());
     assert!(tree.geometry(shell.desktop).visible.is_bound());
     assert!(!tree.geometry(manager).width.is_bound());
+    assert_eq!((left.width.get(), right.x.get()), (50, 50));
     let console = tree.geometry(shell.console);
-    assert_eq!((left.width.get(), console.height.get()), (50, 28));
+    assert_eq!((console.y.get(), console.height.get()), (1, 28));
+    let (keybar, desktop) = (tree.geometry(shell.keybar), tree.geometry(shell.desktop));
+    assert_eq!((keybar.y.get(), desktop.height.get()), (29, 28));
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub mod dialog;
 pub mod field;
 pub mod input_line;
 pub mod label;
+pub mod layout;
 pub mod list_viewer;
 pub mod modal;
 pub mod radio_buttons;
@@ -45,6 +46,12 @@ pub use dialog::Dialog;
 pub use field::Field;
 pub use input_line::InputLine;
 pub use label::Label;
+pub use layout::dock_layout::DockLayout;
+pub use layout::grid_layout::GridLayout;
+pub use layout::horizontal_layout::HorizontalLayout;
+pub use layout::layout::Layout;
+pub use layout::stack_layout::StackLayout;
+pub use layout::vertical_layout::VerticalLayout;
 pub use list_viewer::ListViewer;
 pub use modal::Modal;
 pub use radio_buttons::RadioButtons;
@@ -68,5 +75,8 @@ pub use window::Window;
 /// with other defaults, are navkit's and registered from the start.
 pub fn register_properties() {
     cluster::LOOK.register();
+    layout::BASIS.register();
+    layout::GROW.register();
+    layout::dock_layout::DOCK.register();
     scroll_bar::CHARS.register();
 }

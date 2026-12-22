@@ -130,7 +130,7 @@ fn every_widget_is_constructed_before_any_property_is_installed() {
     let installs: Vec<usize> = (0..lines.len())
         .filter(|i| lines[*i].contains(".x.set("))
         .collect();
-    assert_eq!(constructions.len(), 4);
+    assert_eq!(constructions.len(), 5); // the message, the row and its three buttons
     assert!(constructions.iter().max() < installs.iter().min());
 }
 
@@ -147,7 +147,7 @@ fn a_literal_is_set_and_an_expression_bound() {
 /// `parent` in a child block is resolved statically to the component.
 #[test]
 fn parent_in_a_child_block_is_the_component() {
-    assert!(build("field").contains("_entry_geometry.x.bind(move || label_width.get());"));
+    assert!(build("field").contains("_caption_text.bind(move || label_text.get());"));
 }
 
 // -- what a child's event reaches --------------------------------------------

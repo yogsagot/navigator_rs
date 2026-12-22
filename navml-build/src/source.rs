@@ -83,6 +83,10 @@ pub struct SourceType {
     /// The types `fn emits` names in `EventType::of::<..>()`, as written.
     pub emits: Vec<String>,
     pub style_properties: Vec<StylePropertySource>,
+    /// The string literals `fn type_names` returns, if it spells them out
+    /// (`vec!["DockLayout", "Layout"]`) -- a Rust-only type's names, its
+    /// bases' included, for a document deriving from it.
+    pub type_names: Vec<String>,
     /// The parameter names of `fn insert`, if the type defines one.
     pub insert: Option<Vec<String>>,
 }
@@ -460,6 +464,13 @@ impl Reader<'_> {
                 }
                 if name.is_word("insert") {
                     entry.insert = Some(self.parameters(index, after));
+                }
+                if name.is_word("type_names") {
+                    entry.type_names = (index..after)
+                        .map(|at| &self.tokens[at])
+                        .filter(|t| t.kind == Kind::Literal && t.text.starts_with('"'))
+                        .map(|t| t.text.trim_matches('"').to_string())
+                        .collect();
                 }
                 is_async = false;
                 index = after;

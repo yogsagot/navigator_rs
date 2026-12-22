@@ -527,7 +527,11 @@ impl Resolver {
             is_widget: found.is_widget,
             module: Some(self.spell(module)),
             attributes: geometry(),
-            type_names: vec![name.to_string()],
+            type_names: if found.type_names.is_empty() {
+                vec![name.to_string()]
+            } else {
+                found.type_names.clone()
+            },
             methods: found.methods.clone(),
             insert: found.insert.clone(),
             ..Component::default()

@@ -159,9 +159,12 @@ fn each_half_of_each_level_builds_its_tree_exactly_once() {
     let dialog = tree.get::<Dialog>(id).unwrap();
     dialog.prompt.set("Save?".to_string());
     dialog.modal_width.set(40);
-    assert_eq!(tree.children(id).len(), 4);
-    assert_eq!(tree.children(id)[0], dialog.message); // the derived document's own
-    assert_eq!(tree.children(id)[1], dialog.ok);
+    // The derived document's own: the message, and the row of buttons.
+    assert_eq!(tree.children(id), [dialog.message, dialog.row]);
+    assert_eq!(
+        tree.children(dialog.row),
+        [dialog.ok, dialog.cancel, dialog.info]
+    );
     assert_eq!(static_text(&tree, dialog.message).text.get(), "Save?");
     // Modal declares no children at all, so this is also the proof that a
     // base with an empty tree costs the derived one nothing.
@@ -390,9 +393,15 @@ fn a_markup_only_component_is_its_generated_half() {
         "navigator"
     );
     assert_eq!(label(&tree, caption).link.get(), Some(entry));
+    // A row since Python's `bbf6e48d4`: the caption asks for `label_width`
+    // columns and the line takes the rest, once the row is mounted.
+    tree.set_root(Some(id));
+    tree.layout(id, 30, 1);
+    navkit::testing::settle();
     assert_eq!(tree.geometry(entry).x.get(), 12);
     assert_eq!(tree.geometry(entry).width.get(), 18);
     tree.get::<Field>(id).unwrap().label_width.set(8);
+    navkit::testing::settle();
     assert_eq!(tree.geometry(caption).width.get(), 8);
     assert_eq!(tree.geometry(entry).width.get(), 22);
 }
@@ -632,7 +641,7 @@ fn the_markup_names_every_composed_handler_the_rust_half_defines() {
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("id: "))
         .collect();
-    assert_eq!(ids, ["message", "ok", "cancel", "info"]);
+    assert_eq!(ids, ["message", "row", "ok", "cancel", "info"]);
 
     let source = widget_file("dialog", ".rs");
     let composed: Vec<&str> = source
