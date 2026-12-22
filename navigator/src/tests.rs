@@ -1856,7 +1856,10 @@ fn the_application_keeps_only_what_is_global() {
     let app = quiet_navigator(&root);
     let table = app.context.tree.application_keys();
     let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
-    assert_eq!(keys, BTreeSet::from(["ctrl+o", "f1", "f10", "alt+x"]));
+    assert_eq!(
+        keys,
+        BTreeSet::from(["ctrl+o", "ctrl+f3", "f1", "f10", "alt+x"])
+    );
     assert!(bound::<ToggleConsole>(&table["ctrl+o"]).is_some());
     assert!(bound::<Help>(&table["f1"]).is_some());
     assert!(bound::<OpenMenu>(&table["f10"]).is_some());
@@ -3519,4 +3522,127 @@ fn the_disk_menu_entry_is_enabled() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+// -- Manager > New (Ctrl+F3) ---------------------------------------------------
+
+/// Every file manager on the desktop, bottom first.
+fn managers(tree: &Tree) -> Vec<WidgetId> {
+    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+    Desktop::windows(tree, shell.desktop)
+        .into_iter()
+        .filter(|&window| tree.get::<Manager>(window).is_some())
+        .collect()
+}
+
+#[test]
+fn ctrl_f3_opens_another_file_manager_where_the_active_panel_is() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("down").into(),
+            key("enter").into(), // left panel into alpha
+            ctrl("f3").into(),
+            Action::call(move |context| {
+                probe.lock().unwrap().push(active_window(&context.tree));
+            }),
+        ],
+    )
+    .unwrap();
+    let tree = &app.context.tree;
+    let [first, second] = managers(tree)[..] else {
+        panic!("two file managers");
+    };
+    assert_eq!(*seen.lock().unwrap(), [Some(second)]);
+    assert_eq!(first, shell(&app).manager);
+    let manager = tree.get::<Manager>(second).unwrap();
+    assert!(manager.markup.base.zoomed.get());
+    let path_of = |panel| tree.get::<Panel>(panel).unwrap().path.get();
+    assert_eq!(path_of(manager.left), root.join("alpha"));
+    assert_eq!(path_of(manager.right), root.join("alpha"));
+    assert!(tree.holds(second, tree.focused()));
+}
+
+#[test]
+fn ctrl_f3_from_the_console_with_no_file_manager_left() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            ctrl("f4").into(), // close the only one
+            Action::call(|_| {}),
+            ctrl("f3").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let tree = &app.context.tree;
+    assert!(!tree.is_mounted(shell(&app).manager));
+    let [only] = managers(tree)[..] else {
+        panic!("one file manager");
+    };
+    assert!(!shell(&app).console_visible.get());
+    assert!(tree.holds(only, tree.focused()));
+}
+
+#[test]
+fn the_tree_window_steers_the_file_manager_in_front() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            ctrl("f3").into(),
+            Action::call(|_| {}),
+            Action::call(|context| {
+                let tree = &mut context.tree;
+                let origin = tree.origin().unwrap();
+                tree.emit_soon(origin, OpenTreeWindow);
+            }),
+            Action::call(|_| {}),
+            letter_key('+').into(),
+            key("down").into(),
+            key("enter").into(),
+        ],
+    )
+    .unwrap();
+    let tree = &app.context.tree;
+    let [first, second] = managers(tree)[..] else {
+        panic!("two file managers");
+    };
+    let left_of = |manager| {
+        let left = tree.get::<Manager>(manager).unwrap().left;
+        tree.get::<Panel>(left).unwrap().path.get()
+    };
+    assert_eq!(left_of(second), root.join("alpha"));
+    assert_eq!(left_of(first), root);
+}
+
+#[test]
+fn the_new_entry_is_ctrl_f3_and_is_enabled() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Manager", "New"]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe.lock().unwrap().push((
+                key_caption(tree, item, Some(left)),
+                tree.command_enabled_from(command, Some(left)),
+            ));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("Ctrl-F3".to_string(), true)]);
 }

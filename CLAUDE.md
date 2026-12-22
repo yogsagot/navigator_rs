@@ -514,6 +514,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   claims a `ChosenEvent` nobody nearer did by sending the manager's active panel there. `DirectoryTree`'s rows and
   info band read `inset`/`inner_width`, and a frameless `ListViewer` fills only its rows' columns. A test emits the
   command with `Tree::emit_soon(tree.origin(), ..)`, where Python spawns `run_command`.
+- New Manager menu (Python's `6b15605a6`): `commands::NewManager` (Ctrl+F3 in the application's table, so it works
+  from the console with no file manager open; Manager > New). The `Shell` handles it: `Shell::new_manager` opens a
+  zoomed `Manager` with both panels on the active one's directory (else the working directory) and, if the console
+  is showing, hides it and activates the new window -- inline, since the shell is lifted and `toggle_console`
+  takes its id. **`Shell::active_manager(tree)`** (the topmost `Manager` among `Desktop::windows`) replaces
+  `shell.manager` for the tree window and the unclaimed `ChosenEvent`; `shell.manager` stays the first one. On the
+  pty, Ctrl+F3 with none open lists the process's working directory, which the harness makes differ (Python runs
+  in its export).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -525,9 +533,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `69b811c2d` "Change directory window". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `6b15605a6` "New Manager menu". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`6b15605a6` "New Manager menu".
+`f3e7d0c55` "nav.sh".
 
 ## Commands
 

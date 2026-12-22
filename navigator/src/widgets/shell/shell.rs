@@ -17,7 +17,7 @@ use navml::widgets::desktop::{Desktop, EmptiedEvent};
 use navml::widgets::layout::dock_layout::DockLayout;
 use navml::widgets::menu::menu_bar::MenuBar;
 
-use crate::commands::OpenTreeWindow;
+use crate::commands::{NewManager, OpenTreeWindow};
 use crate::scheme::default_scheme;
 use crate::widgets::console::Console;
 use crate::widgets::manager::Manager;
@@ -131,24 +131,69 @@ impl Shell {
         }
     }
 
+    // -- file managers ------------------------------------------------------
+
+    /// The file manager nearest the top of the desktop, or None if none is
+    /// open.
+    ///
+    /// What a command meaning "the file manager" asks for, now that Manager >
+    /// New can open several: the one the user last had in front, whatever
+    /// other window -- a tree window, say -- is in front of it.  `manager`
+    /// stays the first one, kept for whoever asks what it was.
+    pub fn active_manager(&self, tree: &Tree) -> Option<WidgetId> {
+        Desktop::windows(tree, self.desktop)
+            .into_iter()
+            .rev()
+            .find(|&window| tree.get::<Manager>(window).is_some())
+    }
+
+    /// The directory of `manager`'s active panel.
+    fn active_path(tree: &Tree, manager: WidgetId) -> PathBuf {
+        let panel = tree
+            .get::<Manager>(manager)
+            .expect("a Manager")
+            .active_panel
+            .get();
+        tree.get::<Panel>(panel).expect("a Panel").path.get()
+    }
+
+    fn working_directory() -> PathBuf {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    }
+
+    /// Ctrl+F3: `OpenWindow`.  Another file manager, filling the desktop.
+    ///
+    /// DOS Navigator asked for a drive first and opened both panels on that
+    /// drive's current directory.  One root has no drive to ask for, so both
+    /// panels open where the file manager in front is -- or where Navigator
+    /// was started, with none open.
+    pub fn new_manager(&self, tree: &mut Tree) {
+        let start = match self.active_manager(tree) {
+            Some(current) => Shell::active_path(tree, current),
+            None => Shell::working_directory(),
+        };
+        let manager = Manager::on(tree, start.clone(), start);
+        let desktop = self.desktop;
+        Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, manager));
+        // Python's `toggle_console`, which this lifted shell cannot call by
+        // id: the console goes away and the new window takes the keyboard.
+        if self.console_visible.get() {
+            self.console_visible.set(false);
+            Desktop::with(tree, desktop, |on, tree| {
+                on.activate(desktop, tree, manager)
+            });
+        }
+    }
+
     // -- the directory tree window ------------------------------------------
 
     /// Disk > Directory tree: a tree window, opened on the active panel's
     /// directory -- or the working directory, with the file manager closed.
     pub fn open_tree_window(&self, tree: &mut Tree) {
-        let manager = self.manager;
-        let start = if tree.is_mounted(manager) {
-            let panel = tree
-                .get::<Manager>(manager)
-                .expect("a Manager")
-                .active_panel
-                .get();
-            Some(tree.get::<Panel>(panel).expect("a Panel").path.get())
-        } else {
-            None
+        let start = match self.active_manager(tree) {
+            Some(manager) => Shell::active_path(tree, manager),
+            None => Shell::working_directory(),
         };
-        let start =
-            start.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
         let window = TreeWindow::insert_at(tree, Frame::default(), &start);
         let desktop = self.desktop;
         Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
@@ -162,10 +207,9 @@ impl Shell {
     /// one thing that knows where the file manager is.  The keyboard stays in
     /// the tree, as `SendLocated` left it.
     fn on_chosen(&self, tree: &mut Tree, event: &ChosenEvent) -> bool {
-        let manager = self.manager;
-        if !tree.is_mounted(manager) {
+        let Some(manager) = self.active_manager(tree) else {
             return false;
-        }
+        };
         let Some(path) = event.node.data::<PathBuf>() else {
             return false;
         };
@@ -249,6 +293,7 @@ impl Widget for Shell {
         vec![
             EventType::of::<OpenMenu>(),
             EventType::of::<OpenTreeWindow>(),
+            EventType::of::<NewManager>(),
         ]
     }
 
@@ -265,6 +310,10 @@ impl Widget for Shell {
     ) -> Handled<'a> {
         if event.downcast_ref::<OpenMenu>().is_some() {
             MenuBar::open(tree, self.menu, 0, false);
+            return handled(true);
+        }
+        if event.downcast_ref::<NewManager>().is_some() {
+            self.new_manager(tree);
             return handled(true);
         }
         if event.downcast_ref::<OpenTreeWindow>().is_some() {

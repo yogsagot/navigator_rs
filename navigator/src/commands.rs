@@ -52,6 +52,10 @@ commands! {
     ///
     /// DOS Navigator's `cmChangeDir`, Panel > Change directory.
     ChangeDirectory => "ChDir";
+    /// Ctrl+F3: another file manager window, the size of the desktop.
+    ///
+    /// DOS Navigator's `cmCreatePanel`, Manager > New.
+    NewManager => "New";
     /// Disk > Directory tree: a *Directory Tree* window on the desktop.
     ///
     /// DOS Navigator's `cmCreateTree` -- here opening the `TTreeWindow` that

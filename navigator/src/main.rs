@@ -21,7 +21,7 @@ use navkit::commands::{Binding, Command, binding};
 use navkit::events::{CustomEvent, EventType};
 use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, WidgetId};
 
-use crate::commands::{Help, Quit, ToggleConsole};
+use crate::commands::{Help, NewManager, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::widgets::console::Console;
 use crate::widgets::{Manager, Shell};
@@ -100,7 +100,9 @@ impl Hooks for Navigator {
     /// yet, so it is disabled, and a disabled command's key is left for
     /// whoever is next -- the console's child gets F1 while Ctrl+O is
     /// showing it.  Ctrl+Q is not here: it is DOS Navigator's Quick view,
-    /// and quitting is Alt+X.
+    /// and quitting is Alt+X.  Ctrl+F3 (Manager > New) is, because it has
+    /// to work with no file manager open -- from the console, after the
+    /// last one was closed.
     ///
     /// **Alt+X is here because a window can be closed.**  It lived on
     /// `Manager` once, and closing the file manager
@@ -113,6 +115,7 @@ impl Hooks for Navigator {
     fn keys() -> Vec<(&'static str, Binding)> {
         vec![
             ("ctrl+o", binding(ToggleConsole)),
+            ("ctrl+f3", binding(NewManager)),
             ("f1", binding(Help)),
             ("f10", binding(OpenMenu)),
             ("alt+x", binding(Quit { desktop: true })),

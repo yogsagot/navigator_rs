@@ -1,4 +1,4 @@
-use crate::commands::{ChangeDirectory, Copy, Delete, Edit, MakeDirectory, OpenTreeWindow, Quit, RenameMove, Rescan, ToggleConsole, ToggleTree, UserMenu, View};
+use crate::commands::{ChangeDirectory, Copy, Delete, Edit, MakeDirectory, NewManager, OpenTreeWindow, Quit, RenameMove, Rescan, ToggleConsole, ToggleTree, UserMenu, View};
 use navml::commands::{CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_item::MenuItem;
@@ -284,6 +284,7 @@ MainMenu(MenuBar):
         text: "~M~anager"
         MenuItem:
             text: "~N~ew"
+            command: NewManager
             key: "Ctrl-F3"
         MenuItem:
             text: "~D~irectory tree"
