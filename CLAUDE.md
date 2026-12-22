@@ -665,6 +665,43 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `AppContext::is_tty`, so `Navigator::on_start` starts the shell at once on a real terminal. The subshell tests run
   in a `HOME` of their own (`Subshell::environment`, set or removed variables on top of Navigator's; `shell_argv`
   takes the user's `ZDOTDIR`), where Python monkeypatches the process's.
+- Terminal fixes (Python's `4a401df79`): **the clipboard**. navkit's `clipboard` (`wl-copy`/`wl-paste` under
+  Wayland, else `xclip`/`xsel` under X, two seconds at most; `which`, `copy_command`/`paste_command` and their
+  `_with` forms over an environment) and `base64` (std has none; `decode` is lenient, as Python's
+  `b64decode(validate=False)`). `TerminalInfo::clipboard` (`NAVKIT_CLIPBOARD`, else any interactive terminal but
+  `TERM=linux`; in `FULL`) gates OSC 52 (`terminal::clipboard_osc`, `clipboard_query`; `TerminalDevice::set_clipboard`/
+  `query_clipboard`, which `FakeTerminal` records). **A widget reaches only the tree**, so `Tree::copy_to_clipboard`/
+  `request_clipboard` queue a `ClipboardRequest` the application carries out after each dispatch
+  (`Application::copy_to_clipboard`: OSC 52, and on a tty the tool on a thread; `request_clipboard`: the tool on a
+  thread, else the OSC 52 query; what comes back is an `Event::Paste`). `Hooks::on_paste` returns whether it took the
+  paste; if not, `Tree::dispatch_paste` walks the focus path to `Widget::on_paste`. **crossterm decodes no OSC**: an
+  OSC 52 reply arrives as Alt+], characters, then Ctrl+G or Alt+`\`, so `KeyboardState::translate` holds an Alt+]
+  while the next characters spell `52;`, gathers the rest into a paste, and releases what it held as keys on a
+  mismatch, or after `CLIPBOARD_HEAD_WAIT` (50 ms, Python's) when the input thread finds nothing more to read.
+  `tools/keyprobe.py` is navkit's `examples/keyprobe.rs`; it prints crossterm's event and the translation, **not the
+  raw bytes**, which crossterm reads itself. navml's `InputLine`: a drag selects (captured, copied as the primary
+  selection on release), a double click selects a word, a middle press pastes the primary one, Ctrl+Ins copies (the
+  selection, else everything), Ctrl+C copies only a selection, Shift+Del cuts, Shift+Ins/Ctrl+V paste, and a paste's
+  lines are joined by spaces (`split_lines`, now navml's, is `str.splitlines`); `pointer`/`select_word` take the
+  column the text starts at (`TEXT_ORIGIN`, or `CommandLine::text_origin`, the prompt less its own scroll).
+  `ConsoleScreen::text(start, end)` and `console::ordered`. nav: the rc hooks gained `__nav_complete`,
+  `__nav_history`, `__nav_atuin` and the C/H/O/R/U marks; the `Subshell` queues each line with a `Mode` (`Command`,
+  `Silent`, or `Reveal`, hidden until the O mark, whose D mark finishes nothing), and answers `complete`, `history`
+  and `search_history` (atuin, from the U mark's `up_binding`/`search_binding`) in the order asked, as
+  `Report::completions`/`histories`/`chosen`, which the `Console` raises as `CompletionsReady`, `HistoryReady` and
+  `HistoryChosen` (`emit_soon`) for the `Shell` to claim. **Python's tests replace `Subshell.complete`, `history`
+  and `search_history`; the `Console` has `completer`, `history_entries` and `searches` for that**, and its
+  `complete`/`history` answer an `Asked` (`Refused`, `Pending`, `Answered` by a test at once). The console selects
+  with the mouse unless a running program tracks it (reversed, cleared by output and scrolling; Ctrl+Ins, or Ctrl+C
+  while idle, copies; a double click takes a word; Escape clears). `commands::CompleteCommandLine` is Tab in the
+  application's table, enabled as Enter is plus `Console::can_complete`. The `Shell`: one candidate completes (`/` for
+  a directory, else a space, shell specials backslashed), agreeing ones extend, others open nav's Rust-only
+  **`CompletionList`** (`widgets/completion_list/`, embeds `HistoryList` -- whose `button` is now an `Option`, with
+  `build`, `selected` and a public `close` -- and dims nothing). Python hands the list two callables; **here it
+  raises `CompletionChosen` and `CompletionTyped` up to the `Shell`**, which refills and moves the lifted list
+  through its `items`/`cursor` cells and `Geometry`. Up/Down on the idle, focused console walk the shell's history
+  (the command line's own if it cannot be asked), Up and Ctrl+R run atuin where the user's do. Known: Python's
+  4096-byte limit on a mark cut across reads is inherited, so a `C` mark longer than that, split, is lost.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -676,12 +713,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `e3f2da2f1` "Command line shell prompt". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `4a401df79` "Terminal fixes - suggestions, copy, paste, up key". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `4a401df79` "Terminal fixes - suggestions, copy, paste, up key".
+screenshot tool and its docs.) Next: `39440ecd0` "Active panel cwd fix".
 
 ## Commands
 

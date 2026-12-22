@@ -81,6 +81,49 @@ pub struct CommandFinished {
 
 impl CustomEvent for CommandFinished {}
 
+/// The shell's history, newest first, for Up on the idle console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryReady {
+    pub entries: Vec<String>,
+}
+
+impl CustomEvent for HistoryReady {}
+
+/// What atuin's search handed back: empty if it was cancelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryChosen {
+    pub text: String,
+}
+
+impl CustomEvent for HistoryChosen {}
+
+/// The shell answered Tab: `candidates` for `line[start..point]`.
+///
+/// Raised, like [`CommandFinished`], so it is applied in a batch.  It
+/// carries the line and caret it was asked about, and is dropped if the
+/// command line has moved on since.  Positions count characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionsReady {
+    pub line: String,
+    pub point: usize,
+    pub start: usize,
+    pub candidates: Vec<String>,
+}
+
+impl CustomEvent for CompletionsReady {}
+
+/// How a queued line is sent; see [`Subshell`]'s queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Echoed after the held-back prompt, as typed.
+    Command,
+    /// Nothing shown until the prompt.
+    Silent,
+    /// Nothing shown until the `O` mark: the line that ran it stays hidden,
+    /// what it draws does not.
+    Reveal,
+}
+
 /// What one step of the conversation did, for the owner to act on.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -91,10 +134,17 @@ pub struct Report {
     /// The shell printed a prompt: its bytes, held back as they are, and the
     /// directory it was printed in.  Python's `on_prompt` callback.
     pub prompt: Option<(Vec<u8>, Option<PathBuf>)>,
+    /// Answers to [`Subshell::complete`], in the order they were asked.
+    pub completions: Vec<CompletionsReady>,
+    /// Answers to [`Subshell::history`], in the order they were asked.
+    pub histories: Vec<Vec<String>>,
+    /// What [`Subshell::search_history`]'s search chose.
+    pub chosen: Option<String>,
 }
 
 impl Report {
-    /// This report and `later` together: a later finish or prompt wins.
+    /// This report and `later` together: a later finish, prompt or choice
+    /// wins, and answers are kept in order.
     pub fn merge(&mut self, later: Report) {
         self.fed |= later.fed;
         if later.finished.is_some() {
@@ -102,6 +152,11 @@ impl Report {
         }
         if later.prompt.is_some() {
             self.prompt = later.prompt;
+        }
+        self.completions.extend(later.completions);
+        self.histories.extend(later.histories);
+        if later.chosen.is_some() {
+            self.chosen = later.chosen;
         }
     }
 }
@@ -141,6 +196,71 @@ else
     PROMPT_COMMAND="__nav_status=\$?;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__nav_prompt"
 fi
 HISTCONTROL="ignorespace${HISTCONTROL:+:$HISTCONTROL}"
+
+__nav_complete() {
+    local line point left cur cmd spec func
+    line=$(printf '%s' "$1" | base64 -d 2>/dev/null) point=$2
+    left=${line:0:point}
+    local -a words reply=()
+    read -ra words <<< "$left"
+    [[ -z $left || $left =~ [[:space:]]$ ]] && words+=("")
+    local cword=$(( ${#words[@]} - 1 ))
+    cur=${words[cword]}
+    if (( cword == 0 )) && [[ $cur != */* ]]; then
+        mapfile -t reply < <(compgen -c -- "$cur" 2>/dev/null | sort -u)
+    else
+        cmd=${words[0]}
+        spec=$(complete -p -- "$cmd" 2>/dev/null)
+        if [[ -z $spec ]]; then
+            if declare -F _comp_load >/dev/null; then
+                _comp_load -- "$cmd" >/dev/null 2>&1
+            elif declare -F _completion_loader >/dev/null; then
+                _completion_loader "$cmd" >/dev/null 2>&1
+            fi
+            spec=$(complete -p -- "$cmd" 2>/dev/null)
+        fi
+        if [[ $spec =~ \ -F\ ([^ ]+) ]]; then
+            func=${BASH_REMATCH[1]}
+            local COMP_LINE=$left COMP_POINT=${#left} COMP_CWORD=$cword
+            local COMP_KEY=9 COMP_TYPE=9
+            local -a COMP_WORDS=("${words[@]}") COMPREPLY=()
+            "$func" "$cmd" "$cur" "${words[cword-1]}" >/dev/null 2>&1
+            reply=("${COMPREPLY[@]}")
+        elif [[ -n $spec ]]; then
+            spec=${spec#complete }
+            spec=${spec% *}
+            mapfile -t reply < <(eval "compgen $spec -- \"\$cur\"" 2>/dev/null)
+        fi
+        if (( ${#reply[@]} == 0 )) && [[ -z $spec || $spec == *default* ]]; then
+            mapfile -t reply < <(compgen -f -- "$cur" 2>/dev/null)
+        fi
+    fi
+    printf '\033]{MARK};NONCE;C;%s;%s\007' "$(( ${#left} - ${#cur} ))" \
+        "$( (( ${#reply[@]} )) && printf '%s\0' "${reply[@]}" | base64 -w0)"
+}
+
+__nav_history() {
+    local -a entries
+    mapfile -t entries < <(HISTTIMEFORMAT= fc -lnr -1000 2>/dev/null | sed 's/^[[:space:]]*//')
+    printf '\033]{MARK};NONCE;H;%s\007' \
+        "$( (( ${#entries[@]} )) && printf '%s\0' "${entries[@]}" | base64 -w0)"
+}
+__nav_atuin() {
+    local line out
+    line=$(printf '%s' "$1" | base64 -d 2>/dev/null)
+    shift
+    printf '\033]{MARK};NONCE;O\007'
+    out=$(ATUIN_SHELL_BASH=t ATUIN_LOG=error ATUIN_QUERY="$line" atuin search "$@" -i 3>&1 1>&2 2>&3)
+    printf '\033]{MARK};NONCE;R;%s\007' "$(printf '%s' "$out" | base64 -w0)"
+}
+__nav_keys() {
+    local keys up= search=
+    keys=$(bind -X 2>/dev/null)
+    [[ $keys == *'"\e[A": "__atuin_history'* ]] && up=atuin
+    [[ $keys == *'"\C-r": "__atuin_history'* ]] && search=atuin
+    printf '\033]{MARK};NONCE;U;%s;%s\007' "$up" "$search"
+}
+__nav_keys
 "#;
 
 /// zsh reads every startup file from `$ZDOTDIR`, so it is pointed here and
@@ -167,6 +287,47 @@ __nav_prompt() {
 }
 precmd_functions=(__nav_status $precmd_functions __nav_prompt)
 setopt HIST_IGNORE_SPACE
+
+__nav_complete() {
+    local line=$(print -rn -- $1 | base64 -d 2>/dev/null) point=$2
+    local left=${line[1,point]}
+    local -a words reply
+    words=(${=left})
+    [[ -z $left || $left == *[[:space:]] ]] && words+=('')
+    local cur=${words[-1]}
+    local pat=${(b)cur}
+    if (( ${#words} == 1 )) && [[ $cur != */* ]]; then
+        reply=(${(M)${(k)aliases}:#${~pat}*} ${(M)${(k)functions}:#${~pat}*}
+               ${(M)${(k)builtins}:#${~pat}*} ${(M)${(k)commands}:#${~pat}*})
+        reply=(${(u)reply})
+    else
+        [[ $cur == '~'* ]] && pat="~${(b)cur[2,-1]}"
+        reply=(${~pat}*(N))
+    fi
+    printf '\e]{MARK};NONCE;C;%s;%s\a' "$(( ${#left} - ${#cur} ))" \
+        "$( (( ${#reply} )) && print -rn -- ${(pj:\0:)reply} | base64 -w0)"
+}
+
+__nav_history() {
+    local -a entries
+    entries=("${(@f)$(fc -lnr -1000 2>/dev/null)}")
+    printf '\e]{MARK};NONCE;H;%s\a' \
+        "$( (( ${#entries} )) && print -rn -- ${(pj:\0:)entries} | base64 -w0)"
+}
+__nav_atuin() {
+    local line=$(print -rn -- $1 | base64 -d 2>/dev/null) out
+    shift
+    printf '\e]{MARK};NONCE;O\a'
+    out=$(ATUIN_SHELL_ZSH=t ATUIN_LOG=error ATUIN_QUERY=$line atuin search "$@" -i 3>&1 1>&2 2>&3)
+    printf '\e]{MARK};NONCE;R;%s\a' "$(print -rn -- $out | base64 -w0)"
+}
+__nav_keys() {
+    local up= search=
+    [[ $(bindkey '^[[A') == *atuin* || $(bindkey '^[OA') == *atuin* ]] && up=atuin
+    [[ $(bindkey '^R') == *atuin* ]] && search=atuin
+    printf '\e]{MARK};NONCE;U;%s;%s\a' "$up" "$search"
+}
+__nav_keys
 "#;
 
 /// Variables added to the shell's environment, by name.
@@ -322,7 +483,7 @@ fn marks(data: &[u8], nonce: &str) -> Vec<Mark> {
 
 fn mark_at(data: &[u8], start: usize, prefix: usize) -> Option<Mark> {
     let mut at = start + prefix;
-    let kind = *data.get(at).filter(|kind| b"ABD".contains(kind))?;
+    let kind = *data.get(at).filter(|kind| b"ABCDHORU".contains(kind))?;
     at += 1;
     let mut payload = None;
     if data.get(at) == Some(&b';') {
@@ -345,6 +506,18 @@ fn mark_at(data: &[u8], start: usize, prefix: usize) -> Option<Mark> {
         kind,
         data: payload,
     })
+}
+
+/// A mark's base64 of NUL-separated strings, or `None` if it is not one.
+fn decode_list(data: Option<&[u8]>) -> Option<Vec<String>> {
+    let bytes = navkit::base64::decode(data.unwrap_or_default())?;
+    let text = String::from_utf8_lossy(&bytes);
+    Some(
+        text.split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 fn rfind(data: &[u8], needle: &[u8]) -> Option<usize> {
@@ -387,8 +560,26 @@ pub struct Subshell {
     ready: bool,
     /// Swallow everything until the next D mark: a silent `cd` is running.
     silent: bool,
-    /// What to send once the shell is ready: `(text, silent)`.
-    queue: VecDeque<(String, bool)>,
+    /// What to send once the shell is ready, and how.
+    queue: VecDeque<(String, Mode)>,
+    /// A [`Mode::Reveal`] line is running: hidden until the O mark, and its
+    /// end is no command finishing.
+    is_revealing: bool,
+    /// The lines and carets [`Subshell::complete`] asked about, oldest
+    /// first: the shell answers queries in the order they were sent, and
+    /// typing can send the next before the last is answered.
+    completions: VecDeque<(String, usize)>,
+    /// How many [`Subshell::history`] questions wait for an answer.
+    histories: usize,
+    /// A [`Subshell::search_history`] search waits for its choice.
+    is_searching: bool,
+    /// What the user's Up and Ctrl+R run in their own terminal: `"atuin"`,
+    /// or `None` for readline's history walk and reverse search.
+    pub up_binding: Option<String>,
+    pub search_binding: Option<String>,
+    /// Whether the running shell can answer [`Subshell::complete`]: the
+    /// hooks for bash and zsh define `__nav_complete`.
+    pub can_complete: bool,
     paste: bool,
     /// The line editor is zsh's, which reads a bracketed paste whenever.
     is_zle: bool,
@@ -420,6 +611,13 @@ impl Subshell {
             ready: false,
             silent: false,
             queue: VecDeque::new(),
+            is_revealing: false,
+            completions: VecDeque::new(),
+            histories: 0,
+            is_searching: false,
+            up_binding: None,
+            search_binding: None,
+            can_complete: false,
             paste: false,
             is_zle: false,
             wanted: None,
@@ -479,7 +677,9 @@ impl Subshell {
             self.cleanup();
             return;
         };
-        self.is_zle = Path::new(&argv[0]).file_name() == Some(OsStr::new("zsh"));
+        let name = Path::new(&argv[0]).file_name();
+        self.is_zle = name == Some(OsStr::new("zsh"));
+        self.can_complete = name == Some(OsStr::new("bash")) || self.is_zle;
         let changed = |name: &str| {
             extra.iter().any(|(added, _)| added == name)
                 || self.environment.iter().any(|(set, _)| set == name)
@@ -522,8 +722,17 @@ impl Subshell {
             process.close();
         }
         self.queue.clear();
+        self.forget_questions();
         self.busy.set(false);
         self.cleanup();
+    }
+
+    /// Nobody waits for an answer any more: the shell went, or was stopped.
+    fn forget_questions(&mut self) {
+        self.completions.clear();
+        self.histories = 0;
+        self.is_searching = false;
+        self.is_revealing = false;
     }
 
     fn cleanup(&mut self) {
@@ -581,12 +790,87 @@ impl Subshell {
         } else if let Some(cwd) = cwd
             && Some(cwd) != self.cwd.as_deref()
         {
-            let quoted = shell_quote(&cwd.to_string_lossy());
-            self.queue.push_back((format!(" cd -- {quoted}"), true));
+            self.queue_cd(cwd);
         }
-        self.queue.push_back((command.to_string(), false));
+        self.queue.push_back((command.to_string(), Mode::Command));
         self.busy.set(true);
         self.send_next()
+    }
+
+    fn queue_cd(&mut self, cwd: &Path) {
+        let quoted = shell_quote(&cwd.to_string_lossy());
+        self.queue
+            .push_back((format!(" cd -- {quoted}"), Mode::Silent));
+    }
+
+    /// Whether the shell can be asked something now: running, idle, and one
+    /// with a hook.
+    fn can_ask(&self) -> bool {
+        self.is_running() && !self.busy.get_untracked() && self.can_complete
+    }
+
+    /// Ask the shell what the word at `point` in `line` could become.
+    ///
+    /// Asked silently, like the `cd`: the query never reaches the history
+    /// or the screen.  The answer is a [`Report::completions`] entry, once,
+    /// when the shell answers -- in `cwd`, where the command would run.
+    /// False, and no answer, if the shell cannot be asked: not running,
+    /// running a command, or a shell with no hook.
+    pub fn complete(&mut self, line: &str, point: usize, cwd: Option<&Path>) -> bool {
+        if !self.can_ask() {
+            return false;
+        }
+        if let Some(cwd) = cwd
+            && Some(cwd) != self.cwd.as_deref()
+        {
+            self.queue_cd(cwd);
+        }
+        // The hook counts characters, as bash's `${line:0:point}` does.
+        let encoded = navkit::base64::encode(line.as_bytes());
+        self.queue
+            .push_back((format!(" __nav_complete {encoded} {point}"), Mode::Silent));
+        self.completions.push_back((line.to_string(), point));
+        self.send_next();
+        true
+    }
+
+    /// Ask for the shell's history, newest first -- what readline's Up walks.
+    ///
+    /// Silent, like [`Subshell::complete`]; the answer is a
+    /// [`Report::histories`] entry.  False if the shell cannot be asked.
+    pub fn history(&mut self) -> bool {
+        if !self.can_ask() {
+            return false;
+        }
+        self.queue
+            .push_back((" __nav_history".to_string(), Mode::Silent));
+        self.histories += 1;
+        self.send_next();
+        true
+    }
+
+    /// Run atuin's search on the console, as the user's Up or Ctrl+R would.
+    ///
+    /// Its interface is drawn on the console and gets every key while it
+    /// runs -- [`Subshell::busy`] is set, as for a command -- but the line
+    /// that started it is never shown and its end finishes no command.  What
+    /// was chosen is [`Report::chosen`]: empty if the search was cancelled,
+    /// and prefixed `__atuin_accept__:` if the user asked for it to run at
+    /// once.
+    pub fn search_history(&mut self, line: &str, arguments: &[&str]) -> bool {
+        if !self.can_ask() {
+            return false;
+        }
+        let encoded = navkit::base64::encode(line.as_bytes());
+        let words: Vec<String> = arguments.iter().map(|word| shell_quote(word)).collect();
+        self.queue.push_back((
+            format!(" __nav_atuin {encoded} {}", words.join(" ")),
+            Mode::Reveal,
+        ));
+        self.is_searching = true;
+        self.busy.set(true);
+        self.send_next();
+        true
     }
 
     /// Send the shell to `cwd` silently, so its next prompt is printed there.
@@ -616,8 +900,7 @@ impl Subshell {
         if Some(wanted.as_path()) == self.cwd.as_deref() {
             return Report::default();
         }
-        let quoted = shell_quote(&wanted.to_string_lossy());
-        self.queue.push_back((format!(" cd -- {quoted}"), true));
+        self.queue_cd(&wanted);
         self.send_next()
     }
 
@@ -626,11 +909,13 @@ impl Subshell {
         if !self.ready || self.process.borrow().is_none() {
             return report;
         }
-        let Some((text, silent)) = self.queue.pop_front() else {
+        let Some((text, mode)) = self.queue.pop_front() else {
             return report;
         };
         self.ready = false;
+        let silent = mode != Mode::Command;
         self.silent = silent;
+        self.is_revealing = mode == Mode::Reveal;
         if !silent {
             // The prompt the shell printed and we kept back, so the command
             // it is about to echo lands after it, as it would have typed.
@@ -723,6 +1008,61 @@ impl Subshell {
 
     fn mark(&mut self, kind: u8, data: Option<&[u8]>) -> Report {
         match kind {
+            b'U' => {
+                let data = String::from_utf8_lossy(data.unwrap_or_default()).into_owned();
+                let (up, search) = data.split_once(';').unwrap_or((&data, ""));
+                self.up_binding = (!up.is_empty()).then(|| up.to_string());
+                self.search_binding = (!search.is_empty()).then(|| search.to_string());
+                Report::default()
+            }
+            b'H' => {
+                let mut report = Report::default();
+                if let Some(entries) = decode_list(data)
+                    && self.histories > 0
+                {
+                    self.histories -= 1;
+                    report.histories.push(entries);
+                }
+                report
+            }
+            b'O' => {
+                // What the revealed line draws from here on is the console's.
+                self.silent = false;
+                Report::default()
+            }
+            b'R' => {
+                let text = navkit::base64::decode(data.unwrap_or_default())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let mut report = Report::default();
+                if std::mem::take(&mut self.is_searching) {
+                    report.chosen = Some(text);
+                }
+                report
+            }
+            b'C' => {
+                let data = data.unwrap_or_default();
+                let (start, encoded) = match data.iter().position(|&byte| byte == b';') {
+                    Some(at) => (&data[..at], &data[at + 1..]),
+                    None => (data, &[][..]),
+                };
+                let start = std::str::from_utf8(start)
+                    .ok()
+                    .and_then(|start| start.parse::<usize>().ok());
+                let (Some(start), Some(candidates)) = (start, decode_list(Some(encoded))) else {
+                    return Report::default();
+                };
+                let mut report = Report::default();
+                if let Some((line, point)) = self.completions.pop_front() {
+                    report.completions.push(CompletionsReady {
+                        line,
+                        point,
+                        start,
+                        candidates,
+                    });
+                }
+                report
+            }
             b'D' => {
                 let data = data.unwrap_or_default();
                 let (status, cwd) = match data.iter().position(|&byte| byte == b';') {
@@ -737,7 +1077,13 @@ impl Subshell {
                 if let Some(path) = path.filter(|path| path.is_absolute()) {
                     self.cwd = Some(path);
                 }
-                if self.silent {
+                if self.is_revealing {
+                    // The history search is over, and it was no command: the
+                    // keys go back, and nothing is re-read.
+                    self.is_revealing = false;
+                    self.silent = false;
+                    self.busy.set(false);
+                } else if self.silent {
                     self.silent = false;
                 } else if self.busy.get_untracked() && self.queue.is_empty() {
                     self.busy.set(false);
@@ -781,6 +1127,7 @@ impl Subshell {
         }
         *process = None;
         drop(process);
+        self.forget_questions();
         self.ready = false;
         self.queue.clear();
         self.cleanup();
@@ -859,7 +1206,18 @@ mod tests {
         until: Option<PathBuf>,
         /// Whether the shell was still running when the session ended.
         running: bool,
+        /// Every answer to a question, as it arrived.
+        completions: Vec<CompletionsReady>,
+        histories: Vec<Vec<String>>,
+        chosen: Vec<String>,
+        /// When set, asked after every report in place of the command
+        /// queue: whether the session is over.
+        react: Option<Reaction>,
     }
+
+    /// What a session does as reports arrive; `has_prompt` says whether
+    /// this one carried a prompt.
+    type Reaction = Box<dyn FnMut(&mut Session, bool) -> bool + Send>;
 
     thread_local! {
         static SESSION: Cell_<Option<Session>> = const { Cell_::new(None) };
@@ -870,6 +1228,19 @@ mod tests {
     fn advance(context: &mut AppContext, report: Report) {
         let stop = SESSION.with_borrow_mut(|session| {
             let session = session.as_mut().unwrap();
+            session.completions.extend(report.completions);
+            session.histories.extend(report.histories);
+            session.chosen.extend(report.chosen);
+            if let Some(mut react) = session.react.take() {
+                let has_prompt = report.prompt.is_some();
+                session.prompts.extend(report.prompt);
+                if let Some(finished) = report.finished {
+                    session.finished.push((finished.status, finished.cwd));
+                }
+                let stop = react(session, has_prompt);
+                session.react = Some(react);
+                return stop;
+            }
             if let Some(prompt) = report.prompt {
                 let arrived = session.until.is_some() && prompt.1 == session.until;
                 session.prompts.push(prompt);
@@ -956,6 +1327,10 @@ mod tests {
             prompts: Vec::new(),
             until: None,
             running: false,
+            completions: Vec::new(),
+            histories: Vec::new(),
+            chosen: Vec::new(),
+            react: None,
         }));
         app.waker().call(move |_| {
             SESSION.with_borrow_mut(|session| prepare(session.as_mut().unwrap()));
@@ -1282,5 +1657,298 @@ mod tests {
         let made = nonce();
         assert_eq!(made.len(), 16);
         assert!(made.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    /// `shell` in `home`, started in `cwd`, `react` asked after every report.
+    fn reacting(
+        shell: &str,
+        home: &Path,
+        cwd: &Path,
+        react: impl FnMut(&mut Session, bool) -> bool + Send + 'static,
+    ) -> Session {
+        let cwd = cwd.to_path_buf();
+        drive(shell, home, move |session| {
+            session.react = Some(Box::new(react));
+            let connection = session.connection.clone();
+            session
+                .subshell
+                .start(Some(&cwd), 80, 24, connection.as_ref());
+        })
+    }
+
+    /// Start `shell` in `cwd`, ask it to complete, and wait for the prompt
+    /// after the answer: the answer and the screen.
+    fn completion(
+        shell: &str,
+        home: &Path,
+        line: &'static str,
+        point: usize,
+        cwd: &Path,
+    ) -> (CompletionsReady, Vec<String>) {
+        let at = cwd.to_path_buf();
+        let mut phase = 0;
+        let session = reacting(shell, home, cwd, move |session, has_prompt| {
+            if phase == 0 && has_prompt {
+                assert!(session.subshell.complete(line, point, Some(&at)));
+                phase = 1;
+                return false;
+            }
+            if phase == 1 && !session.completions.is_empty() {
+                // And the shell is back at its prompt, ready for a command.
+                phase = 2;
+                return has_prompt;
+            }
+            phase == 2 && has_prompt
+        });
+        let screen = text(&session.subshell.screen.borrow());
+        let answer = session.completions.into_iter().next().expect("no answer");
+        (answer, screen)
+    }
+
+    #[test]
+    fn the_first_word_completes_to_a_command() {
+        for shell in hooked() {
+            let (home, root) = (plain_home(), directory());
+            let (answer, _) = completion(shell, home.path(), "ech", 3, &root);
+            assert_eq!(answer.start, 0, "{shell}");
+            assert!(answer.candidates.iter().any(|c| c == "echo"), "{shell}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_later_word_completes_to_a_file_where_the_command_would_run() {
+        for shell in hooked() {
+            let (home, root) = (plain_home(), directory());
+            std::fs::create_dir(root.join("subdir")).unwrap();
+            std::fs::write(root.join("subway.txt"), "").unwrap();
+            let (answer, screen) = completion(shell, home.path(), "ls sub", 6, &root);
+            assert_eq!(answer.start, 3, "{shell}");
+            let mut found = answer.candidates.clone();
+            found.sort();
+            assert_eq!(found, ["subdir", "subway.txt"], "{shell}");
+            // Asked silently: nothing of the query reached the console.
+            assert!(
+                !screen.iter().any(|line| line.contains("__nav_complete")),
+                "{shell}: {screen:?}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_complete_function_is_asked_for_its_command() {
+        if which("bash").is_none() {
+            return;
+        }
+        let home = home(
+            "PS1='$ '\n_greet() { COMPREPLY=($(compgen -W 'hello help' -- \"$2\")); }\n\
+             complete -F _greet greet",
+            "",
+        );
+        let root = directory();
+        let (answer, _) = completion("bash", home.path(), "greet he", 8, &root);
+        assert_eq!(answer.start, 6);
+        let mut found = answer.candidates.clone();
+        found.sort();
+        assert_eq!(found, ["hello", "help"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_query_stays_out_of_the_history() {
+        if which("bash").is_none() {
+            return;
+        }
+        let (home, root) = (plain_home(), directory());
+        completion("bash", home.path(), "ech", 3, &root);
+        let history = home.path().join(".bash_history");
+        assert!(
+            !history.exists()
+                || !std::fs::read_to_string(&history)
+                    .unwrap()
+                    .contains("__nav_complete")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sh_cannot_complete() {
+        if which("sh").is_none() {
+            return;
+        }
+        let (home, root) = (plain_home(), directory());
+        let at = root.clone();
+        let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = answers.clone();
+        reacting("sh", home.path(), &root, move |session, has_prompt| {
+            if !has_prompt {
+                return false;
+            }
+            let subshell = &mut session.subshell;
+            let asked = subshell.complete("ech", 3, Some(&at));
+            kept.lock().unwrap().push((subshell.can_complete, asked));
+            true
+        });
+        assert_eq!(*answers.lock().unwrap(), [(false, false)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Typing sends the next query before the last is answered; each answer
+    /// has to reach the one that asked it, not the latest.
+    #[test]
+    fn two_queries_in_a_row_are_each_answered_their_own() {
+        for shell in hooked() {
+            let (home, root) = (plain_home(), directory());
+            std::fs::create_dir_all(root.join("navml").join("widgets")).unwrap();
+            let at = root.clone();
+            let mut asked = false;
+            let session = reacting(shell, home.path(), &root, move |session, has_prompt| {
+                if !asked && has_prompt {
+                    asked = true;
+                    session.subshell.complete("ls navm", 7, Some(&at));
+                    session.subshell.complete("ls navml/", 9, Some(&at));
+                }
+                session.completions.len() == 2
+            });
+            let answers: Vec<_> = session
+                .completions
+                .iter()
+                .map(|ready| (ready.line.as_str(), ready.candidates.clone()))
+                .collect();
+            assert_eq!(
+                answers,
+                [
+                    ("ls navm", vec!["navml".to_string()]),
+                    ("ls navml/", vec!["navml/widgets".to_string()]),
+                ],
+                "{shell}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_history_is_the_shell_s_own_newest_first() {
+        for shell in hooked() {
+            let root = directory();
+            let scratch = tempfile::TempDir::new().unwrap();
+            let file = scratch.path().join(format!("hist.{shell}"));
+            std::fs::write(&file, "echo first\necho second\n").unwrap();
+            let file = file.display();
+            let home = home(
+                &format!("PS1='$ '; HISTFILE={file}; history -r"),
+                &format!("PS1='$ '; HISTFILE={file}; fc -R"),
+            );
+            let mut asked = false;
+            let session = reacting(shell, home.path(), &root, move |session, has_prompt| {
+                if !asked && has_prompt {
+                    asked = true;
+                    assert!(session.subshell.history());
+                }
+                !session.histories.is_empty()
+            });
+            let entries = &session.histories[0];
+            assert_eq!(entries[..2], ["echo second", "echo first"], "{shell}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_atuin_binding_means_readline_s_keys() {
+        for shell in hooked() {
+            let (home, root) = (plain_home(), directory());
+            let session = reacting(shell, home.path(), &root, |_, has_prompt| has_prompt);
+            let subshell = &session.subshell;
+            assert_eq!(
+                (subshell.up_binding.clone(), subshell.search_binding.clone()),
+                (None, None),
+                "{shell}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// An `atuin` that draws on the terminal and chooses `chosen command`.
+    ///
+    /// atuin's own shell integration swaps descriptors, so what it chooses is
+    /// written to its standard error and what it draws to its standard
+    /// output.
+    fn fake_atuin(home: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let atuin = bin.join("atuin");
+        std::fs::write(
+            &atuin,
+            "#!/bin/sh\necho \"FAKE ATUIN $ATUIN_QUERY\"\necho \"chosen command\" >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&atuin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[test]
+    fn an_atuin_up_binding_is_recognised_and_run() {
+        if which("bash").is_none() {
+            return;
+        }
+        let home = home(
+            "PS1='$ '\n__atuin_history() { :; }\n\
+             bind -x '\"\\e[A\": __atuin_history --shell-up-key-binding'\n\
+             bind -x '\"\\C-r\": __atuin_history'",
+            "",
+        );
+        let bin = fake_atuin(home.path());
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let root = directory();
+        let start = root.clone();
+        let bindings = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = bindings.clone();
+        let mut searching = false;
+        let session = drive("bash", home.path(), move |session| {
+            session
+                .subshell
+                .environment
+                .push(("PATH".to_string(), Some(path)));
+            session.react = Some(Box::new(move |session, has_prompt| {
+                if !has_prompt {
+                    return false;
+                }
+                if searching {
+                    return true;
+                }
+                let subshell = &mut session.subshell;
+                kept.lock()
+                    .unwrap()
+                    .push((subshell.up_binding.clone(), subshell.search_binding.clone()));
+                assert!(subshell.search_history("ls", &["--shell-up-key-binding"]));
+                // The search has the keys while it runs.
+                assert!(subshell.busy.get_untracked());
+                searching = true;
+                false
+            }));
+            let connection = session.connection.clone();
+            session
+                .subshell
+                .start(Some(&start), 80, 24, connection.as_ref());
+        });
+        let atuin = Some("atuin".to_string());
+        assert_eq!(*bindings.lock().unwrap(), [(atuin.clone(), atuin)]);
+        assert_eq!(session.chosen, ["chosen command"]);
+        // No command finished.
+        assert!(!session.subshell.busy.get_untracked());
+        assert!(session.finished.is_empty());
+        let shown = text(&session.subshell.screen.borrow());
+        assert!(
+            shown.iter().any(|line| line.contains("FAKE ATUIN ls")),
+            "{shown:?}"
+        );
+        assert!(!shown.iter().any(|line| line.contains("__nav_atuin")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

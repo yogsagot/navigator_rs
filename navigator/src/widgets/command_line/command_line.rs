@@ -34,7 +34,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
+use navkit::events::{CustomEvent, DoubleClickEvent, KeyEvent, MouseClickEvent};
 use navkit::screen::{Cell as ScreenCell, Surface};
 use navkit::style::Style;
 use navkit::widget::Geometry;
@@ -165,6 +165,14 @@ impl CommandLine {
         (width - self.prompt_width() as i32 - 1).max(0) as usize
     }
 
+    /// Where the input line would have to start its text for a click on it
+    /// to land where this line paints it: Python's `text_origin`, the
+    /// prompt's width, less this line's own scroll -- `InputLine`'s, which
+    /// the click is counted from, stays at 0 here.
+    pub fn text_origin(&self) -> i32 {
+        self.prompt_width() as i32 - self.first.get() as i32
+    }
+
     pub fn value(&self) -> String {
         self.base.value.get_untracked()
     }
@@ -287,21 +295,25 @@ impl Widget for CommandLine {
         })
     }
 
+    /// The input line's caret and selection, without its taking the focus.
     fn on_mouse_click<'a>(
         &'a mut self,
-        _id: WidgetId,
-        _tree: &'a mut Tree,
+        id: WidgetId,
+        tree: &'a mut Tree,
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
-        if event.action != MouseAction::Press || event.button != MouseButton::Left {
-            return handled(false);
-        }
-        let start = self.prompt_width() as i32;
-        if event.x >= start {
-            let place = self.first.get() as isize + (event.x - start) as isize;
-            self.base.move_to(place, event.shift);
-        }
-        handled(true)
+        let origin = self.text_origin();
+        handled(self.base.pointer(id, tree, event, origin))
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        let origin = self.text_origin();
+        handled(self.base.select_word(tree, event, origin))
     }
 
     fn on_custom_event<'a>(

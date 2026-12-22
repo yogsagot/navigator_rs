@@ -15,6 +15,7 @@ pub mod about_dialog;
 pub mod change_dir_dialog;
 pub mod clock;
 pub mod command_line;
+pub mod completion_list;
 pub mod console;
 pub mod directory_tree;
 pub mod keybar;

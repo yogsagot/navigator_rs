@@ -54,6 +54,15 @@ commands! {
     /// application, so it is asked before the panel sees Enter, and disabled
     /// while the line is empty, so the key falls through to the panel.
     ExecuteCommandLine => "";
+    /// Tab with something on the command line: complete the word at the
+    /// caret.
+    ///
+    /// Not DOS Navigator's -- `TCommandLine` completed nothing, and Tab only
+    /// ever switched panels.  Bound the way Enter is, so the rule is Enter's:
+    /// with the line empty the command is disabled and Tab falls through to
+    /// the panels, and with text on it the shell is asked what the word could
+    /// be.
+    CompleteCommandLine => "";
     /// Home with something on the command line: to its start, not the
     /// list's top.
     CommandLineHome => "";

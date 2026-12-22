@@ -22,15 +22,21 @@ use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::layout::dock_layout::DockLayout;
 use navml::widgets::menu::menu_bar::MenuBar;
 
+use navml::widgets::dialog::history::history::close;
+use navml::widgets::dialog::list_viewer::Item;
+
 use crate::commands::{
-    About, CommandLineEnd, CommandLineHome, ExecuteCommandLine, NewManager, OpenTreeWindow,
+    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
+    OpenTreeWindow,
 };
 use crate::scheme::default_scheme;
-use crate::subshell::CommandFinished;
+use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::command_line::CommandLine;
 use crate::widgets::command_line::command_line::HISTORY_ID;
+use crate::widgets::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::console::Console;
+use crate::widgets::console::console::Asked;
 use crate::widgets::manager::Manager;
 use crate::widgets::panel::Panel;
 use crate::widgets::tree_window::TreeWindow;
@@ -47,6 +53,34 @@ mod shell_nml {
 }
 
 pub use shell_nml::{ShellEvents, ShellMarkup};
+
+/// The most candidates a Tab puts in its list; `compgen -c` on one letter
+/// can be thousands.
+pub const MAX_COMPLETIONS: usize = 500;
+
+/// What a file name has to have escaped to reach a command as one word.
+const SHELL_SPECIAL: &str = " \t'\"\\$&;|<>()*?[]!#{}`";
+
+/// Up and Down through the shell's history: the entries, where the walk is
+/// (-1 before the newest), what was typed before it began, and what it last
+/// put on the line.
+#[derive(Debug, Clone)]
+struct Walk {
+    entries: Vec<String>,
+    index: isize,
+    typed: String,
+    last: String,
+}
+
+/// The completions drop-down's cells, kept so the list can be refilled and
+/// moved while it is out of the tree running its own key.
+#[derive(Clone, Copy)]
+struct CompletionView {
+    id: WidgetId,
+    items: Reactive<Vec<Item>>,
+    cursor: Reactive<i32>,
+    geometry: Geometry,
+}
 
 /// The Navigator screen: menu bar, console, desktop and key bar.
 pub struct Shell {
@@ -66,6 +100,13 @@ pub struct Shell {
     console_geometry: Geometry,
     /// The console's `busy`, for the caret and the commands.
     busy: Reactive<bool>,
+    /// The history walk Up began, until the line is edited.
+    walk: Option<Walk>,
+    /// The completions drop-down, the answer it is showing, and the
+    /// candidates that answer held before typing narrowed them.
+    completion_view: Option<CompletionView>,
+    completing: Option<CompletionsReady>,
+    candidates: Vec<String>,
 }
 
 impl std::ops::Deref for Shell {
@@ -119,6 +160,10 @@ impl Shell {
                 shown_for_command: false,
                 caret,
                 busy,
+                walk: None,
+                completion_view: None,
+                completing: None,
+                candidates: Vec::new(),
             }
         });
         let shell = tree.get::<Shell>(id).expect("a Shell");
@@ -263,6 +308,7 @@ impl Shell {
             .borrow_mut()
             .add(HISTORY_ID, command);
         self.command_line(tree).clear();
+        self.walk = None;
         let cwd = self.command_directory(tree);
         let showing = self.console_visible.get();
         self.shown_for_command = !showing;
@@ -315,6 +361,348 @@ impl Shell {
                 panel.reload();
             }
         }
+    }
+
+    // -- the console's history keys --------------------------------------------
+
+    /// The console is up, idle and holding the keyboard: it stands for the
+    /// terminal.
+    ///
+    /// Then Up, Down and Ctrl+R mean what they mean at a shell prompt.  With
+    /// the panels up Up is the panel's, and Ctrl+R re-reads it, as in DOS
+    /// Navigator.
+    fn console_is_the_terminal(&self, tree: &Tree) -> bool {
+        self.console_visible.get_untracked()
+            && tree.focused() == Some(self.console)
+            && !self.busy.get_untracked()
+    }
+
+    fn terminal_key(&mut self, tree: &mut Tree, event: &KeyEvent) -> bool {
+        let (up, search) = match tree.get::<Console>(self.console) {
+            Some(console) => console.bindings(),
+            None => return false,
+        };
+        if event.matches(&["up"]) {
+            if up.as_deref() == Some("atuin") {
+                return self
+                    .search_history(tree, &["--shell-up-key-binding", "--keymap-mode=emacs"]);
+            }
+            self.walk_history(tree, 1);
+            return true;
+        }
+        if event.matches(&["down"]) {
+            self.walk_history(tree, -1);
+            return true;
+        }
+        if event.matches(&["ctrl+r"]) && search.as_deref() == Some("atuin") {
+            return self.search_history(tree, &["--keymap-mode=emacs"]);
+        }
+        false
+    }
+
+    /// Run atuin on the console, as the user's own Up or Ctrl+R would.
+    fn search_history(&mut self, tree: &Tree, arguments: &[&str]) -> bool {
+        self.walk = None;
+        let line = self.command_line(tree).value();
+        tree.get::<Console>(self.console)
+            .is_some_and(|console| console.search_history(&line, arguments))
+    }
+
+    /// atuin's answer: onto the line, or run at once if it said so (Tab vs
+    /// Enter).
+    pub fn history_chosen(&mut self, tree: &mut Tree, text: &str) {
+        const ACCEPT: &str = "__atuin_accept__:";
+        if let Some(command) = text.strip_prefix(ACCEPT) {
+            self.run_command(tree, command);
+        } else if !text.is_empty() {
+            self.command_line(tree).set_text(text);
+        }
+    }
+
+    /// Up and Down through the shell's history, as readline walks it.
+    ///
+    /// The history is the shell's, so it holds what was typed in the user's
+    /// other terminals as well; it is asked for afresh at the first Up of a
+    /// walk, and a walk ends when the line is edited.  A shell that cannot be
+    /// asked -- `sh`, or none running -- walks the command line's own.
+    fn walk_history(&mut self, tree: &mut Tree, step: isize) {
+        let value = self.command_line(tree).value();
+        if self.walk.as_ref().is_some_and(|walk| walk.last != value) {
+            self.walk = None;
+        }
+        if self.walk.is_some() {
+            self.step_history(tree, step);
+            return;
+        }
+        if step < 0 {
+            return;
+        }
+        let console = self.console;
+        let asked = tree.get::<Console>(console).map(|on| on.history());
+        match asked {
+            Some(Asked::Answered(ready)) => {
+                if tree.waker().is_some() {
+                    tree.emit_soon(console, ready);
+                } else {
+                    self.history_ready(tree, ready.entries);
+                }
+            }
+            Some(Asked::Pending) => {}
+            _ => {
+                let entries = navml::history::shared().borrow().entries(HISTORY_ID);
+                self.history_ready(tree, entries);
+            }
+        }
+    }
+
+    /// The history arrived: the walk starts, one step back.
+    pub fn history_ready(&mut self, tree: &mut Tree, entries: Vec<String>) {
+        let value = self.command_line(tree).value();
+        self.walk = Some(Walk {
+            entries,
+            index: -1,
+            typed: value.clone(),
+            last: value,
+        });
+        self.step_history(tree, 1);
+    }
+
+    fn step_history(&mut self, tree: &Tree, step: isize) {
+        let Some(walk) = self.walk.as_mut() else {
+            return;
+        };
+        walk.index = (walk.index + step).clamp(-1, walk.entries.len() as isize - 1);
+        let value = if walk.index >= 0 {
+            walk.entries[walk.index as usize].clone()
+        } else {
+            walk.typed.clone()
+        };
+        walk.last = value.clone();
+        tree.get::<CommandLine>(self.command_line)
+            .expect("a CommandLine")
+            .set_text(&value);
+    }
+
+    // -- completion ------------------------------------------------------------
+
+    /// Ask the shell about the word at the caret; the answer is raised back.
+    ///
+    /// Applied by [`Shell::completions_ready`] -- only if the line is still
+    /// what it was asked about.
+    fn ask_completions(&mut self, tree: &mut Tree) {
+        let line = self.command_line(tree);
+        let (value, point) = (line.value(), line.cursor.get_untracked());
+        let cwd = self.command_directory(tree);
+        let console = self.console;
+        let asked = tree
+            .get::<Console>(console)
+            .map(|on| on.complete(&value, point, cwd.as_deref()));
+        if let Some(Asked::Answered(ready)) = asked {
+            if tree.waker().is_some() {
+                tree.emit_soon(console, ready);
+            } else {
+                self.completions_ready(tree, &ready);
+            }
+        }
+    }
+
+    /// The completions drop-down, while it is open.
+    fn completion_list(&self, tree: &Tree) -> Option<CompletionView> {
+        self.completion_view
+            .filter(|view| tree.contains(view.id) && tree.parent(view.id).is_some())
+    }
+
+    /// Apply the shell's answer as readline would: complete, extend, or list.
+    ///
+    /// One candidate replaces the word and ends it -- with `/` for a
+    /// directory and a space for anything else.  Several that agree on more
+    /// than the word already says extend it that far.  Otherwise the choice
+    /// is the user's, in a drop-down over the line.
+    ///
+    /// **While that drop-down is open the answer only refills it**: it is an
+    /// answer to typing, and completing or extending the word under the
+    /// user's fingers would fight them.  An empty one closes it.
+    pub fn completions_ready(&mut self, tree: &mut Tree, event: &CompletionsReady) {
+        let line = self.command_line(tree);
+        if line.value() != event.line || line.cursor.get_untracked() != event.point {
+            return;
+        }
+        let word = char_slice(&event.line, event.start, event.point);
+        let mut candidates: Vec<String> = Vec::new();
+        for candidate in &event.candidates {
+            if !candidates.contains(candidate) {
+                candidates.push(candidate.clone());
+            }
+        }
+        candidates.truncate(MAX_COMPLETIONS);
+        if self.completion_list(tree).is_some() {
+            if candidates.is_empty() {
+                self.close_completions(tree);
+            } else {
+                self.completing = Some(event.clone());
+                self.show_completions(tree, event.start, &candidates);
+                self.candidates = candidates;
+            }
+            return;
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        if candidates.len() == 1 {
+            self.complete_word(tree, event, &candidates[0], true);
+            return;
+        }
+        let prefix = common_prefix(&candidates);
+        if prefix.chars().count() > word.chars().count() {
+            self.complete_word(tree, event, &prefix, false);
+            return;
+        }
+        self.open_completions(tree, event, candidates);
+    }
+
+    fn complete_word(&self, tree: &Tree, event: &CompletionsReady, text: &str, is_final: bool) {
+        let mut suffix = "";
+        if is_final && !text.ends_with(['/', ' ', '=']) {
+            suffix = if self.is_directory(tree, text) {
+                "/"
+            } else {
+                " "
+            };
+        }
+        let text = if text.ends_with(' ') {
+            text.to_string()
+        } else {
+            escape(text)
+        };
+        let length = event.line.chars().count();
+        let value = format!(
+            "{}{text}{suffix}{}",
+            char_slice(&event.line, 0, event.start),
+            char_slice(&event.line, event.point, length),
+        );
+        let line = self.command_line(tree);
+        line.value.set(value);
+        line.anchor.set(None);
+        line.cursor
+            .set(event.start + text.chars().count() + suffix.chars().count());
+    }
+
+    fn is_directory(&self, tree: &Tree, text: &str) -> bool {
+        let mut path = PathBuf::from(text);
+        if let Some(rest) = text.strip_prefix('~')
+            && (rest.is_empty() || rest.starts_with('/'))
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            path = Path::new(&home).join(rest.trim_start_matches('/'));
+        }
+        if !path.is_absolute() {
+            match self.command_directory(tree) {
+                Some(base) => path = base.join(path),
+                None => return false,
+            }
+        }
+        path.is_dir()
+    }
+
+    /// The list over the command line, its left edge under the word.
+    fn open_completions(
+        &mut self,
+        tree: &mut Tree,
+        event: &CompletionsReady,
+        candidates: Vec<String>,
+    ) {
+        if tree.waker().is_none() {
+            // Python's: no application, nothing to overlay.
+            return;
+        }
+        let id = CompletionList::insert(tree, Frame::default());
+        let view = {
+            let list = &tree
+                .get::<CompletionList>(id)
+                .expect("a CompletionList")
+                .base
+                .list;
+            CompletionView {
+                id,
+                items: list.items,
+                cursor: list.cursor,
+                geometry: tree.geometry(id),
+            }
+        };
+        self.completion_view = Some(view);
+        self.completing = Some(event.clone());
+        self.show_completions(tree, event.start, &candidates);
+        self.candidates = candidates;
+        tree.overlay(id);
+    }
+
+    /// Fill the list with `candidates` and fit it to them, above the line.
+    fn show_completions(&self, tree: &Tree, start: usize, candidates: &[String]) {
+        let Some(view) = self.completion_view else {
+            return;
+        };
+        let width = self.markup.geometry.width.get_untracked();
+        let line = tree.frame(self.command_line);
+        let longest = candidates
+            .iter()
+            .map(|candidate| candidate.chars().count() as i32)
+            .max()
+            .unwrap_or(0);
+        let shown = candidates.len().max(1) as i32;
+        let list_width = width.min(longest + 4);
+        let height = (shown + 2).min(3.max(line.y - 1));
+        let origin = self.command_line(tree).text_origin();
+        let column = line.x + origin + start as i32 - 1;
+        view.items
+            .set(candidates.iter().cloned().map(Item::new).collect());
+        view.cursor.set(0);
+        view.geometry.x.set(column.min(width - list_width).max(0));
+        view.geometry.y.set((line.y - height).max(0));
+        view.geometry.width.set(list_width);
+        view.geometry.height.set(height);
+    }
+
+    fn close_completions(&self, tree: &mut Tree) {
+        if let Some(view) = self.completion_list(tree) {
+            close(view.id, tree);
+        }
+    }
+
+    /// A key typed with the list open: onto the line, and the list follows.
+    ///
+    /// Narrowed at once to what still starts with the word, so the list
+    /// keeps up with the keyboard, and then refilled by the shell's own
+    /// answer -- which is what makes a `/` descend into the directory.  A
+    /// blank ends the word and Backspace past its start leaves it; either
+    /// closes the list.
+    async fn type_in_completions(&mut self, tree: &mut Tree, event: &KeyEvent) {
+        self.type_on_line(tree, event).await;
+        let line = self.command_line(tree);
+        let (value, cursor) = (line.value(), line.cursor.get_untracked());
+        let is_blank = event.char.is_some_and(char::is_whitespace);
+        let Some(state) = self.completing.clone() else {
+            self.close_completions(tree);
+            return;
+        };
+        if cursor < state.start || is_blank {
+            self.close_completions(tree);
+            return;
+        }
+        let word = char_slice(&value, state.start, cursor);
+        let narrowed: Vec<String> = self
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.starts_with(&word))
+            .cloned()
+            .collect();
+        self.show_completions(tree, state.start, &narrowed);
+        self.completing = Some(CompletionsReady {
+            line: value,
+            point: cursor,
+            start: state.start,
+            candidates: narrowed,
+        });
+        self.ask_completions(tree);
     }
 
     /// Offer `event` to the command line: what a key everything nearer the
@@ -553,14 +941,18 @@ impl Widget for Shell {
             EventType::of::<ExecuteCommandLine>(),
             EventType::of::<CommandLineHome>(),
             EventType::of::<CommandLineEnd>(),
+            EventType::of::<CompleteCommandLine>(),
         ]
     }
 
-    /// Enter, Home and End are the command line's only while it has text.
+    /// Enter, Home, End and Tab are the command line's only while it has
+    /// text.
     ///
     /// And Enter only while no command is running: the program has the keys
-    /// then, and a second command would be typed at it.  Nothing here runs
-    /// while a program holds the keyboard ([`Shell::program_has_keys`]).
+    /// then, and a second command would be typed at it.  Tab only while the
+    /// shell can be asked -- running, idle, and one with a hook.  Nothing
+    /// here runs while a program holds the keyboard
+    /// ([`Shell::program_has_keys`]).
     fn enables(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
         if self.program_has_keys() {
             return false;
@@ -569,12 +961,18 @@ impl Widget for Shell {
         if command.is::<ExecuteCommandLine>()
             || command.is::<CommandLineHome>()
             || command.is::<CommandLineEnd>()
+            || command.is::<CompleteCommandLine>()
         {
             if self.command_line(tree).value.get().trim().is_empty() {
                 return false;
             }
             if command.is::<ExecuteCommandLine>() {
                 return !self.busy.get();
+            }
+            if command.is::<CompleteCommandLine>() {
+                return tree
+                    .get::<Console>(self.console)
+                    .is_some_and(Console::can_complete);
             }
         }
         true
@@ -648,6 +1046,36 @@ impl Widget for Shell {
             self.run_command(tree, &command);
             return handled(true);
         }
+        if event.downcast_ref::<CompleteCommandLine>().is_some() {
+            // The answer comes back later, raised from the pty's reader.
+            self.ask_completions(tree);
+            return handled(true);
+        }
+        if let Some(ready) = event.downcast_ref::<CompletionsReady>() {
+            self.completions_ready(tree, ready);
+            return handled(true);
+        }
+        if let Some(ready) = event.downcast_ref::<HistoryReady>() {
+            self.history_ready(tree, ready.entries.clone());
+            return handled(true);
+        }
+        if let Some(chosen) = event.downcast_ref::<HistoryChosen>() {
+            self.history_chosen(tree, &chosen.text);
+            return handled(true);
+        }
+        if let Some(chosen) = event.downcast_ref::<CompletionChosen>() {
+            if let Some(state) = self.completing.clone() {
+                self.complete_word(tree, &state, &chosen.text, true);
+            }
+            return handled(true);
+        }
+        if let Some(typed) = event.downcast_ref::<CompletionTyped>() {
+            let event = typed.event.clone();
+            return Box::pin(async move {
+                self.type_in_completions(tree, &event).await;
+                true
+            });
+        }
         if let Some(finished) = event.downcast_ref::<CommandFinished>() {
             // The command line's command is done: raised by the console from
             // the pty's reader, as Python's application hears it posted.
@@ -674,6 +1102,53 @@ impl Widget for Shell {
         if MenuBar::open_hotkey(tree, self.menu, event) {
             return handled(true);
         }
+        // Ctrl+Ins over a selection in the console copies that, not the line.
+        if tree
+            .get::<Console>(self.console)
+            .is_some_and(|console| console.copy_key(tree, event))
+        {
+            return handled(true);
+        }
+        if self.console_is_the_terminal(tree) && self.terminal_key(tree, event) {
+            return handled(true);
+        }
         Box::pin(async move { self.type_on_line(tree, event).await })
     }
+}
+
+/// `text`'s characters from `start` up to `end`.
+fn char_slice(text: &str, start: usize, end: usize) -> String {
+    text.chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect()
+}
+
+/// What every string in `strings` starts with, Python's `os.path.commonprefix`.
+fn common_prefix(strings: &[String]) -> String {
+    let Some(first) = strings.first() else {
+        return String::new();
+    };
+    let mut prefix: Vec<char> = first.chars().collect();
+    for other in &strings[1..] {
+        let shared = prefix
+            .iter()
+            .zip(other.chars())
+            .take_while(|(a, b)| **a == *b)
+            .count();
+        prefix.truncate(shared);
+    }
+    prefix.into_iter().collect()
+}
+
+/// `text` with every character a shell would split or expand backslashed.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if SHELL_SPECIAL.contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }

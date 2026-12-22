@@ -396,10 +396,42 @@ impl ConsoleScreen {
         &self.mirror
     }
 
+    /// The text shown from cell `start` through cell `end`, both `(x, y)`.
+    ///
+    /// Read as a terminal reads a selection: row by row from `start` to
+    /// `end`, inclusive, each row with its trailing blanks dropped and the
+    /// rows joined by line breaks.  The trailing half of a wide character is
+    /// no character at all and is skipped.  What is shown means what is on
+    /// screen now -- history, when the view is scrolled back.
+    pub fn text(&mut self, start: (i32, i32), end: (i32, i32)) -> String {
+        let ((sx, sy), (ex, ey)) = ordered(start, end);
+        let (columns, lines) = (self.columns(), self.lines());
+        let surface = self.surface();
+        let mut rows = Vec::new();
+        for y in sy.max(0)..=ey.min(lines - 1) {
+            let left = if y == sy { sx } else { 0 };
+            let right = if y == ey { ex + 1 } else { columns };
+            let row: String = (left.max(0)..right.min(columns))
+                .map(|x| surface.get(x, y).text.to_string())
+                .collect();
+            rows.push(row.trim_end().to_string());
+        }
+        rows.join("\n")
+    }
+
     /// Paint the console onto `surface` at `x`, `y`.
     pub fn blit_into(&mut self, surface: &mut dyn Surface, x: i32, y: i32) {
         self.sync();
         surface.blit(&self.mirror, x, y, Region::default());
+    }
+}
+
+/// Two cells in reading order: top to bottom, then left to right.
+pub fn ordered(a: (i32, i32), b: (i32, i32)) -> ((i32, i32), (i32, i32)) {
+    if (a.1, a.0) <= (b.1, b.0) {
+        (a, b)
+    } else {
+        (b, a)
     }
 }
 

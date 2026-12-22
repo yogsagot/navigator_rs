@@ -144,8 +144,9 @@ impl Hooks for Watching {
         event.key == "handled"
     }
 
-    async fn on_paste(&mut self, _context: &mut AppContext, event: &PasteEvent) {
+    async fn on_paste(&mut self, _context: &mut AppContext, event: &PasteEvent) -> bool {
         self.seen.push(event.text.clone());
+        true
     }
 }
 

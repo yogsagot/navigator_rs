@@ -17,12 +17,24 @@
 //! **Selection is an anchor and a cursor**, not a pair of ordered bounds.
 //! The anchor is where the selection started and may be to the right of the
 //! cursor, which is what makes shift-left and shift-right symmetrical without
-//! a branch.
+//! a branch.  A mouse drag sets both the same way, holding the mouse while it
+//! lasts, and a double click selects the word under it.
+//!
+//! **The clipboard is Turbo Vision's keys and the terminal's.**  Ctrl+Ins
+//! copies the selection -- or the whole line, which is what DOS Navigator's
+//! command line copied, having no selection -- Shift+Del cuts and Shift+Ins
+//! pastes; Ctrl+C copies while something is selected, and Ctrl+V pastes.  A
+//! paste the line asks for arrives later as a [`PasteEvent`], as one the
+//! terminal makes itself does, and both land in `on_paste`.  A finished drag
+//! is also the primary selection, and a middle click pastes it, as in a
+//! terminal.
 //!
 //! Positions count characters, as Python's string indices do.
 
 use crate::widgets::dialog::history::History;
-use navkit::events::{CustomEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
+use navkit::events::{
+    CustomEvent, DoubleClickEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent, PasteEvent,
+};
 use navkit::glyphs::{DEFAULT_SCROLLBAR, scrollbar};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
@@ -58,7 +70,14 @@ pub struct InputLine {
     /// Down, which arrives here because the line holds the keyboard and the
     /// button is not on the way up from it.
     pub history: Option<WidgetId>,
+    /// A left button is down and dragging out a selection.
+    is_dragging: bool,
 }
+
+/// The column `value[first]` is painted in on a plain line: past the left
+/// arrow.  A line that paints something before its text -- nav's command
+/// line, its prompt -- passes its own to [`InputLine::pointer`].
+pub const TEXT_ORIGIN: i32 = 1;
 
 impl std::ops::Deref for InputLine {
     type Target = InputLineMarkup;
@@ -66,6 +85,34 @@ impl std::ops::Deref for InputLine {
     fn deref(&self) -> &InputLineMarkup {
         &self.markup
     }
+}
+
+/// `text`'s lines, as Python's `str.splitlines` cuts them: at `\n`, `\r`,
+/// `\r\n` and the other line boundaries, with no empty last line for a
+/// trailing break.
+pub fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        match rest.find([
+            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+        ]) {
+            Some(at) => {
+                lines.push(&rest[..at]);
+                let size = if rest[at..].starts_with("\r\n") {
+                    2
+                } else {
+                    rest[at..].chars().next().map_or(1, char::len_utf8)
+                };
+                rest = &rest[at + size..];
+            }
+            None => {
+                lines.push(rest);
+                rest = "";
+            }
+        }
+    }
+    lines
 }
 
 fn chars(text: &str) -> Vec<char> {
@@ -108,6 +155,7 @@ impl InputLine {
             first: Reactive::new(0).named("InputLine.first"),
             anchor: Reactive::new(None).named("InputLine.anchor"),
             history: None,
+            is_dragging: false,
         }
     }
 
@@ -130,6 +178,20 @@ impl InputLine {
             Some(anchor) if anchor != cursor => (anchor.min(cursor), anchor.max(cursor)),
             _ => (cursor, cursor),
         }
+    }
+
+    /// The text the selection holds.
+    pub fn selected_text(&self) -> String {
+        let (start, stop) = self.selection();
+        self.value
+            .with(|value| value.chars().skip(start).take(stop - start).collect())
+    }
+
+    /// The index in `value` a click at column `x` lands on, the text starting
+    /// in column `origin`.
+    fn index_at(&self, x: i32, origin: i32) -> usize {
+        let index = self.first.get_untracked() as i32 + x - origin;
+        (index.max(0) as usize).min(self.value.get_untracked().chars().count())
     }
 
     pub fn select_all(&self) {
@@ -202,12 +264,35 @@ impl InputLine {
 
     // -- input --------------------------------------------------------------
 
-    fn take_key(&self, event: &KeyEvent) -> bool {
+    fn take_key(&self, tree: &Tree, event: &KeyEvent) -> bool {
         if self.control().geometry.inert.get() {
             return false;
         }
         let (shift, cursor) = (event.shift, self.cursor.get() as isize);
-        if event.is_printable()
+        if event.matches(&["ctrl+insert"]) {
+            let selected = self.selected_text();
+            let text = if selected.is_empty() {
+                self.value.get()
+            } else {
+                selected
+            };
+            tree.copy_to_clipboard(&text, false);
+        } else if event.matches(&["ctrl+c"]) {
+            let selected = self.selected_text();
+            if selected.is_empty() {
+                return false;
+            }
+            tree.copy_to_clipboard(&selected, false);
+        } else if event.matches(&["shift+delete"]) {
+            let selected = self.selected_text();
+            if selected.is_empty() {
+                return false;
+            }
+            tree.copy_to_clipboard(&selected, false);
+            self.replace_selection("");
+        } else if event.matches(&["shift+insert", "ctrl+v"]) {
+            tree.request_clipboard(false);
+        } else if event.is_printable()
             && let Some(char) = event.char
         {
             self.replace_selection(&char.to_string());
@@ -256,6 +341,89 @@ impl InputLine {
             // and a field that swallowed them would make every dialog holding
             // one impossible to accept or dismiss from the keyboard.
             return false;
+        }
+        true
+    }
+
+    /// A press, a drag or a release on the text: the caret and the selection.
+    ///
+    /// Public so that a line which paints something before its text -- the
+    /// command line's prompt -- and handles its own presses can hand the
+    /// rest here, saying in `origin` where its text starts ([`TEXT_ORIGIN`]
+    /// for a plain one) and in `id` which node holds the mouse.
+    pub fn pointer(
+        &mut self,
+        id: WidgetId,
+        tree: &mut Tree,
+        event: &MouseClickEvent,
+        origin: i32,
+    ) -> bool {
+        if self.control().geometry.inert.get_untracked() {
+            return false;
+        }
+        if event.button == MouseButton::Middle && event.action == MouseAction::Press {
+            tree.request_clipboard(true);
+            return true;
+        }
+        if event.button != MouseButton::Left {
+            return false;
+        }
+        match event.action {
+            MouseAction::Press => {
+                self.move_to(self.index_at(event.x, origin) as isize, event.shift);
+                if self.anchor.get_untracked().is_none() {
+                    self.anchor.set(Some(self.cursor.get_untracked()));
+                }
+                self.is_dragging = true;
+                tree.capture_mouse(id);
+            }
+            MouseAction::Move if self.is_dragging => {
+                self.cursor.set(self.index_at(event.x, origin));
+            }
+            MouseAction::Release if self.is_dragging => {
+                self.is_dragging = false;
+                tree.copy_to_clipboard(&self.selected_text(), true);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The word under a double click, selected -- and so the primary
+    /// selection.  `origin` as for [`InputLine::pointer`].
+    pub fn select_word(&mut self, tree: &Tree, event: &DoubleClickEvent, origin: i32) -> bool {
+        if self.control().geometry.inert.get_untracked() || event.button != MouseButton::Left {
+            return false;
+        }
+        let index = self.index_at(event.x, origin);
+        let value = chars(&self.value.get_untracked());
+        if index < value.len() && value[index].is_whitespace() {
+            return true;
+        }
+        let mut start = index;
+        while start > 0 && !value[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let mut stop = index;
+        while stop < value.len() && !value[stop].is_whitespace() {
+            stop += 1;
+        }
+        self.anchor.set(Some(start));
+        self.cursor.set(stop);
+        self.is_dragging = false;
+        tree.copy_to_clipboard(&self.selected_text(), true);
+        true
+    }
+
+    /// Pasted text, typed at the caret: one line, so line breaks become
+    /// spaces (Python's `" ".join(text.splitlines())`).
+    pub fn paste(&self, text: &str) -> bool {
+        if self.control().geometry.inert.get_untracked() {
+            return false;
+        }
+        let text = split_lines(text).join(" ");
+        if !text.is_empty() {
+            self.replace_selection(&text);
         }
         true
     }
@@ -335,7 +503,7 @@ impl Widget for InputLine {
             }
             return navkit::handled(true);
         }
-        navkit::handled(self.take_key(event))
+        navkit::handled(self.take_key(tree, event))
     }
 
     fn on_mouse_click<'a>(
@@ -345,15 +513,25 @@ impl Widget for InputLine {
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         self.control().press_focus(id, tree, event);
-        if event.action != MouseAction::Press
-            || event.button != MouseButton::Left
-            || self.control().geometry.inert.get()
-        {
-            return navkit::handled(false);
-        }
-        let place = self.first.get() as isize + (event.x - 1).max(0) as isize;
-        self.move_to(place, event.shift);
-        navkit::handled(true)
+        navkit::handled(self.pointer(id, tree, event, TEXT_ORIGIN))
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        navkit::handled(self.select_word(tree, event, TEXT_ORIGIN))
+    }
+
+    fn on_paste<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a PasteEvent,
+    ) -> Handled<'a> {
+        navkit::handled(self.paste(&event.text))
     }
 
     fn on_custom_event<'a>(
@@ -376,7 +554,10 @@ impl Widget for InputLine {
 
     /// Where the terminal's own cursor belongs, in this widget.
     fn cursor_position(&self) -> Option<(i32, i32)> {
-        Some((1 + self.cursor.get() as i32 - self.first.get() as i32, 0))
+        Some((
+            TEXT_ORIGIN + self.cursor.get() as i32 - self.first.get() as i32,
+            0,
+        ))
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {

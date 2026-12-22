@@ -33,6 +33,14 @@ use navml::widgets::window::Window;
 use tempfile::TempDir;
 
 use std::any::Any;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use navkit::events::DoubleClickEvent;
+use navkit::widget::ClipboardRequest;
+
+use crate::subshell::CompletionsReady;
+use crate::widgets::completion_list::CompletionList;
 
 use navkit::commands::Binding;
 
@@ -1999,7 +2007,7 @@ fn the_application_keeps_only_what_is_global() {
         BTreeSet::from([
             "ctrl+o", "ctrl+f3", "f1", "f10", "alt+x",
             // The command line's, while it has text; the panel's otherwise.
-            "enter", "home", "end",
+            "enter", "home", "end", "tab",
         ])
     );
     assert!(bound::<ToggleConsole>(&table["ctrl+o"]).is_some());
@@ -3264,6 +3272,8 @@ fn the_list_is_where_thistory_puts_it() {
                     .get::<HistoryList>(window)
                     .unwrap()
                     .button
+                    .as_ref()
+                    .unwrap()
                     .link
                     .get()
                     .unwrap();
@@ -5089,4 +5099,479 @@ fn ctrl_o_is_the_program_s_too() {
     );
     assert!(shell(&app).console_visible.get());
     assert_eq!(app.context.tree.focused(), Some(shell(&app).console));
+}
+
+// -- the console's selection ---------------------------------------------------
+
+/// The console laid out at 80x24 and showing `text`.
+fn console_with(app: &mut Application<Navigator>, text: &[u8]) -> WidgetId {
+    let tree = &mut app.context.tree;
+    let root = tree.root().unwrap();
+    tree.layout(root, 80, 24);
+    settle(); // the console's size first: the screen drops rows when it shrinks
+    let id = tree.get::<Shell>(root).unwrap().console;
+    let console = tree.get::<Console>(id).unwrap();
+    console.on_output(text);
+    settle();
+    id
+}
+
+fn mouse(x: i32, y: i32, action: MouseAction) -> MouseClickEvent {
+    MouseClickEvent {
+        action,
+        ..press(x, y, MouseButton::Left)
+    }
+}
+
+fn drag(tree: &mut Tree, console: WidgetId, start: (i32, i32), end: (i32, i32)) {
+    for event in [
+        mouse(start.0, start.1, MouseAction::Press),
+        mouse(end.0, end.1, MouseAction::Move),
+        mouse(end.0, end.1, MouseAction::Release),
+    ] {
+        let mut widget = tree.take_widget::<Console>(console).unwrap();
+        awaited(widget.on_mouse_click(console, tree, &event));
+        tree.restore_widget(console, widget);
+    }
+}
+
+fn copied(tree: &Tree) -> Vec<(String, bool)> {
+    tree.take_clipboard_requests()
+        .into_iter()
+        .filter_map(|request| match request {
+            ClipboardRequest::Copy { text, primary } => Some((text, primary)),
+            ClipboardRequest::Paste { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_drag_over_the_console_selects_and_copies_its_text() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let id = console_with(&mut app, b"first line\r\nsecond line");
+    let tree = &mut app.context.tree;
+    drag(tree, id, (6, 0), (5, 1));
+    let console = tree.get::<Console>(id).unwrap();
+    assert_eq!(console.selected_text(), "line\nsecond");
+    assert_eq!(copied(tree), [("line\nsecond".to_string(), true)]);
+    // Shown reversed, as a terminal shows its own.
+    let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+    console.render(&tree.frame(id), &mut buffer);
+    assert!(buffer.get(6, 0).style.reverse && !buffer.get(5, 0).style.reverse);
+}
+
+#[test]
+fn ctrl_insert_copies_the_console_s_selection_before_the_command_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let id = console_with(&mut app, b"some output");
+    let tree = &mut app.context.tree;
+    drag(tree, id, (0, 0), (3, 0));
+    tree.take_clipboard_requests();
+    let shell = tree.root().unwrap();
+    let mut widget = tree.take_widget::<Shell>(shell).unwrap();
+    assert!(awaited(widget.on_key(shell, tree, &ctrl("insert"))));
+    tree.restore_widget(shell, widget);
+    assert_eq!(copied(tree), [("some".to_string(), false)]);
+}
+
+#[test]
+fn a_double_click_selects_a_word_of_output() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let id = console_with(&mut app, b"ls -la /etc/hosts done");
+    let tree = &mut app.context.tree;
+    let mut widget = tree.take_widget::<Console>(id).unwrap();
+    let event = DoubleClickEvent::of(&press(9, 0, MouseButton::Left));
+    awaited(widget.on_double_click(id, tree, &event));
+    tree.restore_widget(id, widget);
+    assert_eq!(
+        tree.get::<Console>(id).unwrap().selected_text(),
+        "/etc/hosts"
+    );
+}
+
+#[test]
+fn new_output_clears_the_selection() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let id = console_with(&mut app, b"old");
+    let tree = &mut app.context.tree;
+    drag(tree, id, (0, 0), (2, 0));
+    let console = tree.get::<Console>(id).unwrap();
+    assert!(console.selection.get_untracked().is_some());
+    console.on_output(b" new");
+    assert_eq!(console.selection.get_untracked(), None);
+}
+
+#[test]
+fn a_program_that_tracks_the_mouse_keeps_it() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    // A program running, with the mouse turned on, and its writes kept.
+    let id = console_with(&mut app, b"text\x1b[?1000h");
+    let tree = &mut app.context.tree;
+    {
+        let console = tree.get::<Console>(id).unwrap();
+        console.busy.set(true);
+        *console.typed.borrow_mut() = Some(Vec::new());
+    }
+    drag(tree, id, (0, 0), (3, 0));
+    let console = tree.get::<Console>(id).unwrap();
+    assert_eq!(console.selection.get_untracked(), None);
+    assert!(!console.typed.borrow().as_ref().unwrap().is_empty());
+}
+
+// -- Tab completion ------------------------------------------------------------
+
+/// What the stand-in shell was asked: the line, the caret and the directory.
+type AskedList = Rc<RefCell<Vec<(String, usize, Option<PathBuf>)>>>;
+
+/// A shell that is running, can complete, and answers with `candidates`
+/// that start with the word from `start` (Python's `completing` fixture).
+fn completing(app: &Application<Navigator>, start: usize, candidates: &[&str]) -> AskedList {
+    let asked: AskedList = Rc::default();
+    let kept = asked.clone();
+    let candidates: Vec<String> = candidates.iter().map(|c| c.to_string()).collect();
+    *console(app).completer.borrow_mut() = Some(Box::new(move |line, point, cwd| {
+        kept.borrow_mut()
+            .push((line.to_string(), point, cwd.map(Path::to_path_buf)));
+        let word: String = line.chars().skip(start).take(point - start).collect();
+        let found = candidates
+            .iter()
+            .filter(|candidate| candidate.starts_with(&word))
+            .cloned()
+            .collect();
+        (start, found)
+    }));
+    asked
+}
+
+fn line_value(app: &Application<Navigator>) -> String {
+    command_line(app).value()
+}
+
+/// The open modal's items, if it is a completion list: read inside the loop.
+fn note_list(seen: &Arc<Mutex<Vec<Option<Vec<String>>>>>) -> Action {
+    let seen = seen.clone();
+    Action::call(move |context| {
+        let items = context.tree.modal().and_then(|modal| {
+            context.tree.get::<CompletionList>(modal).map(|list| {
+                list.base
+                    .list
+                    .items
+                    .get_untracked()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+        });
+        seen.lock().unwrap().push(items);
+    })
+}
+
+#[test]
+fn tab_on_an_empty_line_still_switches_panels() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let asked = completing(&app, 0, &[]);
+    run_app(&mut app, vec![key("tab").into()]).unwrap();
+    assert_eq!(manager(&app).active_panel.get(), manager(&app).right);
+    assert!(asked.borrow().is_empty());
+}
+
+#[test]
+fn tab_completes_the_only_candidate_and_ends_the_word() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let asked = completing(&app, 0, &["echo"]);
+    let mut actions = typed("ech");
+    actions.push(key("tab").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *asked.borrow(),
+        [("ech".to_string(), 3, Some(root.clone()))]
+    );
+    assert_eq!(line_value(&app), "echo ");
+    assert_eq!(manager(&app).active_panel.get(), manager(&app).left);
+}
+
+#[test]
+fn a_directory_ends_in_a_slash() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["alpha"]);
+    let mut actions = typed("ls al");
+    actions.push(key("tab").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(line_value(&app), "ls alpha/");
+}
+
+#[test]
+fn a_name_the_shell_would_split_is_escaped() {
+    let (_directory, root) = fixture();
+    fs::write(root.join("my file"), "").unwrap();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["my file"]);
+    let mut actions = typed("ls my");
+    actions.push(key("tab").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(line_value(&app), "ls my\\ file ");
+}
+
+#[test]
+fn candidates_that_agree_extend_the_word() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 4, &["checkout ", "cherry ", "cherry-pick "]);
+    let mut actions = typed("git ch");
+    actions.push(key("tab").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(line_value(&app), "git che");
+}
+
+#[test]
+fn candidates_that_do_not_agree_are_listed() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["alpha", "beta"]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = typed("ls ");
+    actions.extend([
+        key("tab").into(),
+        note_list(&seen),
+        key("down").into(),
+        key("enter").into(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Some(vec!["alpha".to_string(), "beta".to_string()])]
+    );
+    assert_eq!(line_value(&app), "ls beta/");
+    assert_eq!(app.context.tree.modal(), None);
+}
+
+#[test]
+fn an_answer_to_a_line_that_moved_on_is_dropped() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, typed("ls x")).unwrap();
+    let tree = &mut app.context.tree;
+    let id = tree.root().unwrap();
+    let mut shell = tree.take_widget::<Shell>(id).unwrap();
+    let ready = CompletionsReady {
+        line: "ls ".to_string(),
+        point: 3,
+        start: 3,
+        candidates: vec!["alpha".to_string()],
+    };
+    shell.completions_ready(tree, &ready);
+    tree.restore_widget(id, shell);
+    assert_eq!(line_value(&app), "ls x");
+}
+
+#[test]
+fn typing_with_the_list_open_narrows_it_and_edits_the_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["alpha", "apple", "beta"]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let note_line = || {
+        let lines = lines.clone();
+        Action::call(move |context| {
+            let root = context.tree.root().unwrap();
+            let line = context.tree.get::<Shell>(root).unwrap().command_line;
+            let value = context.tree.get::<CommandLine>(line).unwrap().value();
+            lines.lock().unwrap().push(value);
+        })
+    };
+    let mut actions = typed("ls ");
+    actions.push(key("tab").into());
+    actions.extend(typed("a"));
+    actions.extend([note_line(), note_list(&seen)]);
+    actions.extend(typed("l"));
+    actions.extend([note_line(), note_list(&seen)]);
+    actions.extend([
+        key("backspace").into(),
+        note_list(&seen),
+        key("enter").into(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let list = |items: &[&str]| Some(items.iter().map(|item| item.to_string()).collect());
+    assert_eq!(*lines.lock().unwrap(), ["ls a", "ls al"]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            list(&["alpha", "apple"]),
+            // One left, and still a list: typing is not choosing.
+            list(&["alpha"]),
+            list(&["alpha", "apple"]),
+        ]
+    );
+    assert_eq!(line_value(&app), "ls alpha/");
+    assert_eq!(app.context.tree.modal(), None);
+}
+
+#[test]
+fn a_blank_or_backspacing_past_the_word_closes_the_list() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["alpha", "beta"]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = typed("ls ");
+    actions.push(key("tab").into());
+    actions.extend(typed(" "));
+    actions.push(note_list(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [None]);
+    assert_eq!(app.context.tree.modal(), None);
+    assert_eq!(line_value(&app), "ls  ");
+}
+
+#[test]
+fn typing_what_nothing_starts_with_closes_the_list() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["alpha", "beta"]);
+    let mut actions = typed("ls ");
+    actions.push(key("tab").into());
+    actions.extend(typed("z"));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(app.context.tree.modal(), None);
+    assert_eq!(line_value(&app), "ls z");
+}
+
+#[test]
+fn the_completion_list_does_not_dim_the_line_being_typed() {
+    let mut tree = Tree::new();
+    let id = CompletionList::insert(&mut tree, Frame::default());
+    assert!(!tree.get::<CompletionList>(id).unwrap().dims_beneath());
+}
+
+// -- Up, Down and Ctrl+R on the console ----------------------------------------
+
+/// A running shell whose history is two entries and whose atuin searches
+/// are recorded (Python's `shell_history` fixture); `atuin` binds Up and
+/// Ctrl+R to it.
+fn shell_history(app: &Application<Navigator>, atuin: bool) {
+    let console = console(app);
+    *console.history_entries.borrow_mut() =
+        Some(vec!["echo second".to_string(), "echo first".to_string()]);
+    *console.searches.borrow_mut() = Some(Vec::new());
+    let mut subshell = console.subshell.borrow_mut();
+    let binding = atuin.then(|| "atuin".to_string());
+    subshell.up_binding = binding.clone();
+    subshell.search_binding = binding;
+}
+
+fn searches(app: &Application<Navigator>) -> Vec<(String, Vec<String>)> {
+    console(app).searches.borrow().clone().unwrap()
+}
+
+#[test]
+fn up_and_down_on_the_console_walk_the_shell_s_history() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    shell_history(&app, false);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = || {
+        let seen = seen.clone();
+        Action::call(move |context| {
+            let root = context.tree.root().unwrap();
+            let line = context.tree.get::<Shell>(root).unwrap().command_line;
+            let value = context.tree.get::<CommandLine>(line).unwrap().value();
+            seen.lock().unwrap().push(value);
+        })
+    };
+    let mut actions = vec![ctrl("o").into()];
+    actions.extend(typed("ec"));
+    for name in ["up", "up", "up", "down", "down"] {
+        actions.extend([key(name).into(), note()]);
+    }
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "echo second",
+            "echo first",
+            "echo first",
+            "echo second",
+            "ec"
+        ]
+    );
+}
+
+#[test]
+fn up_with_the_panels_up_is_still_the_panel_s() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    shell_history(&app, false);
+    run_app(&mut app, vec![key("down").into(), key("up").into()]).unwrap();
+    assert_eq!(left(&app).cursor.get(), 0);
+    assert_eq!(line_value(&app), "");
+}
+
+#[test]
+fn up_runs_atuin_where_the_user_s_up_does() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    shell_history(&app, true);
+    let mut actions = vec![ctrl("o").into()];
+    actions.extend(typed("gi"));
+    actions.extend([key("up").into(), ctrl("r").into()]);
+    run_app(&mut app, actions).unwrap();
+    let strings = |words: &[&str]| {
+        words
+            .iter()
+            .map(|word| word.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        searches(&app),
+        [
+            (
+                "gi".to_string(),
+                strings(&["--shell-up-key-binding", "--keymap-mode=emacs"])
+            ),
+            ("gi".to_string(), strings(&["--keymap-mode=emacs"])),
+        ]
+    );
+}
+
+#[test]
+fn ctrl_r_on_the_console_is_nothing_without_atuin() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    shell_history(&app, false);
+    run_app(&mut app, vec![ctrl("o").into(), ctrl("r").into()]).unwrap();
+    assert!(searches(&app).is_empty());
+}
+
+#[test]
+fn what_atuin_chose_goes_on_the_line_or_runs() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    *console(&app).ran.borrow_mut() = Some(Vec::new());
+    let tree = &mut app.context.tree;
+    let id = tree.root().unwrap();
+    let mut shell = tree.take_widget::<Shell>(id).unwrap();
+    shell.history_chosen(tree, "git status");
+    assert_eq!(
+        tree.get::<CommandLine>(shell.command_line).unwrap().value(),
+        "git status"
+    );
+    shell.history_chosen(tree, "__atuin_accept__:make test");
+    tree.get::<CommandLine>(shell.command_line).unwrap().clear();
+    shell.history_chosen(tree, ""); // cancelled
+    assert_eq!(
+        tree.get::<CommandLine>(shell.command_line).unwrap().value(),
+        ""
+    );
+    tree.restore_widget(id, shell);
+    let ran = console(&app).ran.borrow().clone().unwrap();
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].0, "make test");
 }

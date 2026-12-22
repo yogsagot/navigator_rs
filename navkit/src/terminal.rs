@@ -80,6 +80,32 @@ pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 pub const PASTE_ON: &str = "\x1b[?2004h";
 pub const PASTE_OFF: &str = "\x1b[?2004l";
+
+/// OSC 52: set the clipboard (`c`) or the primary selection (`p`).
+pub fn clipboard_osc(text: &str, primary: bool) -> String {
+    let selection = if primary { 'p' } else { 'c' };
+    format!(
+        "\x1b]52;{selection};{}\x07",
+        crate::base64::encode(text.as_bytes())
+    )
+}
+
+/// OSC 52 with `?`: the terminal answers with the text, or not at all.
+pub fn clipboard_query(primary: bool) -> String {
+    let selection = if primary { 'p' } else { 'c' };
+    format!("\x1b]52;{selection};?\x07")
+}
+
+/// What follows `ESC ]` in a terminal's answer to [`clipboard_query`].
+const CLIPBOARD_HEAD: &str = "52;";
+
+/// An answer larger than this is not waited for any further: what it sent so
+/// far is dropped rather than held while the terminal keeps sending.
+pub const CLIPBOARD_REPLY_MAX: usize = 16 * 1024 * 1024;
+
+/// How long the head of a clipboard answer may stay unfinished before it is
+/// taken for the keys it looks like: Python's `ESCAPE_TIMEOUT`.
+pub const CLIPBOARD_HEAD_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 /// The kitty keyboard protocol, pushed onto the terminal's own stack of flags
 /// and popped again: 1 disambiguates, 2 reports releases and repeats, 4 the
 /// shifted key, 8 every key -- a bare modifier included -- as an escape, 16
@@ -352,6 +378,22 @@ pub trait TerminalDevice {
     fn write(&mut self, text: &str);
 
     fn flush(&mut self);
+
+    /// Put `text` on the terminal's clipboard, or its primary selection.
+    fn set_clipboard(&mut self, text: &str, primary: bool) {
+        if self.info().clipboard {
+            self.write(&clipboard_osc(text, primary));
+            self.flush();
+        }
+    }
+
+    /// Ask for the clipboard; the answer arrives as a paste, if at all.
+    fn query_clipboard(&mut self, primary: bool) {
+        if self.info().clipboard {
+            self.write(&clipboard_query(primary));
+            self.flush();
+        }
+    }
 }
 
 /// The tty the application draws on.
@@ -610,18 +652,147 @@ fn install_panic_hook() {
 /// state has seen something only the kitty protocol sends -- a bare modifier,
 /// a repeat or a release.  Holding Alt is a bare modifier, so in practice the
 /// first press that matters is already trusted.
+///
+/// **It also reads the terminal's answer to [`clipboard_query`]**, Python's
+/// `InputParser._clipboard_reply`.  crossterm decodes no OSC: `ESC ] 52 ; c ;
+/// <base64> BEL` reaches here as Alt+], the characters, and Ctrl+G (an `ESC
+/// \` end as Alt+\\).  So an Alt+] is held while what follows spells `52;`,
+/// the rest is gathered to the end, and the whole is one [`PasteEvent`] -- an
+/// empty answer, none.  A head that stops matching, or that nothing finishes
+/// for [`CLIPBOARD_HEAD_WAIT`] ([`KeyboardState::flush`]), is the keys it
+/// looked like after all.
 #[derive(Debug, Clone, Default)]
 pub struct KeyboardState {
     /// The modifiers held down, as far as the kitty protocol has said.
     pub modifiers: Modifiers,
     /// Whether anything only the kitty protocol sends has arrived.
     is_kitty: bool,
+    /// A clipboard answer arriving: what was held of it, and its text so far.
+    reply: Option<ClipboardReply>,
+}
+
+#[derive(Debug, Clone)]
+struct ClipboardReply {
+    /// The events held while the head still matched, to give back if it stops.
+    held: Vec<ct::Event>,
+    /// What followed `ESC ]`.
+    text: String,
+    since: std::time::Instant,
+}
+
+/// A character typed with no Ctrl or Alt (a capital's Shift aside).
+fn plain_char(event: &ct::Event) -> Option<char> {
+    match event {
+        ct::Event::Key(key)
+            if key.kind == ct::KeyEventKind::Press
+                && !key
+                    .modifiers
+                    .intersects(ct::KeyModifiers::CONTROL | ct::KeyModifiers::ALT) =>
+        {
+            match key.code {
+                ct::KeyCode::Char(c) => Some(c),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `event` is `char` pressed with exactly `modifiers`.
+fn is_key(event: &ct::Event, char: char, modifiers: ct::KeyModifiers) -> bool {
+    matches!(event, ct::Event::Key(key)
+        if key.kind == ct::KeyEventKind::Press
+            && key.code == ct::KeyCode::Char(char)
+            && key.modifiers == modifiers)
 }
 
 impl KeyboardState {
     /// What `event` means to navkit: none, one or two events -- a
-    /// [`ModifiersEvent`] when the held set moved, then the key, if any.
+    /// [`ModifiersEvent`] when the held set moved, then the key, if any --
+    /// or, at the end of a clipboard answer, the paste.
     pub fn translate(&mut self, event: ct::Event) -> Vec<Event> {
+        if let Some(mut reply) = self.reply.take() {
+            let char = plain_char(&event);
+            if reply.text.len() < CLIPBOARD_HEAD.len() {
+                if let Some(char) = char {
+                    let head = format!("{}{char}", reply.text);
+                    if CLIPBOARD_HEAD.starts_with(&head) {
+                        reply.text = head;
+                        reply.held.push(event);
+                        self.reply = Some(reply);
+                        return Vec::new();
+                    }
+                }
+                // Not an answer after all: what was held is the keys it was.
+                let mut out = self.release(reply.held);
+                out.extend(self.translate(event));
+                return out;
+            }
+            if is_key(&event, 'g', ct::KeyModifiers::CONTROL)
+                || is_key(&event, '\\', ct::KeyModifiers::ALT)
+            {
+                let data = &reply.text[CLIPBOARD_HEAD.len()..];
+                let data = data.split_once(';').map_or("", |(_, data)| data);
+                let text = crate::base64::decode(data.as_bytes())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                return if text.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Event::Paste(PasteEvent { text })]
+                };
+            }
+            if let Some(char) = char {
+                reply.text.push(char);
+                if reply.text.len() <= CLIPBOARD_REPLY_MAX {
+                    self.reply = Some(reply);
+                }
+                return Vec::new();
+            }
+            // Something no answer holds: the answer is abandoned.
+            return self.translate(event);
+        }
+        if is_key(&event, ']', ct::KeyModifiers::ALT) {
+            self.reply = Some(ClipboardReply {
+                held: vec![event],
+                text: String::new(),
+                since: std::time::Instant::now(),
+            });
+            return Vec::new();
+        }
+        self.translate_key(event)
+    }
+
+    /// When the head of a clipboard answer began arriving, while it is
+    /// unfinished: past [`CLIPBOARD_HEAD_WAIT`] the caller [`flush`]es it.
+    ///
+    /// [`flush`]: KeyboardState::flush
+    pub fn pending_since(&self) -> Option<std::time::Instant> {
+        self.reply
+            .as_ref()
+            .filter(|reply| reply.text.len() < CLIPBOARD_HEAD.len())
+            .map(|reply| reply.since)
+    }
+
+    /// The head of a clipboard answer that never came: Alt+], and whatever
+    /// followed it typed as it was.
+    pub fn flush(&mut self) -> Vec<Event> {
+        match self.reply.take() {
+            Some(reply) if reply.text.len() < CLIPBOARD_HEAD.len() => self.release(reply.held),
+            other => {
+                self.reply = other;
+                Vec::new()
+            }
+        }
+    }
+
+    fn release(&mut self, held: Vec<ct::Event>) -> Vec<Event> {
+        held.into_iter()
+            .flat_map(|event| self.translate_key(event))
+            .collect()
+    }
+
+    fn translate_key(&mut self, event: ct::Event) -> Vec<Event> {
         let key = match &event {
             ct::Event::FocusLost => return self.hold(Modifiers::NONE),
             ct::Event::Key(key) => *key,

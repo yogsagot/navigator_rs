@@ -49,6 +49,7 @@ use tokio::task::LocalSet;
 use tokio::time::Instant;
 
 use crate::capabilities::Palette;
+use crate::clipboard;
 use crate::commands::{ApplicationCommands, Binding, Command, KeyTable, parse_key};
 use crate::events::{
     CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, MouseAction, MouseButton,
@@ -60,9 +61,10 @@ use crate::style::{DEFAULT_STYLE, Style};
 use crate::stylesheet::{Stylesheet, Value};
 use crate::tasks::{CatchUnwind, SpawnError};
 use crate::terminal::{
-    HIDE_CURSOR, KeyboardState, Terminal, TerminalDevice, move_cursor, place_cursor,
+    CLIPBOARD_HEAD_WAIT, HIDE_CURSOR, KeyboardState, Terminal, TerminalDevice, move_cursor,
+    place_cursor,
 };
-use crate::widget::{CARET, PointerEvent, Tree, WidgetId};
+use crate::widget::{CARET, ClipboardRequest, PointerEvent, Tree, WidgetId};
 
 thread_local! {
     /// Set while the loop awaits the handling of one event; see
@@ -186,6 +188,9 @@ enum Message {
     /// `on_event`: it is how a timer gets into a batch, not something the
     /// terminal said.
     Tick(u64),
+    /// No desktop tool could read the clipboard: ask the terminal (the
+    /// primary selection if true).
+    QueryClipboard(bool),
 }
 
 /// Wakes the event loop from outside it -- another task or thread -- so it
@@ -332,7 +337,10 @@ pub trait Hooks {
 
     async fn on_resize(&mut self, context: &mut AppContext, event: &ResizeEvent) {}
 
-    async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {}
+    /// A paste, before the focused widget is offered it; true keeps it.
+    async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) -> bool {
+        false
+    }
 
     /// Handle a [`CustomEvent`]: one posted as [`Event::Custom`], after
     /// [`Hooks::on_event`] has declined it, or a widget's event that no
@@ -576,6 +584,63 @@ impl<H: Hooks> Application<H> {
         self.context.waker()
     }
 
+    // -- the clipboard ------------------------------------------------------
+
+    /// Put `text` on the clipboard, or on the primary selection.
+    ///
+    /// Both ways at once ([`crate::clipboard`]): OSC 52 to the terminal,
+    /// which reaches a clipboard over ssh, and the desktop's own tool beside
+    /// it, which reaches one whatever the terminal thinks of OSC 52.  The
+    /// tool runs on a thread of its own and is not waited for.  A widget
+    /// asks with [`Tree::copy_to_clipboard`].
+    pub fn copy_to_clipboard(&mut self, text: &str, primary: bool) {
+        if text.is_empty() {
+            return;
+        }
+        self.terminal.set_clipboard(text, primary);
+        if self.context.running && self.terminal.is_tty() {
+            let text = text.to_string();
+            std::thread::spawn(move || clipboard::copy(&text, primary));
+        }
+    }
+
+    /// Ask for the clipboard; what it holds arrives as a paste.
+    ///
+    /// So a paste the user asked for -- Ctrl+V, a middle click -- and one
+    /// the terminal made on its own take the one path.  The desktop's tool is
+    /// asked first, since it answers without a prompt; the terminal only if
+    /// there is none, and a terminal that refuses sends nothing.  Nothing
+    /// while no loop runs to hear the answer.  A widget asks with
+    /// [`Tree::request_clipboard`].
+    pub fn request_clipboard(&mut self, primary: bool) {
+        if !self.context.running {
+            return;
+        }
+        if !self.terminal.is_tty() {
+            self.terminal.query_clipboard(primary);
+            return;
+        }
+        let sender = self.context.sender.clone();
+        std::thread::spawn(move || {
+            let message = match clipboard::paste(primary) {
+                None => Message::QueryClipboard(primary),
+                Some(text) if text.is_empty() => return,
+                Some(text) => Message::Event(Event::Paste(PasteEvent { text })),
+            };
+            let _ = sender.send(message);
+        });
+    }
+
+    /// Carry out what widgets asked of the clipboard during the dispatch.
+    fn carry_out_clipboard(&mut self) {
+        for request in self.context.tree.take_clipboard_requests() {
+            match request {
+                ClipboardRequest::Copy { text, primary } => self.copy_to_clipboard(&text, primary),
+                ClipboardRequest::Paste { primary } => self.request_clipboard(primary),
+            }
+        }
+    }
+
     /// Handle `event` now, as the loop does with one it received -- the
     /// dispatch, then whatever was emitted and left unclaimed -- without
     /// running the loop.  Python's tests call the private `_handle` for this;
@@ -630,6 +695,7 @@ impl<H: Hooks> Application<H> {
                 self.resize(width, height);
                 self.hooks.on_start(&mut self.context).await;
                 self.deliver_unclaimed().await;
+                self.carry_out_clipboard();
                 if self.context.tree.take_exit_request() {
                     self.context.exit();
                 }
@@ -815,9 +881,11 @@ impl<H: Hooks> Application<H> {
                     DISPATCHING.set(outer);
                 }
             }
+            Some(Message::QueryClipboard(primary)) => self.terminal.query_clipboard(primary),
             Some(Message::InputClosed) | None => self.context.exit(),
         }
         self.deliver_unclaimed().await;
+        self.carry_out_clipboard();
         if self.context.tree.take_exit_request() {
             self.context.exit();
         }
@@ -915,7 +983,15 @@ impl<H: Hooks> Application<H> {
                 }
             }
             Event::Resize(resize) => hooks.on_resize(context, resize).await,
-            Event::Paste(paste) => hooks.on_paste(context, paste).await,
+            Event::Paste(paste) => {
+                // The application first, as with a key, and then where the
+                // keyboard is -- the modal's focused line, under a dialog.
+                if !hooks.on_paste(context, paste).await
+                    && let Some(target) = context.tree.modal().or(context.tree.root())
+                {
+                    context.tree.dispatch_paste(target, paste).await;
+                }
+            }
             Event::Modifiers(_) => {}
             Event::Custom(posted) => {
                 hooks.on_custom_event(context, &*posted.0).await;
@@ -1007,7 +1083,21 @@ fn spawn_input_thread(sender: UnboundedSender<Message>, stop: Arc<AtomicBool>) -
         let mut keyboard = KeyboardState::default();
         while !stop.load(Ordering::Relaxed) {
             let event = match crossterm::event::poll(INPUT_POLL_INTERVAL) {
-                Ok(false) => continue,
+                Ok(false) => {
+                    // The head of a clipboard answer that nothing finished
+                    // was Alt+] and the keys after it.
+                    if keyboard
+                        .pending_since()
+                        .is_some_and(|since| since.elapsed() >= CLIPBOARD_HEAD_WAIT)
+                    {
+                        for event in keyboard.flush() {
+                            if sender.send(Message::Event(event)).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Ok(true) => crossterm::event::read(),
                 Err(error) => Err(error),
             };

@@ -268,38 +268,54 @@ impl Widget for History {
 /// on its right edge.
 pub struct HistoryList {
     pub list: ListViewer,
-    /// The button that dropped this, and the line it fills.
-    pub button: HistoryHandle,
+    /// The button that dropped this, and the line it fills; `None` for a
+    /// list that puts its entry somewhere of its own (nav's completions,
+    /// Python's `HistoryList(None)`).
+    pub button: Option<HistoryHandle>,
 }
 
 impl HistoryList {
     pub fn insert(tree: &mut Tree, frame: Frame, button: HistoryHandle) -> WidgetId {
         tree.insert_building(frame, move |tree, id, geometry| {
-            geometry.modal.set(true);
-            HistoryList {
-                list: ListViewer::build(tree, id, geometry),
-                button,
-            }
+            HistoryList::build(tree, id, geometry, Some(button))
         })
+    }
+
+    /// A modal list under `id`, for a widget that embeds one.
+    pub fn build(
+        tree: &mut Tree,
+        id: WidgetId,
+        geometry: Geometry,
+        button: Option<HistoryHandle>,
+    ) -> HistoryList {
+        geometry.modal.set(true);
+        HistoryList {
+            list: ListViewer::build(tree, id, geometry),
+            button,
+        }
+    }
+
+    /// The entry the cursor is on, as text.
+    pub fn selected(&self) -> Option<String> {
+        self.list
+            .selected
+            .get_untracked()
+            .map(|item| item.to_string())
     }
 
     /// Enter or a double click: the entry goes into the line.
     fn choose(&self, id: WidgetId, tree: &mut Tree) {
-        let text = self
-            .list
-            .selected
-            .get_untracked()
-            .map(|item| item.to_string());
+        let text = self.selected();
         close(id, tree);
-        if let Some(text) = text {
-            self.button.choose(tree, text);
+        if let (Some(text), Some(button)) = (text, &self.button) {
+            button.choose(tree, text);
         }
     }
 }
 
-/// Take the list down.  It leaves the arena once the dispatch is over, since
+/// Take list `id` down.  It leaves the arena once the dispatch is over, since
 /// it is the widget whose key is being handled.
-fn close(id: WidgetId, tree: &mut Tree) {
+pub fn close(id: WidgetId, tree: &mut Tree) {
     if let Some(parent) = tree.parent(id) {
         tree.remove(parent, id);
     }

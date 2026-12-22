@@ -10,14 +10,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use navkit::console::{ConsoleScreen, seed_from_host};
+use navkit::console::{ConsoleScreen, ordered, seed_from_host};
+use navkit::events::{DoubleClickEvent, MouseAction, MouseButton};
 use navkit::reactive::{Reactive, effect};
 use navkit::screen::Cell as ScreenCell;
 use navkit::terminal::{encode_key_with, encode_mouse};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, MouseClickEvent, Surface, Tree, Widget, WidgetId, handled};
 
-use crate::subshell::{CommandFinished, Connection, Report, Subshell};
+use crate::subshell::{
+    CommandFinished, CompletionsReady, Connection, HistoryChosen, HistoryReady, Report, Subshell,
+};
 
 /// The screen a program Navigator started paints on.
 ///
@@ -31,6 +34,28 @@ use crate::subshell::{CommandFinished, Connection, Report, Subshell};
 /// why it can be scrolled back through.
 /// A command [`Console::run`] was asked to run, and where.
 pub type Ran = (String, Option<PathBuf>);
+
+/// What a test answers Tab with in place of a shell: handed the line, the
+/// caret and the directory, it gives where the word starts and the
+/// candidates (Python's tests replace `Subshell.complete`).
+pub type Completer = Box<dyn Fn(&str, usize, Option<&Path>) -> (usize, Vec<String>)>;
+
+/// An atuin search [`Console::search_history`] was asked to run: the line
+/// and the arguments.
+pub type Search = (String, Vec<String>);
+
+/// How a question for the shell went: it could not be asked, its answer
+/// comes later (raised from the console), or a test answered it at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked<T> {
+    Refused,
+    Pending,
+    Answered(T),
+}
+
+/// A run of cells the mouse selected: where it started and where it is now,
+/// both `(x, y)` in the view.
+pub type Selection = ((i32, i32), (i32, i32));
 
 pub struct Console {
     pub geometry: Geometry,
@@ -65,6 +90,20 @@ pub struct Console {
     /// one.
     pub prompt: Reactive<Vec<ScreenCell>>,
     pub prompt_cwd: Reactive<Option<PathBuf>>,
+    /// What the mouse has selected, or `None`.  Cleared whenever the view
+    /// moves under it -- new output, a scroll -- since the cells it named are
+    /// then somewhere else.
+    pub selection: Reactive<Option<Selection>>,
+    /// Where a left-button drag started, while one is selecting.
+    drag_from: Cell<Option<(i32, i32)>>,
+    /// When set, Tab is answered by this rather than by the shell, which is
+    /// taken to be running and able to answer.
+    pub completer: RefCell<Option<Completer>>,
+    /// When set, the shell's history is this rather than what it would say.
+    pub history_entries: RefCell<Option<Vec<String>>>,
+    /// When set, the atuin searches [`Console::search_history`] would have
+    /// run are kept here instead, as `(line, arguments)`.
+    pub searches: RefCell<Option<Vec<Search>>>,
 }
 
 /// Wider than any row a prompt is typed on; a longer one wraps, and the row
@@ -121,6 +160,11 @@ impl Console {
             synced: RefCell::new(None),
             prompt: Reactive::new(Vec::new()).named("Console.prompt"),
             prompt_cwd: Reactive::new(None).named("Console.prompt_cwd"),
+            selection: Reactive::new(None).named("Console.selection"),
+            drag_from: Cell::new(None),
+            completer: RefCell::new(None),
+            history_entries: RefCell::new(None),
+            searches: RefCell::new(None),
         }
     }
 
@@ -159,32 +203,126 @@ impl Console {
                     return;
                 };
                 let report = console.subshell.borrow_mut().on_output(&data);
-                if let Some(finished) = console.apply(report) {
-                    context.tree.emit_soon(id, finished);
-                }
+                let report = console.apply(report);
+                Console::raise(&mut context.tree, id, report);
             }),
             on_exit: Arc::new(move |context, status| {
                 let Some(console) = context.tree.get::<Console>(id) else {
                     return;
                 };
                 let report = console.subshell.borrow_mut().on_exit(status);
-                if let Some(finished) = console.apply(report) {
-                    context.tree.emit_soon(id, finished);
-                }
+                let report = console.apply(report);
+                Console::raise(&mut context.tree, id, report);
             }),
         })
     }
 
-    /// Act on what the shell did: repaint, keep a prompt it printed, and
-    /// answer a finished command for the caller to raise.
-    fn apply(&self, report: Report) -> Option<CommandFinished> {
-        if report.fed {
-            self.revision.update(|revision| revision + 1);
+    /// Act on what the shell did that is the console's: repaint, and keep a
+    /// prompt it printed.  What is left is for [`Console::raise`].
+    fn apply(&self, mut report: Report) -> Report {
+        if std::mem::take(&mut report.fed) {
+            self.changed();
         }
-        if let Some((data, cwd)) = report.prompt {
+        if let Some((data, cwd)) = report.prompt.take() {
             self.prompted(&data, cwd);
         }
-        report.finished
+        report
+    }
+
+    /// Raise from console `id` what the shell answered -- a finished command,
+    /// completions, its history, atuin's choice -- to be heard after the call
+    /// returns, as Python posts each to the application.
+    fn raise(tree: &mut Tree, id: WidgetId, report: Report) {
+        if let Some(finished) = report.finished {
+            tree.emit_soon(id, finished);
+        }
+        for ready in report.completions {
+            tree.emit_soon(id, ready);
+        }
+        for entries in report.histories {
+            tree.emit_soon(id, HistoryReady { entries });
+        }
+        if let Some(text) = report.chosen {
+            tree.emit_soon(id, HistoryChosen { text });
+        }
+    }
+
+    /// The output moved: repaint, and forget a selection of cells that are
+    /// now somewhere else.
+    fn changed(&self) {
+        self.revision.update(|revision| revision + 1);
+        self.clear_selection();
+    }
+
+    // -- questions for the shell ------------------------------------------------
+
+    /// Whether Tab can be answered: a running shell with a hook, idle.
+    pub fn can_complete(&self) -> bool {
+        if self.completer.borrow().is_some() {
+            return !self.busy.get();
+        }
+        let subshell = self.subshell.borrow();
+        subshell.is_running() && subshell.can_complete && !self.busy.get()
+    }
+
+    /// Ask what the word at `point` in `line` could become, in `cwd`; the
+    /// shell's answer is raised from the console as a [`CompletionsReady`].
+    pub fn complete(
+        &self,
+        line: &str,
+        point: usize,
+        cwd: Option<&Path>,
+    ) -> Asked<CompletionsReady> {
+        if let Some(completer) = self.completer.borrow().as_ref() {
+            let (start, candidates) = completer(line, point, cwd);
+            return Asked::Answered(CompletionsReady {
+                line: line.to_string(),
+                point,
+                start,
+                candidates,
+            });
+        }
+        if self.subshell.borrow_mut().complete(line, point, cwd) {
+            Asked::Pending
+        } else {
+            Asked::Refused
+        }
+    }
+
+    /// Ask for the shell's history; its answer is raised from the console
+    /// as a [`HistoryReady`].
+    pub fn history(&self) -> Asked<HistoryReady> {
+        if let Some(entries) = self.history_entries.borrow().as_ref() {
+            return Asked::Answered(HistoryReady {
+                entries: entries.clone(),
+            });
+        }
+        if self.subshell.borrow_mut().history() {
+            Asked::Pending
+        } else {
+            Asked::Refused
+        }
+    }
+
+    /// Run atuin's search on the console with `arguments`, seeded with
+    /// `line`; its choice is raised as a [`HistoryChosen`].  False if the
+    /// shell cannot be asked.
+    pub fn search_history(&self, line: &str, arguments: &[&str]) -> bool {
+        if let Some(searches) = self.searches.borrow_mut().as_mut() {
+            searches.push((
+                line.to_string(),
+                arguments.iter().map(|word| word.to_string()).collect(),
+            ));
+            return true;
+        }
+        self.subshell.borrow_mut().search_history(line, arguments)
+    }
+
+    /// What the user's Up and Ctrl+R run in their own terminal, as the
+    /// shell's hook found at its start: `Some("atuin")`, or `None`.
+    pub fn bindings(&self) -> (Option<String>, Option<String>) {
+        let subshell = self.subshell.borrow();
+        (subshell.up_binding.clone(), subshell.search_binding.clone())
     }
 
     /// The shell printed `data` as its prompt, in `cwd`.
@@ -201,7 +339,8 @@ impl Console {
             return;
         }
         let report = self.subshell.borrow_mut().sync(cwd);
-        // Nothing finishes here: a silent cd is no command.
+        // Nothing is raised here: a silent cd is no command, and the prompt
+        // after it arrives with the shell's output.
         let _ = self.apply(report);
     }
 
@@ -256,7 +395,7 @@ impl Console {
             .subshell
             .borrow_mut()
             .run(command, cwd, connection.as_ref());
-        self.apply(report)
+        self.apply(report).finished
     }
 
     pub fn is_running(&self) -> bool {
@@ -271,7 +410,7 @@ impl Console {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_output(&self, data: &[u8]) {
         self.screen.borrow_mut().feed(data);
-        self.revision.update(|revision| revision + 1);
+        self.changed();
     }
 
     // -- input ----------------------------------------------------------------
@@ -311,12 +450,118 @@ impl Console {
 
     pub fn scroll_back(&self) {
         self.screen.borrow_mut().prev_page();
-        self.revision.update(|revision| revision + 1);
+        self.changed();
     }
 
     pub fn scroll_forward(&self) {
         self.screen.borrow_mut().next_page();
-        self.revision.update(|revision| revision + 1);
+        self.changed();
+    }
+
+    // -- selection --------------------------------------------------------------
+
+    /// The cell under `event`, held inside the console while a drag outruns it.
+    fn cell(&self, event: &MouseClickEvent) -> (i32, i32) {
+        let frame = self.geometry.frame();
+        (
+            event.x.clamp(0, (frame.width - 1).max(0)),
+            event.y.clamp(0, (frame.height - 1).max(0)),
+        )
+    }
+
+    /// A left drag selects; a middle click pastes the primary selection.
+    fn select(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) -> bool {
+        if event.button == MouseButton::Middle && event.action == MouseAction::Press {
+            tree.request_clipboard(true);
+            return true;
+        }
+        if event.button != MouseButton::Left {
+            return false;
+        }
+        match event.action {
+            MouseAction::Press => {
+                self.clear_selection();
+                self.drag_from.set(Some(self.cell(event)));
+                tree.capture_mouse(id);
+            }
+            MouseAction::Move if self.drag_from.get().is_some() => {
+                let from = self.drag_from.get().unwrap_or_default();
+                self.selection.set(Some((from, self.cell(event))));
+            }
+            MouseAction::Release if self.drag_from.get().is_some() => {
+                self.drag_from.set(None);
+                self.copy_selection(tree, true);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The text the selection covers, as the screen shows it now.
+    pub fn selected_text(&self) -> String {
+        match self.selection.get_untracked() {
+            Some((start, end)) => self.screen.borrow_mut().text(start, end),
+            None => String::new(),
+        }
+    }
+
+    pub fn clear_selection(&self) {
+        if self.selection.get_untracked().is_some() {
+            self.selection.set(None);
+        }
+    }
+
+    fn copy_selection(&self, tree: &Tree, primary: bool) -> bool {
+        let text = self.selected_text();
+        if text.is_empty() {
+            return false;
+        }
+        tree.copy_to_clipboard(&text, primary);
+        true
+    }
+
+    /// Ctrl+Ins copies what is selected here; so does Ctrl+C, unless a
+    /// program runs.
+    ///
+    /// Asked by `Shell` before the command line is offered the key, since
+    /// the console holds no keyboard while the windows are up and declines it
+    /// while idle.  Ctrl+C belongs to a running program -- it is how one is
+    /// interrupted -- and is only a copy while the shell is at its prompt.
+    pub fn copy_key(&self, tree: &Tree, event: &KeyEvent) -> bool {
+        if self.selection.get_untracked().is_none() {
+            return false;
+        }
+        if event.matches(&["ctrl+insert"])
+            || (event.matches(&["ctrl+c"]) && !self.busy.get_untracked())
+        {
+            return self.copy_selection(tree, false);
+        }
+        false
+    }
+
+    /// Whether the mouse is a running program's, which the console passes
+    /// it to, rather than the console's own to select with.
+    fn mouse_is_the_program_s(&self) -> bool {
+        self.tracks_mouse() && (self.typed.borrow().is_some() || self.is_running())
+    }
+
+    /// The selected cells reversed, as a terminal shows its own selection.
+    fn render_selection(&self, surface: &mut dyn Surface, selection: Selection) {
+        let ((sx, sy), (ex, ey)) = ordered(selection.0, selection.1);
+        let mut screen = self.screen.borrow_mut();
+        let columns = screen.columns();
+        let cells = screen.surface();
+        for y in sy..=ey {
+            let left = if y == sy { sx } else { 0 };
+            let right = if y == ey { ex + 1 } else { columns };
+            for x in left..right.min(columns) {
+                let mut cell = cells.get(x, y);
+                if !cell.text.is_empty() {
+                    cell.style.reverse = !cell.style.reverse;
+                    surface.put(x, y, cell);
+                }
+            }
+        }
     }
 }
 
@@ -329,6 +574,9 @@ impl Widget for Console {
         self.revision.get(); // read for the dependency: this is what output moves
         surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
         self.screen.borrow_mut().blit_into(surface, 0, 0);
+        if let Some(selection) = self.selection.get() {
+            self.render_selection(surface, selection);
+        }
     }
 
     /// Where the child program put its cursor, for navkit to place ours.
@@ -368,14 +616,17 @@ impl Widget for Console {
     /// left them with a pointer that did nothing.  The position is already
     /// the console's own -- the tree shifted it on the way down -- which is
     /// the program's screen, cell for cell.
+    ///
+    /// Otherwise the mouse selects, as a terminal's does -- the terminal's
+    /// own selection is out of reach while Navigator tracks the mouse.
     fn on_mouse_click<'a>(
         &'a mut self,
-        _id: WidgetId,
-        _tree: &'a mut Tree,
+        id: WidgetId,
+        tree: &'a mut Tree,
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
-        if !self.tracks_mouse() {
-            return handled(false);
+        if !self.mouse_is_the_program_s() {
+            return handled(self.select(id, tree, event));
         }
         let (tracking, sgr) = {
             let screen = self.screen.borrow();
@@ -389,16 +640,59 @@ impl Widget for Console {
         handled(self.write(data))
     }
 
+    /// The word under the pointer: the run of non-blank cells around it.
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        if event.button != MouseButton::Left || self.mouse_is_the_program_s() {
+            return handled(false);
+        }
+        let (x, y) = self.cell(event);
+        let selection = {
+            let mut screen = self.screen.borrow_mut();
+            let columns = screen.columns();
+            let cells = screen.surface();
+            let text = |x: i32| cells.get(x, y).text;
+            if text(x).trim().is_empty() {
+                return handled(true);
+            }
+            // Python's: left over every cell with something in it, right up
+            // to the next blank -- the empty half of a wide character is not one.
+            let mut start = x;
+            while start > 0 && !text(start - 1).trim().is_empty() {
+                start -= 1;
+            }
+            let mut stop = x;
+            while stop + 1 < columns && text(stop + 1) != " " {
+                stop += 1;
+            }
+            ((start, y), (stop, y))
+        };
+        self.drag_from.set(None);
+        self.selection.set(Some(selection));
+        self.copy_selection(tree, true);
+        handled(true)
+    }
+
     fn on_key<'a>(
         &'a mut self,
         _id: WidgetId,
-        _tree: &'a mut Tree,
+        tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
         if event.matches(&["shift+pageup"]) {
             self.scroll_back();
         } else if event.matches(&["shift+pagedown"]) {
             self.scroll_forward();
+        } else if self.copy_key(tree, event) {
+        } else if event.matches(&["escape"])
+            && self.selection.get_untracked().is_some()
+            && !self.busy.get_untracked()
+        {
+            self.clear_selection();
         } else if self.busy.get_untracked() {
             self.send(event);
         } else {

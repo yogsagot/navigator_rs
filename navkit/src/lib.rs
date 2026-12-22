@@ -5,7 +5,9 @@
 //! markup language in navml or about the file manager built on top of both.
 
 pub mod application;
+pub mod base64;
 pub mod capabilities;
+pub mod clipboard;
 pub mod commands;
 pub mod console;
 pub mod events;

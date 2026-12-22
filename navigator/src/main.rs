@@ -22,7 +22,8 @@ use navkit::events::{CustomEvent, EventType, PasteEvent};
 use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, WidgetId};
 
 use crate::commands::{
-    CommandLineEnd, CommandLineHome, ExecuteCommandLine, Help, NewManager, Quit, ToggleConsole,
+    CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, Help, NewManager,
+    Quit, ToggleConsole,
 };
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::widgets::command_line::CommandLine;
@@ -30,6 +31,7 @@ use crate::widgets::console::Console;
 use crate::widgets::{Manager, Shell};
 use navml::commands::OpenMenu;
 use navml::widgets::Desktop;
+use navml::widgets::dialog::input_line::split_lines;
 
 /// The file manager application.
 struct Navigator {
@@ -157,6 +159,7 @@ impl Hooks for Navigator {
             ("enter", binding(ExecuteCommandLine)),
             ("home", binding(CommandLineHome)),
             ("end", binding(CommandLineEnd)),
+            ("tab", binding(CompleteCommandLine)),
         ]
     }
 
@@ -200,19 +203,19 @@ impl Hooks for Navigator {
     /// What is left genuinely needs the desktop: a wheel over the console
     /// scrolls its history, and the console is not a list.
     /// A paste goes where typing would: the running program, or the command
-    /// line.
-    async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) {
+    /// line.  Under a dialog it is the dialog's, and goes to its focused line.
+    async fn on_paste(&mut self, context: &mut AppContext, event: &PasteEvent) -> bool {
         let tree = &context.tree;
         if tree.modal().is_some() {
-            return;
+            return false;
         }
         let shell = self.shell(tree);
         let Some(console) = tree.get::<Console>(shell.console) else {
-            return;
+            return false;
         };
         if console.busy.get() {
             console.subshell.borrow().paste(&event.text);
-            return;
+            return true;
         }
         let text = split_lines(&event.text).join(" ");
         if !text.is_empty()
@@ -220,6 +223,7 @@ impl Hooks for Navigator {
         {
             line.type_text(&text);
         }
+        true
     }
 
     async fn on_mouse_click(&mut self, context: &mut AppContext, event: &MouseClickEvent) -> bool {
@@ -251,46 +255,6 @@ impl Hooks for Navigator {
 
 /// Expand a leading `~` and make `argument` absolute, resolving symbolic
 /// links where the path exists.
-/// `text`'s lines, as Python's `str.splitlines` breaks them: on `\n`, `\r`,
-/// `\r\n` and the other line boundaries, with no empty last line for a
-/// trailing break.
-fn split_lines(text: &str) -> Vec<&str> {
-    let is_break = |c: char| {
-        matches!(
-            c,
-            '\n' | '\r'
-                | '\x0b'
-                | '\x0c'
-                | '\x1c'
-                | '\x1d'
-                | '\x1e'
-                | '\u{85}'
-                | '\u{2028}'
-                | '\u{2029}'
-        )
-    };
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut characters = text.char_indices().peekable();
-    while let Some((at, c)) = characters.next() {
-        if !is_break(c) {
-            continue;
-        }
-        lines.push(&text[start..at]);
-        start = at + c.len_utf8();
-        if c == '\r'
-            && let Some(&(next, '\n')) = characters.peek()
-        {
-            characters.next();
-            start = next + 1;
-        }
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
-}
-
 fn resolve(argument: &str) -> PathBuf {
     let path = match argument.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => match std::env::var_os("HOME") {

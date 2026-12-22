@@ -30,6 +30,9 @@ pub struct FakeState {
     pub started: bool,
     pub stopped: bool,
     pub title: Option<String>,
+    /// What was copied, as `(text, primary)`, and which reads were asked for.
+    pub clipboard: Vec<(String, bool)>,
+    pub clipboard_queries: Vec<bool>,
     pending: String,
 }
 
@@ -42,6 +45,8 @@ impl Default for FakeState {
             started: false,
             stopped: false,
             title: None,
+            clipboard: Vec::new(),
+            clipboard_queries: Vec::new(),
             pending: String::new(),
         }
     }
@@ -123,6 +128,14 @@ impl TerminalDevice for FakeTerminal {
             let frame = std::mem::take(&mut state.pending);
             state.frames.push(frame);
         }
+    }
+
+    fn set_clipboard(&mut self, text: &str, primary: bool) {
+        self.state().clipboard.push((text.to_string(), primary));
+    }
+
+    fn query_clipboard(&mut self, primary: bool) {
+        self.state().clipboard_queries.push(primary);
     }
 }
 

@@ -44,6 +44,7 @@ use crate::commands::{
 };
 use crate::events::{
     CustomEvent, DoubleClickEvent, EventType, KeyEvent, Modifiers, MouseAction, MouseClickEvent,
+    PasteEvent,
 };
 use crate::glyphs::{
     BOX_CHARSET_NAMES, BoxCharset, BoxJoins, DEFAULT_BOX, GLYPHS_UNICODE, charset, joins,
@@ -989,6 +990,20 @@ pub trait Widget: Any {
         handled(false)
     }
 
+    /// Handle pasted text.  Resolve to true to keep it.
+    ///
+    /// Offered down the focus path as a key is ([`Tree::dispatch_paste`]),
+    /// once the application's `on_paste` has declined it: what is pasted
+    /// goes where typing would.  Declining -- the default -- passes it on.
+    fn on_paste<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a PasteEvent,
+    ) -> Handled<'a> {
+        handled(false)
+    }
+
     /// Offered a press *before* its children are, in this widget's own
     /// coordinates.  Resolve to true to keep it from them.
     ///
@@ -1327,6 +1342,13 @@ where
     handler
 }
 
+/// What a widget asked of the clipboard, for the application to carry out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardRequest {
+    Copy { text: String, primary: bool },
+    Paste { primary: bool },
+}
+
 /// The arena all widgets live in.
 pub struct Tree {
     nodes: SlotMap<WidgetId, Node>,
@@ -1368,6 +1390,9 @@ pub struct Tree {
     mouse_capture: Option<WidgetId>,
     /// Set by [`Tree::exit`], for the application to act on.
     is_exit_requested: Cell<bool>,
+    /// What [`Tree::copy_to_clipboard`] and [`Tree::request_clipboard`]
+    /// asked, for the application to act on.
+    clipboard_requests: RefCell<Vec<ClipboardRequest>>,
     /// Whether what lies beneath the top modal is painted faint; see
     /// [`Tree::set_dim_modal`].
     is_dim_modal: bool,
@@ -1403,6 +1428,7 @@ impl Default for Tree {
             modal_changes: 0,
             mouse_capture: None,
             is_exit_requested: Cell::new(false),
+            clipboard_requests: RefCell::new(Vec::new()),
             is_dim_modal: false,
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
@@ -1819,6 +1845,34 @@ impl Tree {
     /// Whether [`Tree::exit`] was called since the last time this was asked.
     pub fn take_exit_request(&self) -> bool {
         self.is_exit_requested.replace(false)
+    }
+
+    /// Put `text` on the clipboard, or on the primary selection -- Python's
+    /// `self.application.copy_to_clipboard`, which the application carries
+    /// out after the dispatch ([`crate::Application::copy_to_clipboard`]).
+    /// Nothing to copy is not a copy.
+    pub fn copy_to_clipboard(&self, text: &str, primary: bool) {
+        if !text.is_empty() {
+            self.clipboard_requests
+                .borrow_mut()
+                .push(ClipboardRequest::Copy {
+                    text: text.to_string(),
+                    primary,
+                });
+        }
+    }
+
+    /// Ask for the clipboard, or the primary selection; what it holds arrives
+    /// later as a paste ([`crate::Application::request_clipboard`]).
+    pub fn request_clipboard(&self, primary: bool) {
+        self.clipboard_requests
+            .borrow_mut()
+            .push(ClipboardRequest::Paste { primary });
+    }
+
+    /// What the two above asked since the last time this was asked.
+    pub fn take_clipboard_requests(&self) -> Vec<ClipboardRequest> {
+        std::mem::take(&mut self.clipboard_requests.borrow_mut())
     }
 
     // -- access -------------------------------------------------------------
@@ -2856,6 +2910,26 @@ impl Tree {
     /// something invisible, `id` alone is offered the key.  That is
     /// deliberately *not* touring every descendant until one claims it: a
     /// key belongs to whatever holds the keyboard.
+    /// Offer a paste to the focused widget under `id`, then up to `id` --
+    /// [`Tree::dispatch_key`]'s walk, for text rather than a key.
+    pub async fn dispatch_paste(&mut self, id: WidgetId, event: &PasteEvent) -> bool {
+        let mut path = self.focus_path(id);
+        if path.is_empty() {
+            path.push(id);
+        }
+        for widget in path {
+            let Some(mut lifted) = self.lift_widget(widget) else {
+                continue;
+            };
+            let claimed = lifted.on_paste(widget, self, event).await;
+            self.restore_widget(widget, lifted);
+            if claimed {
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
         let mut path = self.focus_path(id);
         if path.is_empty() {

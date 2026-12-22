@@ -3,4 +3,4 @@
 #[allow(clippy::module_inception)]
 pub mod input_line;
 
-pub use input_line::{InputLine, InputLineMarkup};
+pub use input_line::{InputLine, InputLineMarkup, TEXT_ORIGIN, split_lines};

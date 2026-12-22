@@ -206,6 +206,12 @@ pub struct TerminalInfo {
     /// is nearly all of them -- the Linux console is the exception, and
     /// prints the tail of it as text.
     pub hyperlinks: bool,
+    /// Whether a copy is written to the terminal's clipboard as OSC 52, and a
+    /// paste asked of it.  Off only where the sequence would be printed rather
+    /// than swallowed; a terminal that knows it but refuses it -- VTE, most of
+    /// all -- costs a few bytes, which is why [`crate::clipboard`] offers the
+    /// copy to the desktop's own tools as well.
+    pub clipboard: bool,
 }
 
 /// How far a dimmed foreground is mixed toward its background.  Lighter than
@@ -288,6 +294,7 @@ impl Default for TerminalInfo {
             glyphs: GLYPHS_UNICODE,
             kitty_keyboard: true,
             hyperlinks: true,
+            clipboard: true,
         }
     }
 }
@@ -355,6 +362,7 @@ pub const FULL: TerminalInfo = TerminalInfo {
     glyphs: GLYPHS_NERD,
     kitty_keyboard: true,
     hyperlinks: true,
+    clipboard: true,
 };
 
 impl TerminalInfo {
@@ -423,7 +431,7 @@ impl TerminalInfo {
     ///
     /// `NAVKIT_HYPERLINKS` (`on` or `off`) says whether to write OSC 8
     /// hyperlinks, which are otherwise written on any interactive terminal
-    /// but the Linux console.
+    /// but the Linux console.  `NAVKIT_CLIPBOARD` does the same for OSC 52.
     pub fn detect_from(
         environment: impl Fn(&str) -> Option<String>,
         is_tty: bool,
@@ -483,6 +491,12 @@ impl TerminalInfo {
             _ => !is_plain && get("TERM") != "linux",
         };
 
+        let clipboard = match get("NAVKIT_CLIPBOARD").trim().to_lowercase().as_str() {
+            "on" | "yes" | "1" => true,
+            "off" | "no" | "0" | "none" => false,
+            _ => !is_plain && get("TERM") != "linux",
+        };
+
         let palette = match get("NAVKIT_PALETTE").trim().to_lowercase().as_str() {
             "dos" | "vga" => Some(VGA_PALETTE),
             "terminal" | "none" | "off" => None,
@@ -499,6 +513,7 @@ impl TerminalInfo {
             title: !is_plain,
             kitty_keyboard,
             hyperlinks,
+            clipboard,
         }
     }
 
