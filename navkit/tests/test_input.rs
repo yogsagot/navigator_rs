@@ -438,3 +438,117 @@ fn a_kitty_key_is_the_same_event_as_its_legacy_form() {
         );
     }
 }
+
+// -- the other way: keys and the mouse back into bytes for a child -------------
+
+use navkit::events::MouseClickEvent;
+use navkit::terminal::{encode_key, encode_key_with, encode_mouse};
+
+fn named_key(key: &str) -> KeyEvent {
+    KeyEvent {
+        key: key.to_string(),
+        char: None,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+}
+
+#[test]
+fn application_cursor_mode_sends_ss3() {
+    for (key, normal, application) in [
+        ("up", b"\x1b[A".as_slice(), b"\x1bOA".as_slice()),
+        ("left", b"\x1b[D", b"\x1bOD"),
+        ("home", b"\x1b[H", b"\x1bOH"),
+        ("pageup", b"\x1b[5~", b"\x1b[5~"), // not a cursor key: DECCKM leaves it
+    ] {
+        assert_eq!(encode_key(&named_key(key)), normal, "{key}");
+        assert_eq!(encode_key_with(&named_key(key), true), application, "{key}");
+    }
+}
+
+#[test]
+fn a_modified_special_key_keeps_its_modifier() {
+    let with = |key: &str, change: fn(&mut KeyEvent)| {
+        let mut event = named_key(key);
+        change(&mut event);
+        event
+    };
+    let cases = [
+        (with("up", |e| e.ctrl = true), b"\x1b[1;5A".as_slice()),
+        (with("right", |e| e.shift = true), b"\x1b[1;2C"),
+        (with("f5", |e| e.ctrl = true), b"\x1b[15;5~"),
+        (with("f1", |e| e.shift = true), b"\x1b[1;2P"),
+        (with("up", |e| e.alt = true), b"\x1b[1;3A"),
+        (with("tab", |e| e.shift = true), b"\x1b[Z"),
+        (
+            with("x", |e| {
+                e.char = Some('x');
+                e.alt = true;
+            }),
+            b"\x1bx",
+        ),
+        (with("c", |e| e.ctrl = true), b"\x03"),
+    ];
+    for (event, expected) in cases {
+        assert_eq!(encode_key_with(&event, true), expected, "{event:?}");
+    }
+}
+
+fn click(action: MouseAction, button: MouseButton) -> MouseClickEvent {
+    MouseClickEvent {
+        x: 4,
+        y: 2,
+        button,
+        action,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+}
+
+#[test]
+fn the_mouse_is_encoded_as_the_program_asked() {
+    use MouseAction::{Press, Release};
+    let left = MouseButton::Left;
+    assert_eq!(
+        encode_mouse(&click(Press, left), 1000, true),
+        b"\x1b[<0;5;3M"
+    );
+    assert_eq!(
+        encode_mouse(&click(Release, left), 1000, true),
+        b"\x1b[<0;5;3m"
+    );
+    assert_eq!(encode_mouse(&click(Press, left), 1000, false), b"\x1b[M %#");
+    assert_eq!(
+        encode_mouse(&click(Release, left), 1000, false),
+        b"\x1b[M#%#"
+    );
+    assert_eq!(
+        encode_mouse(&click(Press, MouseButton::WheelDown), 1000, true),
+        b"\x1b[<65;5;3M"
+    );
+    let ctrl = MouseClickEvent {
+        ctrl: true,
+        ..click(Press, left)
+    };
+    assert_eq!(encode_mouse(&ctrl, 1000, true), b"\x1b[<16;5;3M");
+}
+
+#[test]
+fn the_mouse_mode_decides_what_is_reported() {
+    use MouseAction::{Move, Press, Release};
+    let (left, none) = (MouseButton::Left, MouseButton::None);
+    assert!(encode_mouse(&click(Press, left), 0, false).is_empty());
+    assert!(encode_mouse(&click(Release, left), 9, false).is_empty());
+    assert!(encode_mouse(&click(Move, left), 1000, true).is_empty());
+    assert_eq!(
+        encode_mouse(&click(Move, left), 1002, true),
+        b"\x1b[<32;5;3M"
+    );
+    assert!(encode_mouse(&click(Move, none), 1002, true).is_empty());
+    assert_eq!(
+        encode_mouse(&click(Move, none), 1003, true),
+        b"\x1b[<35;5;3M"
+    );
+}

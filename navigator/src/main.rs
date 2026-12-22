@@ -104,10 +104,14 @@ impl Hooks for Navigator {
     /// what makes it the right place for exactly these and the wrong place
     /// for anything else: whatever is bound here is kept from the console,
     /// from the panels and from every dialog not yet written.  Ctrl+O is the
-    /// way in and out of the console and F10 is DOS Navigator's `cmMenu` --
-    /// both of which have to work while a child program is eating every
-    /// other keystroke, and F10 is how File > Exit is reached from the
-    /// console.  F1 is here because Help is not a panel's; it has no handler
+    /// way in and out of the console, and F10 is DOS Navigator's `cmMenu`.
+    /// **While a program holds the keyboard every one of them is
+    /// disabled** ([`Shell::program_has_keys`]), so each falls through to it
+    /// -- F10 is how `htop` and `mc` are left, and Ctrl+O is `mc`'s own panel
+    /// toggle and `nano`'s Write Out.  DOS Navigator was not running at all
+    /// while a program was, so nothing was kept back then either; the way out
+    /// of a program is the program's own, or Ctrl+C.  F1 is here because Help
+    /// is not a panel's; it has no handler
     /// yet, so it is disabled, and a disabled command's key is left for
     /// whoever is next -- the console's child gets F1 while Ctrl+O is
     /// showing it.  Ctrl+Q is not here: it is DOS Navigator's Quick view,
@@ -119,7 +123,8 @@ impl Hooks for Navigator {
     /// `Manager` once, and closing the file manager
     /// took the key with it.  It is still a desktop key rather than a global
     /// one, which is what `Quit { desktop: true }` and [`Hooks::enables`]
-    /// say: while Ctrl+O has put the windows away it is Meta+X for the child.
+    /// say: while a running program is over the windows it is Meta+X for the
+    /// child.
     ///
     /// **Enter, Home and End are the command line's while it has text on
     /// it**, and the panel's otherwise -- `FLPANELX.PAS` sent
@@ -148,6 +153,10 @@ impl Hooks for Navigator {
     }
 
     fn enables(tree: &Tree, command: &dyn Command) -> bool {
+        let shell = tree.root().and_then(|root| tree.get::<Shell>(root));
+        if shell.is_some_and(Shell::program_has_keys) {
+            return false;
+        }
         match (command as &dyn Any).downcast_ref::<Quit>() {
             Some(quit) if quit.desktop => !Navigator::console_over_windows(tree),
             _ => true,
@@ -215,6 +224,10 @@ impl Hooks for Navigator {
         let Some(console) = context.tree.get::<Console>(shell.console) else {
             return false;
         };
+        if console.tracks_mouse() {
+            // The program turned the mouse on: the wheel is its to scroll.
+            return false;
+        }
         if event.button == MouseButton::WheelUp {
             console.scroll_back();
         } else {

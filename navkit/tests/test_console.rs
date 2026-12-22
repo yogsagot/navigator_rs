@@ -284,3 +284,68 @@ fn a_virtual_console_snapshot_becomes_coloured_text() {
         (Some(Color::Indexed(7)), Some(RED), true)
     );
 }
+
+// -- what a full-screen program needs --------------------------------------------
+
+#[test]
+fn the_alternate_screen_gives_the_output_back() {
+    let mut console = feed(b"before\r\n");
+    console.feed(b"\x1b[?1049h\x1b[2J\x1b[HFULLSCREEN");
+    assert!(console.alternate());
+    assert!(console.display()[0].contains("FULLSCREEN"));
+    console.feed(b"\x1b[?1049l");
+    assert!(!console.alternate());
+    assert_eq!(console.display()[0].trim_end(), "before");
+    let (x, y, _) = console.cursor();
+    assert_eq!((x, y), (0, 1));
+}
+
+#[test]
+fn the_alternate_screen_keeps_nothing_in_the_scrollback() {
+    let mut console = feed(b"");
+    let rows: Vec<String> = (0..30).map(|n| format!("row{n}")).collect();
+    console.feed(format!("\x1b[?1049h{}", rows.join("\r\n")).as_bytes());
+    // Python asks pyte's history; here, there is nothing to scroll back to.
+    console.prev_page();
+    assert!(!console.scrolled_back());
+}
+
+#[test]
+fn a_query_is_answered_down_the_pty() {
+    let mut console = feed(b"abc");
+    assert!(console.take_answers().is_empty());
+    console.feed(b"\x1b[6n");
+    assert_eq!(console.take_answers(), b"\x1b[1;4R");
+    assert!(console.take_answers().is_empty());
+}
+
+#[test]
+fn the_modes_a_program_turns_on_are_readable() {
+    let mut console = feed(b"\x1b[?1h\x1b[?1002h\x1b[?1006h");
+    assert!(console.application_cursor());
+    assert_eq!(console.mouse_tracking(), 1002);
+    assert!(console.mouse_sgr());
+    console.feed(b"\x1b[?1l\x1b[?1002l");
+    assert!(!console.application_cursor());
+    assert_eq!(console.mouse_tracking(), 0);
+}
+
+#[test]
+fn a_private_form_the_emulator_does_not_know_is_dropped() {
+    for sequence in [
+        b"\x1b[?1;1000r".as_slice(), // mc's XTRESTORE, which crashed pyte's set_margins
+        b"\x1b[?5A",
+        b"\x1b[?2m",
+    ] {
+        let console = feed(&[b"ab".as_slice(), sequence, b"cd"].concat());
+        assert_eq!(console.display()[0].trim_end(), "abcd", "{sequence:?}");
+    }
+}
+
+#[test]
+fn an_xterm_modifier_setting_is_not_a_colour() {
+    // vim's `CSI > 4 ; 2 m' arrived in pyte as underline and bold.
+    let mut console = feed(b"\x1b[>4;2mx");
+    let style = style_at(&mut console, 0, 0);
+    assert!(!style.bold && !style.underline);
+}

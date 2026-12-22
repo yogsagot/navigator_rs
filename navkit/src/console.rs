@@ -141,13 +141,65 @@ fn non_zero(value: i32) -> NonZeroU16 {
     NonZeroU16::new(value.clamp(1, i32::from(u16::MAX)) as u16).unwrap_or(NonZeroU16::MIN)
 }
 
+/// What the emulator hands back to Navigator: the questions a program asks
+/// the terminal.
+///
+/// Python's `_Screen` had more to do -- pyte recorded mode 1049 and did
+/// nothing about it, handed a private `CSI ?` to handlers that crashed on it,
+/// and read xterm's `CSI > 4 ; 2 m` as underline and bold.  vt100 keeps an
+/// alternate grid with no scrollback and dispatches on the intermediates, so
+/// a form it does not know reaches [`vt100::Callbacks::unhandled_csi`] and
+/// draws nothing.  What is left is the answers, which pyte wrote to a
+/// `write_process_input` it left a no-op and vt100 does not write at all.
+/// Kept here until [`ConsoleScreen::take_answers`] -- where Python calls a
+/// `respond` callback -- so the screen stays `Send` and the owner of the pty
+/// writes them.
+#[derive(Default)]
+struct Answers {
+    pending: Vec<u8>,
+}
+
+impl vt100::Callbacks for Answers {
+    /// pyte's three: device status (`CSI 5 n` -- fine), the cursor position
+    /// (`CSI 6 n`), and the primary device attributes (`CSI c`, `CSI 0 c`),
+    /// answered as a VT102.  A private form (`CSI ? 6 n`) is not answered, as
+    /// Python's screen drops it.
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        first: Option<u8>,
+        _second: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        let respond = |answers: &mut Answers, data: &[u8]| answers.pending.extend_from_slice(data);
+        if first.is_some() {
+            return;
+        }
+        let parameter = params
+            .first()
+            .and_then(|param| param.first())
+            .copied()
+            .unwrap_or(0);
+        match (c, parameter) {
+            ('n', 5) => respond(self, b"\x1b[0n"),
+            ('n', 6) => {
+                let (row, column) = screen.cursor_position();
+                respond(self, format!("\x1b[{};{}R", row + 1, column + 1).as_bytes());
+            }
+            ('c', 0) => respond(self, b"\x1b[?6c"),
+            _ => {}
+        }
+    }
+}
+
 /// A terminal screen Navigator owns, and the cells it currently shows.
 ///
 /// Feed it the bytes a child program writes and it keeps a [`ScreenBuffer`]
 /// up to date; [`ConsoleScreen::blit_into`] paints that buffer wherever it is
 /// wanted.
 pub struct ConsoleScreen {
-    parser: vt100::Parser,
+    parser: vt100::Parser<Answers>,
     /// The mirror.  The emulator's grid is the right shape for an emulator and
     /// the wrong one for a blit; keeping a real grid beside it means the
     /// per-frame cost is a row copy rather than a lookup per cell.
@@ -163,7 +215,12 @@ impl ConsoleScreen {
     pub fn with_history(columns: i32, lines: i32, history: usize) -> ConsoleScreen {
         let (columns, lines) = (columns.max(1), lines.max(1));
         ConsoleScreen {
-            parser: vt100::Parser::new(non_zero(lines), non_zero(columns), history),
+            parser: vt100::Parser::new_with_callbacks(
+                non_zero(lines),
+                non_zero(columns),
+                history,
+                Answers::default(),
+            ),
             mirror: ScreenBuffer::new(columns, lines, DEFAULT_STYLE),
             is_synced: false,
         }
@@ -212,6 +269,43 @@ impl ConsoleScreen {
         self.parser.process(b"\x1bc");
         self.parser.screen_mut().clear_scrollback();
         self.is_synced = false;
+    }
+
+    // -- what the program asked the terminal for -------------------------------
+
+    /// The screen's answers to the program's queries since the last call --
+    /// where the cursor is, what the terminal is -- for the owner to write
+    /// down the pty.  A curses program that asks and never hears back can sit
+    /// waiting.  Python's `ConsoleScreen.respond`, turned round.
+    pub fn take_answers(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.parser.callbacks_mut().pending)
+    }
+
+    /// DECCKM: the program wants its arrows as `SS3`, not `CSI`.
+    pub fn application_cursor(&self) -> bool {
+        self.parser.screen().application_cursor()
+    }
+
+    /// The mouse mode the program turned on (9, 1000, 1002, 1003), or 0.
+    pub fn mouse_tracking(&self) -> u32 {
+        use vt100::MouseProtocolMode as Mode;
+        match self.parser.screen().mouse_protocol_mode() {
+            Mode::None => 0,
+            Mode::Press => 9,
+            Mode::PressRelease => 1000,
+            Mode::ButtonMotion => 1002,
+            Mode::AnyMotion => 1003,
+        }
+    }
+
+    /// Mode 1006: mouse reports in SGR's `CSI < b ; x ; y M/m` form.
+    pub fn mouse_sgr(&self) -> bool {
+        self.parser.screen().mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr
+    }
+
+    /// A full-screen program is on the alternate screen.
+    pub fn alternate(&self) -> bool {
+        self.parser.screen().alternate_screen()
     }
 
     /// The rows on view as text, top to bottom: pyte's `screen.display`,

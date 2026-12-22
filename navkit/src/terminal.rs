@@ -166,8 +166,62 @@ fn key_sequence(key: &str) -> Option<&'static str> {
 /// Alt is the ESC prefix, which is how the decoder recognises it coming the
 /// other way.  A key with no encoding -- a bare modifier, or a name the
 /// decoder never produces -- produces nothing rather than guessing.
+///
+/// The keys as a terminal in normal cursor mode sends them; see
+/// [`encode_key_with`] for a program that turned application mode on.
 pub fn encode_key(event: &KeyEvent) -> Vec<u8> {
+    encode_key_with(event, false)
+}
+
+/// The keys DECCKM (application cursor mode) moves from `CSI` to `SS3`.
+const CURSOR_KEYS: [&str; 6] = ["up", "down", "right", "left", "home", "end"];
+
+/// `sequence` carrying xterm's modifier parameter, `1 + shift + 2*alt + 4*ctrl`.
+///
+/// `CSI A` becomes `CSI 1 ; m A`, `CSI 15 ~` becomes `CSI 15 ; m ~`, and
+/// `SS3 P` -- F1 to F4 -- becomes `CSI 1 ; m P`, which is what xterm sends
+/// and what every curses terminfo entry for it expects.
+fn with_modifiers(sequence: &str, modifier: u8) -> String {
+    if let Some(rest) = sequence.strip_prefix("\x1bO") {
+        return format!("\x1b[1;{modifier}{rest}");
+    }
+    if let Some(rest) = sequence.strip_suffix('~') {
+        return format!("{rest};{modifier}~");
+    }
+    let last = sequence.chars().last().unwrap_or_default();
+    format!("\x1b[1;{modifier}{last}")
+}
+
+/// [`encode_key`] for a program in the cursor mode it asked for: Python's
+/// `encode_key(event, application_cursor=)`.
+///
+/// `application_cursor` is the child's DECCKM, which a full-screen program
+/// turns on with its keypad (`smkx`): the arrows, Home and End then send
+/// `SS3` rather than `CSI`, and a curses program recognises only the
+/// spelling its terminfo entry names -- so an arrow sent the other way does
+/// nothing at all in `htop` or `mc`.
+///
+/// A special key held with Shift, Alt or Ctrl carries xterm's modifier
+/// parameter rather than losing the modifier.  Alt on anything else is the
+/// ESC prefix.
+pub fn encode_key_with(event: &KeyEvent, application_cursor: bool) -> Vec<u8> {
     let key = event.key.as_str();
+    if key == "tab" && event.shift && !(event.ctrl || event.alt) {
+        return b"\x1b[Z".to_vec();
+    }
+    let special = key_sequence(key).unwrap_or("");
+    if special.starts_with('\x1b') && special.len() > 1 {
+        let modifier =
+            1 + u8::from(event.shift) + 2 * u8::from(event.alt) + 4 * u8::from(event.ctrl);
+        if modifier > 1 {
+            return with_modifiers(special, modifier).into_bytes();
+        }
+        if application_cursor && CURSOR_KEYS.contains(&key) {
+            let last = special.chars().last().unwrap_or_default();
+            return format!("\x1bO{last}").into_bytes();
+        }
+        return special.as_bytes().to_vec();
+    }
     let mut single = key.chars();
     let only = match (single.next(), single.next()) {
         (Some(char), None) => Some(char),
@@ -201,6 +255,77 @@ pub fn encode_key(event: &KeyEvent) -> Vec<u8> {
         text
     };
     text.into_bytes()
+}
+
+/// The button number a mouse report carries, before modifiers and motion.
+fn mouse_code(button: MouseButton) -> Option<u32> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        MouseButton::WheelUp => Some(64),
+        MouseButton::WheelDown => Some(65),
+        MouseButton::WheelLeft => Some(66),
+        MouseButton::WheelRight => Some(67),
+        MouseButton::None => None,
+    }
+}
+
+/// Turn a mouse action back into the report a program on a pty asked for.
+///
+/// The mouse half of [`encode_key`].  `tracking` is the mode the program
+/// turned on -- 9 reports presses only, 1000 presses and releases, 1002 a
+/// held button's moves as well, 1003 every move -- and an action the mode
+/// does not report encodes to nothing.  `sgr` is mode 1006: `CSI < b;x;y M`
+/// for a press and `m` for a release, which carries any column; without it
+/// the legacy `CSI M` form, which cannot name a column past 222.
+/// Coordinates are `event`'s, zero-based, in whatever the program's screen
+/// is -- the caller shifts them.
+pub fn encode_mouse(event: &MouseClickEvent, tracking: u32, sgr: bool) -> Vec<u8> {
+    if ![9, 1000, 1002, 1003].contains(&tracking) {
+        return Vec::new();
+    }
+    let button = mouse_code(event.button);
+    let mut code = match (event.action, button) {
+        (MouseAction::Move, button) => {
+            if tracking == 1003 || (tracking == 1002 && button.is_some()) {
+                button.unwrap_or(3) + 32
+            } else {
+                return Vec::new();
+            }
+        }
+        (_, None) => return Vec::new(),
+        (MouseAction::Release, Some(button)) => {
+            if tracking == 9 || button >= 64 {
+                return Vec::new();
+            }
+            if sgr { button } else { 3 }
+        }
+        (MouseAction::Press, Some(button)) => button,
+    };
+    if tracking != 9 {
+        code += 4 * u32::from(event.shift) + 8 * u32::from(event.alt) + 16 * u32::from(event.ctrl);
+    }
+    let (x, y) = (event.x + 1, event.y + 1);
+    if sgr {
+        let last = if event.action == MouseAction::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return format!("\x1b[<{code};{x};{y}{last}").into_bytes();
+    }
+    if !(1..=223).contains(&x) || !(1..=223).contains(&y) {
+        return Vec::new();
+    }
+    vec![
+        0x1b,
+        b'[',
+        b'M',
+        (32 + code) as u8,
+        (32 + x) as u8,
+        (32 + y) as u8,
+    ]
 }
 
 /// What the application draws on and reads its size from.

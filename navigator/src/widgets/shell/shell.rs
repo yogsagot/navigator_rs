@@ -146,6 +146,19 @@ impl Shell {
 
     // -- the command line ---------------------------------------------------
 
+    /// A command is running on the console and the console holds the keyboard.
+    ///
+    /// DOS Navigator was not running at all while a command was: the program
+    /// had every key.  So every command this screen handles steps aside --
+    /// F10 is `htop`'s and `mc`'s way out, Enter, Home and End are the
+    /// program's -- and a disabled command's key falls through to the
+    /// console, which sends it on.  The application asks the same question,
+    /// so Ctrl+O -- `mc`'s panel toggle, `nano`'s Write Out -- goes to the
+    /// program as well, and the way back to the panels is to leave it.
+    pub fn program_has_keys(&self) -> bool {
+        self.busy.get() && self.console_geometry.is_focused()
+    }
+
     /// `<directory>>`: where the file manager in front is, as `GetDir` said.
     ///
     /// DOS Navigator's prompt was the process's current directory, which a
@@ -497,8 +510,12 @@ impl Widget for Shell {
     /// Enter, Home and End are the command line's only while it has text.
     ///
     /// And Enter only while no command is running: the program has the keys
-    /// then, and a second command would be typed at it.
+    /// then, and a second command would be typed at it.  Nothing here runs
+    /// while a program holds the keyboard ([`Shell::program_has_keys`]).
     fn enables(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        if self.program_has_keys() {
+            return false;
+        }
         let command = command as &dyn std::any::Any;
         if command.is::<ExecuteCommandLine>()
             || command.is::<CommandLineHome>()

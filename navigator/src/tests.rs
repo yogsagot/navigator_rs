@@ -2830,11 +2830,12 @@ fn alt_x_is_vetoed_while_a_program_is_over_the_windows() {
             ask(Quit { desktop: true }),
             running(),
             ask(Quit { desktop: true }),
+            // Every command is the program's while it runs, the menu's Exit too.
             ask(Quit::default()),
         ],
     )
     .unwrap();
-    assert_eq!(*answers.lock().unwrap(), [true, true, false, true]);
+    assert_eq!(*answers.lock().unwrap(), [true, true, false, false]);
 }
 
 // -- DOS Navigator's main menu -------------------------------------------------
@@ -4887,4 +4888,123 @@ fn a_real_cd_moves_the_panel() {
     run_app_settling(&mut app, actions, std::time::Duration::from_millis(300)).unwrap();
     assert_eq!(left(&app).path.get(), root.join("alpha"));
     assert!(!shell(&app).console_visible.get());
+}
+
+// -- a full-screen program on the console ------------------------------------------
+
+/// A command running on the console, whose input is collected rather than
+/// sent, and the console up showing `output`: Python's `program` fixture.
+fn program(output: &'static [u8]) -> Action {
+    Action::call(move |context| {
+        let root = context.tree.root().unwrap();
+        let console = context.tree.get::<Shell>(root).unwrap().console;
+        {
+            let console = context.tree.get::<Console>(console).unwrap();
+            console.busy.set(true);
+            *console.typed.borrow_mut() = Some(Vec::new());
+        }
+        Shell::toggle_console(&mut context.tree, root);
+        let console = context.tree.get::<Console>(console).unwrap();
+        console.screen.borrow_mut().feed(output);
+    })
+}
+
+fn typed_at_program(app: &Application<Navigator>) -> Vec<Vec<u8>> {
+    console(app).typed.borrow().clone().unwrap()
+}
+
+/// F10 is how htop and mc are left; Navigator's menu must not take it.
+#[test]
+fn f10_and_the_command_line_keys_are_the_program_s_while_it_runs() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let half_typed = Action::call(|context| {
+        let root = context.tree.root().unwrap();
+        let line = context.tree.get::<Shell>(root).unwrap().command_line;
+        let line = context.tree.get::<CommandLine>(line).unwrap();
+        line.set_text("half-typed");
+    });
+    run_app(
+        &mut app,
+        vec![
+            half_typed,
+            program(b""),
+            key("f10").into(),
+            key("enter").into(),
+            key("home").into(),
+            KeyEvent {
+                ctrl: true,
+                ..key("f3")
+            }
+            .into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        typed_at_program(&app),
+        [
+            b"\x1b[21~".to_vec(),
+            b"\r".to_vec(),
+            b"\x1b[H".to_vec(),
+            b"\x1b[1;5R".to_vec()
+        ]
+    );
+    assert!(app.context.tree.modal().is_none()); // no menu dropped
+    let desktop = shell(&app).desktop;
+    let windows = navml::widgets::desktop::Desktop::windows(&app.context.tree, desktop);
+    assert_eq!(windows.len(), 1); // no second manager
+    assert_eq!(command_line(&app).value(), "half-typed");
+}
+
+#[test]
+fn arrows_follow_the_program_s_cursor_mode() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![program(b"\x1b[?1h"), key("up").into()]).unwrap();
+    assert_eq!(typed_at_program(&app), [b"\x1bOA".to_vec()]);
+}
+
+#[test]
+fn the_mouse_goes_to_a_program_that_asked_for_it() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            program(b"\x1b[?1000h\x1b[?1006h"),
+            press(9, 9, MouseButton::Left).into(),
+            press(9, 9, MouseButton::WheelUp).into(),
+        ],
+    )
+    .unwrap();
+    // One row down: the console starts under the menu bar.
+    assert_eq!(
+        typed_at_program(&app),
+        [b"\x1b[<0;10;9M".to_vec(), b"\x1b[<64;10;9M".to_vec()]
+    );
+    assert!(!console(&app).screen.borrow().scrolled_back());
+}
+
+/// mc's own panel toggle, nano's Write Out: nothing is kept back.
+#[test]
+fn ctrl_o_is_the_program_s_too() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            program(b""),
+            ctrl("o").into(),
+            alt_x().into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        typed_at_program(&app),
+        [b"\x0f".to_vec(), b"\x1bx".to_vec()]
+    );
+    assert!(shell(&app).console_visible.get());
+    assert_eq!(app.context.tree.focused(), Some(shell(&app).console));
 }

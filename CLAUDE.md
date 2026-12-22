@@ -634,6 +634,21 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `console::style_of`; `TerminalInfo::adapt_style` then resolves its colours with `adapt_with(color, false)`
   (Python's `adapt(color, pinned=False)`; `adapt` is `adapt_with(color, true)`), so `ls --color` in the console
   paints the user's theme whatever `--palette` says.
+- Terminal input (Python's `a3f50726b`): **while a program runs it gets every key, Ctrl+O included** --
+  `Shell::program_has_keys` (busy and the console focused), which `Shell::enables` and `Navigator::enables` both
+  ask first, disables every command, so the key falls through to the console. navkit's `terminal::encode_key_with(event,
+  application_cursor)` (Python's keyword; `encode_key` is the `false` case) sends DECCKM's `SS3` arrows and xterm's
+  modifier parameter on special keys (`CSI 1;5A`, `CSI 15;5~`, Shift+Tab `CSI Z`); `encode_mouse(event, tracking,
+  sgr)` encodes modes 9/1000/1002/1003, SGR 1006 or legacy. `ConsoleScreen` reads the program's modes
+  (`application_cursor`, `mouse_tracking`, `mouse_sgr`, `alternate`) off vt100. **Most of Python's `_Screen` has no
+  counterpart**: vt100 already keeps an alternate grid without scrollback, and dispatches CSI on its intermediates,
+  so a private or `>` form it does not know draws nothing (Python's tests for both are kept and pass); the
+  "parser rebuilt after pyte raises" test has nothing to port. What is left is **answers to queries** (`CSI 5n`,
+  `CSI 6n`, `CSI c`, pyte's three), a `vt100::Callbacks` that keeps them for `ConsoleScreen::take_answers` --
+  where Python calls a `respond` callback, so the screen stays `Send` -- and the `Subshell` writes them down the pty
+  after each feed (the console's seed discards its own). The `Console` sends keys in the program's cursor mode,
+  passes the mouse on while `tracks_mouse` (busy and a mode on; `typed` records both), and Navigator's wheel
+  scrolling steps aside for it. Python's parser test `a_left_press_still_parses_as_left` is crossterm's.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -645,12 +660,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `50025800e` "Terminal palette". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `a3f50726b` "Terminal input". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `a3f50726b` "Terminal input".
+screenshot tool and its docs.) Next: `e3f2da2f1` "Command line shell prompt".
 
 ## Commands
 

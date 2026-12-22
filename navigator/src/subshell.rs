@@ -675,7 +675,16 @@ impl Subshell {
         if data.is_empty() {
             return false;
         }
-        self.screen.borrow_mut().feed(data);
+        let answers = {
+            let mut screen = self.screen.borrow_mut();
+            screen.feed(data);
+            screen.take_answers()
+        };
+        // What the program asked the terminal -- where the cursor is, what
+        // the terminal is -- is answered by the screen, back down the pty.
+        if !answers.is_empty() {
+            self.write(&answers);
+        }
         true
     }
 

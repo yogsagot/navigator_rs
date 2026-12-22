@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use navkit::console::{ConsoleScreen, seed_from_host};
 use navkit::reactive::{Reactive, effect};
-use navkit::terminal::encode_key;
+use navkit::terminal::{encode_key_with, encode_mouse};
 use navkit::widget::Geometry;
-use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
+use navkit::{Frame, Handled, KeyEvent, MouseClickEvent, Surface, Tree, Widget, WidgetId, handled};
 
 use crate::subshell::{CommandFinished, Connection, Report, Subshell};
 
@@ -167,7 +167,10 @@ impl Console {
             // host happens to keep it.  Once only, and before the shell's rc
             // files print anything on top of it.
             self.is_seeded.set(true);
-            seed_from_host(&mut self.screen.borrow_mut());
+            let mut screen = self.screen.borrow_mut();
+            seed_from_host(&mut screen);
+            // Nobody asked what a seed's bytes ask.
+            screen.take_answers();
         }
     }
 
@@ -233,21 +236,36 @@ impl Console {
     // -- input ----------------------------------------------------------------
 
     /// Type `event` at the child; `false` if there is nobody to type at.
+    ///
+    /// In the cursor mode the child asked for: a full-screen program turns
+    /// application mode on and recognises only the arrows that spell it.
     pub fn send(&self, event: &KeyEvent) -> bool {
+        let application_cursor = self.screen.borrow().application_cursor();
+        let data = encode_key_with(event, application_cursor);
+        if self.typed.borrow().is_none() && data.is_empty() {
+            return false;
+        }
+        self.write(data)
+    }
+
+    /// `data` down the pty, or into [`Console::typed`] when a test keeps it;
+    /// `false` if there is nobody to write to.
+    fn write(&self, data: Vec<u8>) -> bool {
         if let Some(typed) = self.typed.borrow_mut().as_mut() {
-            typed.push(encode_key(event));
+            typed.push(data);
             return true;
         }
         let subshell = self.subshell.borrow();
         if !subshell.is_running() {
             return false;
         }
-        let data = encode_key(event);
-        if data.is_empty() {
-            return false;
-        }
         subshell.write(&data);
         true
+    }
+
+    /// A running program asked for the mouse, so the console passes it on.
+    pub fn tracks_mouse(&self) -> bool {
+        self.busy.get() && self.screen.borrow().mouse_tracking() != 0
     }
 
     pub fn scroll_back(&self) {
@@ -303,6 +321,33 @@ impl Widget for Console {
     ///
     /// The way out is not here.  Ctrl+O and quit are the application's, and
     /// the application sees every key before the tree does.
+    /// Clicks, drags and the wheel, for a program that turned the mouse on.
+    ///
+    /// `mc` and `htop` both do, and a console that kept the mouse for itself
+    /// left them with a pointer that did nothing.  The position is already
+    /// the console's own -- the tree shifted it on the way down -- which is
+    /// the program's screen, cell for cell.
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        if !self.tracks_mouse() {
+            return handled(false);
+        }
+        let (tracking, sgr) = {
+            let screen = self.screen.borrow();
+            (screen.mouse_tracking(), screen.mouse_sgr())
+        };
+        let data = encode_mouse(event, tracking, sgr);
+        if data.is_empty() {
+            let running = self.typed.borrow().is_some() || self.is_running();
+            return handled(running);
+        }
+        handled(self.write(data))
+    }
+
     fn on_key<'a>(
         &'a mut self,
         _id: WidgetId,
