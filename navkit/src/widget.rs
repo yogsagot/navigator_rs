@@ -1452,14 +1452,16 @@ impl Tree {
     /// sets it.
     ///
     /// Just before the top modal paints, [`Tree::render_tree`] restyles every
-    /// cell painted so far with SGR 2 (faint): that is what the modal blocks.
+    /// cell painted so far `dim`: that is what the modal blocks.
     /// Everything after it -- the modal, its children, and any overlay a
     /// control inside it opened, such as a history drop-down -- is painted
     /// over the dimmed cells at full strength.  Only the *top* modal dims, so
     /// a dialog opened from a dialog dims the first one once, not twice.
     /// Rewriting cells after they are painted needs no widget's cooperation,
-    /// which is why it is done here rather than by a style state.  A terminal
-    /// that ignores faint shows nothing.
+    /// which is why it is done here rather than by a style state.  It only
+    /// marks the cells `dim`; what faint *looks* like is decided at the edge,
+    /// in [`crate::capabilities::TerminalInfo::adapt_style`], because SGR 2
+    /// alone is ignored for direct-RGB colours by VTE-based terminals.
     pub fn set_dim_modal(&mut self, dim: bool) {
         self.is_dim_modal = dim;
     }

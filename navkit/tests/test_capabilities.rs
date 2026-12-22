@@ -719,3 +719,68 @@ fn a_terminal_without_hyperlinks_is_sent_none() {
     assert!(!render_diff(None, &buffer, Some(&without)).contains("\x1b]8;"));
     assert_eq!(without.adapt_style(linked).link, None);
 }
+
+// -- faint --------------------------------------------------------------------
+
+/// VTE ignores SGR 2 on a direct-RGB foreground, and a pinned palette on a
+/// truecolor terminal sends nothing else -- so a dialog's backdrop came out at
+/// full strength in xfce4-terminal.  The dimming is computed instead, and the
+/// background dims too, which SGR 2 never does anywhere.
+#[test]
+fn faint_is_a_colour_where_the_colour_is_known() {
+    let info = TerminalInfo {
+        colors: TRUECOLOR,
+        palette: Some(VGA_PALETTE),
+        ..TerminalInfo::default()
+    };
+    let style = Style {
+        dim: true,
+        ..Style::new(WHITE, BLUE)
+    };
+    let dimmed = info.adapt_style(style);
+    assert!(!dimmed.dim);
+    assert_eq!(dimmed.bg, Some(Color::Rgb(0, 0, 128)));
+    assert_eq!(dimmed.fg, Some(Color::Rgb(166, 166, 211)));
+    assert!(!info.sgr(&style).contains("\x1b[0;2;"));
+}
+
+/// An unpinned index or the default foreground has a value only the terminal
+/// knows, and faint on an index is the case every terminal honours.
+#[test]
+fn faint_on_the_terminals_own_colour_is_left_to_the_terminal() {
+    let info = TerminalInfo {
+        colors: TRUECOLOR,
+        ..TerminalInfo::default()
+    };
+    let dimmed = info.adapt_style(Style {
+        fg: Some(WHITE),
+        bg: Some(Color::Rgb(0, 0, 170)),
+        dim: true,
+        ..Style::default()
+    });
+    assert!(dimmed.dim);
+    assert_eq!(dimmed.fg, Some(WHITE));
+    assert_eq!(dimmed.bg, Some(Color::Rgb(0, 0, 128)));
+    let default = info.adapt_style(Style {
+        dim: true,
+        ..Style::default()
+    });
+    assert!(default.dim && default.fg.is_none() && default.bg.is_none());
+}
+
+/// A computed colour would be quantised coarser than the dimming itself.
+#[test]
+fn faint_stays_sgr_2_below_truecolor() {
+    for colors in [ANSI_BRIGHT, EXTENDED] {
+        let info = TerminalInfo {
+            colors,
+            palette: Some(VGA_PALETTE),
+            ..TerminalInfo::default()
+        };
+        let style = Style {
+            dim: true,
+            ..Style::new(WHITE, BLUE)
+        };
+        assert!(info.adapt_style(style).dim);
+    }
+}

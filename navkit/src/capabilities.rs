@@ -208,6 +208,74 @@ pub struct TerminalInfo {
     pub hyperlinks: bool,
 }
 
+/// How far a dimmed foreground is mixed toward its background.  Lighter than
+/// Ghostty's `faint-opacity` default of 0.5, because the background dims too.
+pub const DIM_FOREGROUND: f64 = 0.35;
+/// What a dimmed background is scaled by.  SGR 2 never touches a background.
+pub const DIM_BACKGROUND: f64 = 0.75;
+
+/// `color`'s exact value, or `None` if only the terminal knows it.
+///
+/// An index below 16 is the terminal's theme's business --
+/// [`TerminalInfo::adapt`] has already resolved one when a palette is pinned
+/// -- and the cube and the grey ramp above it are fixed.
+fn known_rgb(color: Option<Color>) -> Option<Rgb> {
+    match color? {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        Color::Indexed(index) if u32::from(index) >= ANSI_BRIGHT => {
+            Some(rgb_of(Color::Indexed(index)))
+        }
+        Color::Indexed(_) => None,
+    }
+}
+
+/// Python's `round`: half to even, which is what makes the two ports agree
+/// on a channel that lands on `.5` (`170 * 0.75`).
+fn channel(value: f64) -> u8 {
+    value.round_ties_even().clamp(0.0, 255.0) as u8
+}
+
+/// Faint as colours: `fg`, `bg`, and whether SGR 2 is still needed.
+///
+/// **SGR 2 is not a colour, and terminals disagree about it.**  VTE -- and so
+/// xfce4-terminal, GNOME Terminal and every other terminal built on it --
+/// dims only a foreground named by *index*, and draws a direct-RGB one at full
+/// strength.  Ghostty and JediTerm dim both.  A pinned palette on a truecolor
+/// terminal sends nothing but direct RGB, so on VTE a faint frame came out
+/// exactly as bright as the frame before it.  And none of them dims a
+/// background at all.
+///
+/// So wherever the colour is known it is dimmed here: the background scaled
+/// toward black, the foreground mixed toward that dimmed background (or toward
+/// black when the background is the terminal's default).  SGR 2 is kept only
+/// for a foreground whose value only the terminal knows -- its default, or an
+/// unpinned index -- which is the one case every terminal does dim.  Only a
+/// truecolor terminal comes here: below it a computed colour would be
+/// quantised to something coarser than the dimming itself.
+pub fn dim_colors(fg: Option<Color>, bg: Option<Color>) -> (Option<Color>, Option<Color>, bool) {
+    let mut bg = bg;
+    let bg_rgb = known_rgb(bg).map(|(r, g, b)| {
+        let scale = |c: u8| channel(f64::from(c) * DIM_BACKGROUND);
+        (scale(r), scale(g), scale(b))
+    });
+    if let Some((r, g, b)) = bg_rgb {
+        bg = Some(Color::Rgb(r, g, b));
+    }
+    let Some((r, g, b)) = known_rgb(fg) else {
+        return (fg, bg, true);
+    };
+    let (tr, tg, tb) = bg_rgb.unwrap_or((0, 0, 0));
+    let mix = |c: u8, t: u8| {
+        let c = f64::from(c);
+        channel(c + (f64::from(t) - c) * DIM_FOREGROUND)
+    };
+    (
+        Some(Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))),
+        bg,
+        false,
+    )
+}
+
 impl Default for TerminalInfo {
     fn default() -> TerminalInfo {
         TerminalInfo {
@@ -481,11 +549,20 @@ impl TerminalInfo {
         }))
     }
 
-    /// `style` with both its colours put through [`TerminalInfo::adapt`].
+    /// `style` with both its colours put through [`TerminalInfo::adapt`], and
+    /// its link dropped if this terminal is not to be sent one.
+    ///
+    /// A `dim` style is dimmed here, by colour, wherever that colour is known
+    /// -- see [`dim_colors`].
     pub fn adapt_style(&self, style: Style) -> Style {
+        let (mut fg, mut bg, mut dim) = (self.adapt(style.fg), self.adapt(style.bg), style.dim);
+        if dim && self.colors >= TRUECOLOR {
+            (fg, bg, dim) = dim_colors(fg, bg);
+        }
         Style {
-            fg: self.adapt(style.fg),
-            bg: self.adapt(style.bg),
+            fg,
+            bg,
+            dim,
             link: style.link.filter(|_| self.hyperlinks),
             ..style
         }

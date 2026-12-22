@@ -555,6 +555,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `--dim-modal`/`--no-dim-modal` (argparse's `BooleanOptionalAction`, default on); `Navigator::application` leaves it
   off, as Python's `Navigator(...)` does, so tests paint undimmed. pyte has no faint attribute: the pty driver tracks
   SGR 2 per drawn cell itself (skipping `38;2;r;g;b`'s parameters) and compares a `.faint` grid.
+- Dim truecolor (Python's `1eaa5f2b4`): **a `dim` cell is dimmed by colour on a truecolor terminal**, not by SGR 2,
+  since VTE draws a direct-RGB foreground at full strength under faint. `TerminalInfo::adapt_style` runs
+  `capabilities::dim_colors`: a known background (RGB, or an index from 16 up) scaled by `DIM_BACKGROUND` (0.75), a
+  known foreground mixed `DIM_FOREGROUND` (0.35) toward it (or black), each channel rounded half to even as Python's
+  `round` is; SGR 2 stays for a foreground only the terminal knows (default, unpinned index below 16) and below
+  truecolor. The pty drivers inherit `COLORTERM=truecolor`, so the backdrop compares as colours.
 - Window open event shows desktop (Python's `322cebb68`): navml's `Desktop::open` raises **`OpenedEvent`** (declared
   beside `EmptiedEvent`) through `Tree::emit_soon`, so only while the application runs, as Python's
   `spawn(emit(..))`; the `Shell`'s generated `on_desktop_opened` brings the windows back over the console
@@ -601,12 +607,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `8f29de908` "About dialog". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `1eaa5f2b4` "Dim truecolor backgrounds and foregrounds". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
-`1e6a8fdcd` "readme" touch only docs.) Next: `1eaa5f2b4` "Dim truecolor backgrounds and foregrounds" (`cba790e83` "Screenshot" is skipped, as `1da32abfb`
-was: it changes only the screenshot tool and its docs).
+`1e6a8fdcd` "readme" touch only docs.) Next: `0dc7b57eb` "Windows tile, cascade, close all". (`cba790e83` "Screenshot" is skipped, as
+`1da32abfb` was: it changes only the screenshot tool and its docs.)
 
 ## Commands
 
