@@ -246,3 +246,195 @@ fn resize_and_focus() {
     );
     assert_eq!(from_crossterm(CtEvent::FocusGained), None);
 }
+
+// -- the kitty keyboard protocol ---------------------------------------------
+//
+// crossterm decodes `CSI u` itself: a key, its event type (press, repeat,
+// release), a bare modifier as `KeyCode::Modifier` with its own bit already
+// set, and focus in and out.  What is navkit's is `KeyboardState`, the held
+// set Python's `InputParser.modifiers` keeps.
+//
+// Not ported: Python's SS3 with a modifier (`ESC O 5 R`, Ctrl+F3 from a
+// terminal that sends the F1-F4 keys that way), split or whole.  crossterm
+// 0.29 reads `ESC O` followed only by the final byte, and drops the rest as
+// a malformed sequence; its parser is private.  Under the kitty protocol
+// every key is a `CSI` sequence, so it matters only to a legacy terminal.
+
+use crossterm::event::{KeyEventKind, KeyEventState, ModifierKeyCode};
+use navkit::events::{Modifiers, ModifiersEvent};
+use navkit::terminal::KeyboardState;
+
+fn kitty(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> CtEvent {
+    CtEvent::Key(CtKey::new_with_kind(code, modifiers, kind))
+}
+
+fn held(names: &[&str]) -> Event {
+    Event::Modifiers(ModifiersEvent {
+        modifiers: Modifiers::of(names),
+    })
+}
+
+const PRESS: KeyEventKind = KeyEventKind::Press;
+const REPEAT: KeyEventKind = KeyEventKind::Repeat;
+const RELEASE: KeyEventKind = KeyEventKind::Release;
+
+#[test]
+fn a_bare_modifier_moves_the_held_set_and_nothing_else() {
+    let mut state = KeyboardState::default();
+    let alt = KeyCode::Modifier(ModifierKeyCode::LeftAlt);
+    // CSI 57443;3u
+    assert_eq!(state.translate(kitty(alt, ALT, PRESS)), [held(&["alt"])]);
+    // CSI 57443;3:2u -- a repeat of a held key changes nothing, so says nothing.
+    assert_eq!(state.translate(kitty(alt, ALT, REPEAT)), []);
+    // CSI 57442;7u
+    let ctrl = KeyCode::Modifier(ModifierKeyCode::LeftControl);
+    assert_eq!(
+        state.translate(kitty(ctrl, ALT | CONTROL, PRESS)),
+        [held(&["alt", "ctrl"])]
+    );
+    // CSI 57443;5:3u -- crossterm sets the released key's own bit again.
+    assert_eq!(
+        state.translate(kitty(alt, CONTROL | ALT, RELEASE)),
+        [held(&["ctrl"])]
+    );
+    // CSI 57448;1:3u
+    let right_ctrl = KeyCode::Modifier(ModifierKeyCode::RightControl);
+    assert_eq!(
+        state.translate(kitty(right_ctrl, CONTROL, RELEASE)),
+        [held(&[])]
+    );
+    // CSI 57444;9u -- Super is reported and ignored.
+    let super_key = KeyCode::Modifier(ModifierKeyCode::LeftSuper);
+    assert_eq!(
+        state.translate(kitty(super_key, KeyModifiers::SUPER, PRESS)),
+        []
+    );
+}
+
+#[test]
+fn a_kitty_key_corrects_a_release_that_went_missing() {
+    let mut state = KeyboardState::default();
+    let shift = KeyCode::Modifier(ModifierKeyCode::LeftShift);
+    state.translate(kitty(shift, SHIFT, PRESS));
+    assert_eq!(state.modifiers, Modifiers::of(["shift"]));
+    // CSI 97u
+    assert_eq!(
+        state.translate(kitty(KeyCode::Char('a'), NONE, PRESS)),
+        [held(&[]), Event::Key(key_of(KeyCode::Char('a'), NONE))]
+    );
+}
+
+/// crossterm folds Shift into the shifted character (`CSI 97:65;2u` is `A`
+/// with no Shift), which must not read as Shift let go.
+#[test]
+fn a_shifted_character_keeps_shift_held() {
+    let mut state = KeyboardState::default();
+    let shift = KeyCode::Modifier(ModifierKeyCode::LeftShift);
+    state.translate(kitty(shift, SHIFT, PRESS));
+    for char in ['A', '!'] {
+        let events = state.translate(kitty(KeyCode::Char(char), NONE, PRESS));
+        assert_eq!(events.len(), 1, "{char}: {events:?}");
+        assert_eq!(state.modifiers, Modifiers::of(["shift"]), "{char}");
+    }
+}
+
+#[test]
+fn a_released_key_is_not_a_key() {
+    let mut state = KeyboardState::default();
+    // CSI 97;1:3u, CSI 15;1:3~
+    assert_eq!(
+        state.translate(kitty(KeyCode::Char('a'), NONE, RELEASE)),
+        []
+    );
+    assert_eq!(state.translate(kitty(KeyCode::F(5), NONE, RELEASE)), []);
+}
+
+#[test]
+fn a_repeated_key_is_a_key() {
+    let mut state = KeyboardState::default();
+    assert_eq!(
+        state.translate(kitty(KeyCode::Down, NONE, REPEAT)),
+        [Event::Key(key_of(KeyCode::Down, NONE))]
+    );
+}
+
+#[test]
+fn losing_the_focus_forgets_what_was_held() {
+    let mut state = KeyboardState::default();
+    let alt = KeyCode::Modifier(ModifierKeyCode::LeftAlt);
+    state.translate(kitty(alt, ALT, PRESS));
+    assert_eq!(state.translate(CtEvent::FocusGained), []);
+    assert_eq!(state.translate(CtEvent::FocusLost), [held(&[])]);
+    assert_eq!(state.translate(CtEvent::FocusLost), []);
+}
+
+#[test]
+fn legacy_input_never_holds_a_modifier() {
+    // A legacy Ctrl+F5 is followed by no release, so believing it would
+    // leave Ctrl held for good.  ESC [15;5~, ESC [1;3P, ESC x
+    let mut state = KeyboardState::default();
+    let mut names = Vec::new();
+    for (code, modifiers) in [
+        (KeyCode::F(5), CONTROL),
+        (KeyCode::F(1), ALT),
+        (KeyCode::Char('x'), ALT),
+    ] {
+        for event in state.translate(CtEvent::Key(CtKey::new(code, modifiers))) {
+            match event {
+                Event::Key(key) => names.push(key.name()),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(names, ["ctrl+f5", "alt+f1", "alt+x"]);
+    assert_eq!(state.modifiers, Modifiers::NONE);
+}
+
+/// What crossterm makes of a kitty report and of the legacy bytes for the
+/// same key reach a key table under the same name.
+#[test]
+fn a_kitty_key_is_the_same_event_as_its_legacy_form() {
+    let keypad = |c: char| {
+        CtEvent::Key(CtKey::new_with_kind_and_state(
+            KeyCode::Char(c),
+            NONE,
+            PRESS,
+            KeyEventState::KEYPAD,
+        ))
+    };
+    let cases = [
+        // CSI 97:65;2;65u / A
+        (
+            kitty(KeyCode::Char('A'), NONE, PRESS),
+            (KeyCode::Char('A'), SHIFT),
+        ),
+        // CSI 49:33;2;33u / !
+        (
+            kitty(KeyCode::Char('!'), NONE, PRESS),
+            (KeyCode::Char('!'), NONE),
+        ),
+        // CSI 32;5u / NUL
+        (
+            kitty(KeyCode::Char(' '), CONTROL, PRESS),
+            (KeyCode::Char(' '), CONTROL),
+        ),
+        // CSI 57399u / 0
+        (keypad('0'), (KeyCode::Char('0'), NONE)),
+        // CSI 9;2u / CSI Z
+        (
+            kitty(KeyCode::BackTab, SHIFT, PRESS),
+            (KeyCode::BackTab, SHIFT),
+        ),
+        // CSI 27u / a lone ESC -- the kitty form needs no timeout to be told
+        // from the start of a sequence, which is crossterm's to know.
+        (kitty(KeyCode::Esc, NONE, PRESS), (KeyCode::Esc, NONE)),
+    ];
+    for (reported, (code, modifiers)) in cases {
+        let got = from_crossterm(reported.clone());
+        assert_eq!(
+            got,
+            Some(Event::Key(key_of(code, modifiers))),
+            "{reported:?}"
+        );
+    }
+}

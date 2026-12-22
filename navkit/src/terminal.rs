@@ -13,7 +13,8 @@ use crossterm::event as ct;
 
 use crate::capabilities::{Palette, TerminalInfo};
 use crate::events::{
-    Event, KeyEvent, MouseAction, MouseButton, MouseClickEvent, PasteEvent, ResizeEvent,
+    Event, KeyEvent, Modifiers, ModifiersEvent, MouseAction, MouseButton, MouseClickEvent,
+    PasteEvent, ResizeEvent,
 };
 
 pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
@@ -79,6 +80,17 @@ pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 pub const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 pub const PASTE_ON: &str = "\x1b[?2004h";
 pub const PASTE_OFF: &str = "\x1b[?2004l";
+/// The kitty keyboard protocol, pushed onto the terminal's own stack of flags
+/// and popped again: 1 disambiguates, 2 reports releases and repeats, 4 the
+/// shifted key, 8 every key -- a bare modifier included -- as an escape, 16
+/// the text a key produces.  2 and 8 are the point: they are the only way a
+/// terminal says a modifier is *held*.  A terminal that does not know the
+/// sequence ignores it, so it is pushed without asking first.  Focus
+/// reporting (1004) comes with it, because a release that happens in another
+/// window never arrives, and losing the focus is the cue to forget what was
+/// held.
+pub const KEYBOARD_ON: &str = "\x1b[>31u\x1b[?1004h";
+pub const KEYBOARD_OFF: &str = "\x1b[?1004l\x1b[<u";
 pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 // OSC 4 rewrites one of the sixteen colour registers, OSC 104 with no argument
 // puts all of them back.  This is the terminal's answer to what a DOS palette
@@ -296,6 +308,9 @@ impl Terminal {
         if self.reprogram_palette {
             out.push_str(PALETTE_RESET);
         }
+        if self.info.kitty_keyboard {
+            out.push_str(KEYBOARD_OFF);
+        }
         if self.info.bracketed_paste {
             out.push_str(PASTE_OFF);
         }
@@ -363,6 +378,9 @@ impl TerminalDevice for Terminal {
         }
         if self.info.bracketed_paste {
             self.write(PASTE_ON);
+        }
+        if self.info.kitty_keyboard {
+            self.write(KEYBOARD_ON);
         }
         if self.reprogram_palette
             && let Some(palette) = self.info.palette
@@ -449,6 +467,112 @@ fn install_panic_hook() {
 
 /// Translate a crossterm event into a navkit one, or `None` if navkit has no
 /// use for it (focus changes, key releases).
+/// What the keyboard has said is held, turning crossterm's reports into
+/// navkit events: Python's `InputParser.modifiers` and its kitty half.
+///
+/// crossterm decodes the kitty keyboard protocol itself -- `CSI u` keys,
+/// releases and repeats, a bare modifier as [`ct::KeyCode::Modifier`], focus
+/// in and out -- so what is left here is the held set.  A release is no key;
+/// a bare modifier moves the set and nothing else; a kitty press or release
+/// carries the whole set, so each one also corrects a release that went
+/// missing; losing the focus forgets what was held, since its release happens
+/// somewhere this application will never hear about.
+///
+/// **Legacy input never holds a modifier**: a legacy Ctrl+F5 is followed by
+/// no release, so believing it would leave Ctrl held for good.  Python tells
+/// the kitty form by its bytes (a `u`, an event type after a `:`); crossterm's
+/// press looks the same either way, so a press is trusted only once this
+/// state has seen something only the kitty protocol sends -- a bare modifier,
+/// a repeat or a release.  Holding Alt is a bare modifier, so in practice the
+/// first press that matters is already trusted.
+#[derive(Debug, Clone, Default)]
+pub struct KeyboardState {
+    /// The modifiers held down, as far as the kitty protocol has said.
+    pub modifiers: Modifiers,
+    /// Whether anything only the kitty protocol sends has arrived.
+    is_kitty: bool,
+}
+
+impl KeyboardState {
+    /// What `event` means to navkit: none, one or two events -- a
+    /// [`ModifiersEvent`] when the held set moved, then the key, if any.
+    pub fn translate(&mut self, event: ct::Event) -> Vec<Event> {
+        let key = match &event {
+            ct::Event::FocusLost => return self.hold(Modifiers::NONE),
+            ct::Event::Key(key) => *key,
+            _ => return from_crossterm(event).into_iter().collect(),
+        };
+        if let ct::KeyCode::Modifier(code) = key.code {
+            self.is_kitty = true;
+            return self.modifier_key(code, &key);
+        }
+        if key.kind != ct::KeyEventKind::Press {
+            self.is_kitty = true;
+        }
+        if !self.is_kitty {
+            return from_crossterm(event).into_iter().collect();
+        }
+        let mut out = self.hold(self.held_by(&key));
+        out.extend(from_crossterm(event));
+        out
+    }
+
+    /// A bare modifier pressed or released: the held set, and only that.
+    ///
+    /// The report's own modifier field is taken as the rest of the state,
+    /// and the key's own modifier is then forced to what the event says,
+    /// because the protocol leaves open whether a modifier counts itself
+    /// (crossterm always counts it).  Super, Hyper, Meta and the level shifts
+    /// are not modifiers navkit names, and change nothing.
+    fn modifier_key(&mut self, code: ct::ModifierKeyCode, key: &ct::KeyEvent) -> Vec<Event> {
+        use ct::ModifierKeyCode as Code;
+        let mut held = modifiers_of(key.modifiers);
+        let pressed = key.kind != ct::KeyEventKind::Release;
+        match code {
+            Code::LeftShift | Code::RightShift => held.shift = pressed,
+            Code::LeftControl | Code::RightControl => held.ctrl = pressed,
+            Code::LeftAlt | Code::RightAlt => held.alt = pressed,
+            _ => {}
+        }
+        self.hold(held)
+    }
+
+    /// What a kitty key report says is held.
+    ///
+    /// crossterm folds Shift into the key when the terminal sends the shifted
+    /// character (flag 4): `CSI 97:65;2u` arrives as `A` with no Shift.  A
+    /// capital says Shift is down; any other character that is no lower-case
+    /// letter or digit is taken as leaving Shift where it was.
+    fn held_by(&self, key: &ct::KeyEvent) -> Modifiers {
+        let mut held = modifiers_of(key.modifiers);
+        if !held.shift
+            && let ct::KeyCode::Char(c) = key.code
+        {
+            held.shift = c.is_uppercase()
+                || (self.modifiers.shift && !c.is_lowercase() && !c.is_ascii_digit() && c != ' ');
+        }
+        held
+    }
+
+    /// Make `held` the held set, and say so if that changed it.
+    fn hold(&mut self, held: Modifiers) -> Vec<Event> {
+        if held == self.modifiers {
+            return Vec::new();
+        }
+        self.modifiers = held;
+        vec![Event::Modifiers(ModifiersEvent { modifiers: held })]
+    }
+}
+
+/// The three modifiers navkit names, out of crossterm's set.
+fn modifiers_of(modifiers: ct::KeyModifiers) -> Modifiers {
+    Modifiers {
+        ctrl: modifiers.contains(ct::KeyModifiers::CONTROL),
+        alt: modifiers.contains(ct::KeyModifiers::ALT),
+        shift: modifiers.contains(ct::KeyModifiers::SHIFT),
+    }
+}
+
 pub fn from_crossterm(event: ct::Event) -> Option<Event> {
     match event {
         ct::Event::Key(key) => key_event(key).map(Event::Key),

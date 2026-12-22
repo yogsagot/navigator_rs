@@ -124,7 +124,13 @@ fn a_terminal_that_is_not_a_tty_gets_nothing() {
     // all write escapes that are noise in a file or a pipe.
     let info = detected(&[("TERM", "xterm-256color")], false);
     assert_eq!(info.colors, MONOCHROME);
-    assert!(!(info.alt_screen || info.mouse || info.bracketed_paste || info.title));
+    assert!(
+        !(info.alt_screen
+            || info.mouse
+            || info.bracketed_paste
+            || info.title
+            || info.kitty_keyboard)
+    );
 }
 
 #[test]
@@ -426,6 +432,44 @@ fn start_asks_for_everything_when_it_can() {
     let written = output.text();
     for code in ["?1049h", "?1000h", "?2004h"] {
         assert!(written.contains(code), "{code}");
+    }
+}
+
+#[test]
+fn the_kitty_keyboard_protocol_is_pushed_and_popped() {
+    let (mut kitty, output) = terminal(TerminalInfo::default());
+    kitty.start();
+    let written = output.text();
+    assert!(written.contains("\x1b[>31u") && written.contains("\x1b[?1004h"));
+    kitty.stop();
+    let restored = output.text()[written.len()..].to_string();
+    assert!(restored.contains("\x1b[<u") && restored.contains("\x1b[?1004l"));
+
+    let (mut legacy, output) = terminal(TerminalInfo {
+        kitty_keyboard: false,
+        ..TerminalInfo::default()
+    });
+    legacy.start();
+    legacy.stop();
+    assert!(!output.text().contains(">31u") && !output.text().contains("<u"));
+}
+
+#[test]
+fn navkit_keyboard_overrides_the_protocol() {
+    for (environment, expected) in [
+        (&[("TERM", "xterm")][..], true),
+        (
+            &[("TERM", "xterm"), ("NAVKIT_KEYBOARD", "legacy")][..],
+            false,
+        ),
+        (&[("TERM", "dumb")][..], false),
+        (&[("TERM", "dumb"), ("NAVKIT_KEYBOARD", "kitty")][..], true),
+    ] {
+        assert_eq!(
+            detected(environment, true).kitty_keyboard,
+            expected,
+            "{environment:?}"
+        );
     }
 }
 

@@ -75,8 +75,114 @@ pub fn binding(command: impl Command) -> Binding {
     Rc::new(command)
 }
 
-/// Every key a widget binds, canonical spelling to binding.
-pub type KeyTable = BTreeMap<String, Binding>;
+/// Every key a widget binds, canonical spelling to binding, **in the order
+/// the table declared them** -- what a key bar shows a row of letters in.
+///
+/// Python's tables are dicts, which keep their order; std's maps do not, and
+/// a table is a handful of keys, so this is a list looked up by a scan.
+/// [`KeyTable::insert`] of a key already present replaces its binding where
+/// it stands, as a dict's update does, so a derived component's binding takes
+/// its base's place.
+#[derive(Clone, Default)]
+pub struct KeyTable {
+    entries: Vec<(String, Binding)>,
+}
+
+impl KeyTable {
+    pub fn new() -> KeyTable {
+        KeyTable::default()
+    }
+
+    /// Bind `key`, in place if it is bound already; the binding it replaced.
+    pub fn insert(&mut self, key: String, binding: Binding) -> Option<Binding> {
+        match self.entries.iter_mut().find(|(bound, _)| *bound == key) {
+            Some((_, old)) => Some(std::mem::replace(old, binding)),
+            None => {
+                self.entries.push((key, binding));
+                None
+            }
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Binding> {
+        self.entries
+            .iter()
+            .find(|(bound, _)| bound == key)
+            .map(|(_, binding)| binding)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The keys, in the table's order.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().map(|(key, _)| key)
+    }
+
+    pub fn into_keys(self) -> impl Iterator<Item = String> {
+        self.entries.into_iter().map(|(key, _)| key)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Binding> {
+        self.entries.iter().map(|(_, binding)| binding)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Binding)> {
+        self.entries.iter().map(|(key, binding)| (key, binding))
+    }
+}
+
+impl fmt::Debug for KeyTable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_map()
+            .entries(self.entries.iter().map(|(key, binding)| (key, binding)))
+            .finish()
+    }
+}
+
+impl Extend<(String, Binding)> for KeyTable {
+    fn extend<I: IntoIterator<Item = (String, Binding)>>(&mut self, entries: I) {
+        for (key, binding) in entries {
+            self.insert(key, binding);
+        }
+    }
+}
+
+impl FromIterator<(String, Binding)> for KeyTable {
+    fn from_iter<I: IntoIterator<Item = (String, Binding)>>(entries: I) -> KeyTable {
+        let mut table = KeyTable::new();
+        table.extend(entries);
+        table
+    }
+}
+
+impl IntoIterator for KeyTable {
+    type Item = (String, Binding);
+    type IntoIter = std::vec::IntoIter<(String, Binding)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
+impl std::ops::Index<&str> for KeyTable {
+    type Output = Binding;
+
+    fn index(&self, key: &str) -> &Binding {
+        self.get(key)
+            .unwrap_or_else(|| panic!("no binding for '{key}'"))
+    }
+}
 
 /// A key table that cannot mean anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +359,22 @@ const KEY_LABELS: [(&str, &str); 15] = [
 /// Turbo Vision's spelling, which DOS Navigator's menus use throughout --
 /// modifiers capitalised and joined with a hyphen, function keys and letters
 /// upper case.  Panics on a spec [`parse_key`] refuses, as Python raises.
+/// `key` with `modifiers` held, in the canonical spelling.
+///
+/// `layer_key(["shift", "ctrl"], "f6")` is `"ctrl+shift+f6"` -- what a key
+/// table is keyed by, so a key bar showing the row for the modifiers held
+/// looks its keys up with this rather than spelling one by hand.  Panics on
+/// what is no key, as [`key_label`] does.
+pub fn layer_key<S: AsRef<str>>(modifiers: impl IntoIterator<Item = S>, key: &str) -> String {
+    let mut parts: Vec<String> = modifiers
+        .into_iter()
+        .map(|name| name.as_ref().to_string())
+        .collect();
+    parts.push(key.to_string());
+    let spec = parts.join("+");
+    parse_key(&spec).unwrap_or_else(|error| panic!("{error}"))
+}
+
 pub fn key_label(spec: &str) -> String {
     let normal = parse_key(spec).unwrap_or_else(|error| panic!("{error}"));
     let mut parts: Vec<&str> = normal.split('+').collect();

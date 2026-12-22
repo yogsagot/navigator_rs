@@ -47,15 +47,16 @@ commands! {
     /// Tab: move the keyboard to the other panel.
     SwitchPanel => "";
     /// Ctrl+R: read the active panel's directory again.
-    Rescan => "";
+    Rescan => "Re-read";
     /// Alt+T: choose a directory from a tree, and send the active panel there.
     ///
-    /// DOS Navigator's `cmChangeDir`, Panel > Change directory.
-    ChangeDirectory => "ChDir";
+    /// DOS Navigator's `cmChangeDir`, Panel > Change directory.  Untitled, as
+    /// `StatusDef hcFilePanel` left Alt-T off its Alt row.
+    ChangeDirectory => "";
     /// Ctrl+F3: another file manager window, the size of the desktop.
     ///
     /// DOS Navigator's `cmCreatePanel`, Manager > New.
-    NewManager => "New";
+    NewManager => "New Manager";
     /// Disk > Directory tree: a *Directory Tree* window on the desktop.
     ///
     /// DOS Navigator's `cmCreateTree` -- here opening the `TTreeWindow` that
@@ -65,6 +66,51 @@ commands! {
     ///
     /// DOS Navigator's `cmDirTree`, Manager > Directory tree.
     ToggleTree => "Tree";
+}
+
+// The file panel's modifier rows: the `-` (Alt), `+` (Ctrl) and `:` (Shift)
+// items of `StatusDef hcFilePanel`, each titled as the original captioned it
+// and none handled yet, so the key bar shows them greyed while the modifier
+// is held.  The DOS Navigator command each stands for is named beside it.
+commands! {
+    /// Alt+B, `cmSortBy`.
+    SortBy => "Sort";
+    /// Alt+C, `cmChangeDrive`.
+    ChangeDrive => "Drive";
+    /// Alt+S, `cmPanelSetup`.
+    PanelSetup => "Setup";
+    /// Alt+L, `cmMakeList`.
+    MakeList => "List";
+    /// Alt+F6, `cmFastRename`.
+    FastRename => "Ren";
+    /// Alt+F7, `cmFindFile`.
+    FindFile => "Find";
+    /// Ctrl+F6, `cmCalculator`.
+    Calculator => "Calc";
+    /// Ctrl+F9, `cmPrintFile`.
+    PrintFile => "Print";
+    /// Ctrl+K, `cmToggleDescriptions`.
+    ToggleDescriptions => "Desc";
+    /// Ctrl+L, `cmDiskInfo`.
+    DiskInfo => "Info";
+    /// Ctrl+Q, `cmQuickView`.
+    QuickView => "Preview";
+    /// Ctrl+Y, `cmToggleShowMode`.
+    ToggleShowMode => "Show";
+    /// Shift+F1, `cmPanelArcFiles`.
+    ArchiveFiles => "Arc";
+    /// Shift+F2, `cmExtractArchive`.
+    ExtractArchive => "Ext";
+    /// Shift+F3, `cmPhoneBook`.
+    PhoneBook => "Phones";
+    /// Shift+F4, `cmXEditFile`: edit a file whose name is asked for.
+    EditNamed => "Edit...";
+    /// Shift+F5, `cmPanelLongCopy`.
+    SplitCombine => "Split/Combine";
+    /// Shift+F6, `cmReanimator`.
+    Reanimate => "Reanimate";
+    /// Shift+F8, `cmSingleDel`: the file under the cursor, not the selection.
+    DeleteSingle => "Del";
 }
 
 /// Leave Navigator.

@@ -525,6 +525,27 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Tree view key bindings (Python's `39cdc37c5`): `TreeView`'s Left and Backspace go to the parent node (Backspace
   closing it, through `TreeCells::collapse`), Right is `TreeView::descend` (the first child, else `refresh` and
   down a row) -- no longer Up and Down.
+- Dynamic navbar (Python's `9c6c01ca7`): the key bar follows a held Alt, Ctrl or Shift. navkit:
+  `events::Modifiers` (Copy, `of(names)`, `names()` in canonical order) and `ModifiersEvent`, an `Event::Modifiers`
+  the application turns into **`Tree::modifiers()`** (reactive, the tree's as the hover is) and offers to nobody, not
+  even `on_event`. crossterm already decodes the kitty protocol (`CSI u`, releases, repeats, a bare modifier as
+  `KeyCode::Modifier`, focus in/out), so Python's parser half is **`terminal::KeyboardState::translate`**, owned by the
+  input thread in place of a bare `from_crossterm`: the held set, a release being no key, a bare modifier only moving
+  the set (its own bit forced by the press or release), a kitty key correcting a lost release, `FocusLost` emptying
+  it. **Legacy input never holds**: Python tells the kitty form by its bytes; crossterm's press looks the same either
+  way, so a press counts only once a bare modifier, a repeat or a release has been seen. crossterm folds Shift into a
+  shifted character, so an upper-case one holds Shift and a symbol leaves it as it was. `TerminalInfo::kitty_keyboard`
+  (`NAVKIT_KEYBOARD` `legacy`/`none`/`off` or `kitty`, else not plain; in `FULL`); `Terminal` pushes
+  `KEYBOARD_ON` (`CSI >31u`, focus reports) after bracketed paste and pops it before. **Known difference**: Python's
+  SS3 with a modifier (`ESC O 5 R`) is dropped by crossterm's private parser; it matters only on a legacy terminal.
+  `commands::KeyTable` is now insertion-ordered (Python's dict) and `Tree::bindings` nearest first, each table in its
+  order, the application's last (overriding in place); `commands::layer_key(held, key)`. navml: Size/Move, Next and
+  Previous are untitled, Next/Previous are **F9/Shift+F9** (Ctrl+F6 is nav's Calculator). nav: the modifier rows'
+  commands (`SortBy` ... `DeleteSingle`, unhandled, so greyed), Manager's `keys:` block in `StatusDef hcFilePanel`'s
+  order, Rescan titled `Re-read`, ChangeDirectory untitled, NewManager `New Manager`, Utilities > Calculator bound.
+  `KeyBar::items` reads its row from `tree.modifiers()` (function keys, then held letters in bindings order) and shows
+  a key without its modifiers. On the pty, pyte prints the final `u` of the kitty pop at the hidden cursor, so an exit
+  screen's text differs where that cursor does.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -536,17 +557,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `39cdc37c5` "Tree view key bindings". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `9c6c01ca7` "dynamic navbar". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
-from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`38c3e0b85` "readme" (it and `1e6a8fdcd` touch only docs), then `9c6c01ca7` "dynamic navbar".
+from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
+`1e6a8fdcd` "readme" touch only docs.) Next: `b9e48b6f0` "Madal overlay dimming".
 
 ## Commands
 
 - `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
 - Run: `cargo run -p navigator-fm --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10 opens the menu, Alt+X quits; Alt+Z zooms,
-  Ctrl+F6 cycles, Ctrl+F4 closes the window, the mouse drags a title or the grip); `--theme NAME` picks a
+  F9 / Shift+F9 cycle, Ctrl+F4 closes the window, the mouse drags a title or the grip); `--theme NAME` picks a
   colour scheme, `--list-themes` names them, `--palette {dos,terminal}` and `--reprogram-palette` decide what a colour name
   paints, `--glyphs {auto,ascii,unicode,nerd}` what the terminal's font is assumed to draw
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out

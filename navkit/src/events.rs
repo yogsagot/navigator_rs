@@ -25,6 +25,8 @@ pub enum Event {
     DoubleClick(DoubleClickEvent),
     Resize(ResizeEvent),
     Paste(PasteEvent),
+    /// The modifier keys held down changed; see [`ModifiersEvent`].
+    Modifiers(ModifiersEvent),
     /// Internal: wakes the event loop so it can repaint or shut down.
     Wake,
     /// Anything posted that the variants above do not know.  It has no sender
@@ -312,6 +314,67 @@ impl std::ops::Deref for DoubleClickEvent {
 pub struct ResizeEvent {
     pub width: i32,
     pub height: i32,
+}
+
+/// The modifier keys held down: some of Ctrl, Alt and Shift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl Modifiers {
+    /// Nothing held.
+    pub const NONE: Modifiers = Modifiers {
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+
+    /// The set named by `names`, some of `ctrl`, `alt` and `shift`; any
+    /// other name is not a modifier navkit knows, and panics.
+    pub fn of<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Modifiers {
+        let mut held = Modifiers::NONE;
+        for name in names {
+            match name.as_ref() {
+                "ctrl" => held.ctrl = true,
+                "alt" => held.alt = true,
+                "shift" => held.shift = true,
+                other => panic!("'{other}' is not a modifier navkit knows"),
+            }
+        }
+        held
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Modifiers::NONE
+    }
+
+    /// The names held, in the order a canonical key spec writes them.
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            ("ctrl", self.ctrl),
+            ("alt", self.alt),
+            ("shift", self.shift),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect()
+    }
+}
+
+/// The set of modifier keys held down changed.
+///
+/// `modifiers` is what is held now, not what changed.  Only a terminal
+/// speaking the kitty keyboard protocol reports a bare modifier or a release,
+/// so on any other this never arrives and [`crate::Tree::modifiers`] stays
+/// empty.  [`crate::terminal::KeyboardState`] owns the state and raises this
+/// only when it moves; the application turns it into that reactive value and
+/// dispatches it no further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModifiersEvent {
+    pub modifiers: Modifiers,
 }
 
 /// Text pasted while bracketed paste mode was active.

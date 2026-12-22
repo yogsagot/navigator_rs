@@ -40,11 +40,16 @@ commands! {
     /// Zoom the active window, or restore it.
     ZoomWindow => "Zoom";
     /// Move and size the active window from the keyboard.
-    SizeMoveWindow => "Size/Move";
+    ///
+    /// Untitled, like the two below: Turbo Vision's status lines bind
+    /// `kbCtrlF5`, `kbF6` and `kbShiftF6` with an empty caption, and DOS
+    /// Navigator's `kbCtrlF5`, `kbF9` and `kbShiftF9` likewise, so a key bar
+    /// never shows them.
+    SizeMoveWindow => "";
     /// Bring the next window forward.
-    NextWindow => "Next";
+    NextWindow => "";
     /// Bring the previous window forward.
-    PreviousWindow => "Previous";
+    PreviousWindow => "";
     /// Dismiss a dialog without an answer.
     Cancel => "Cancel";
     /// Press a dialog's default button, wherever the focus is.

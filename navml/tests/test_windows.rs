@@ -511,7 +511,15 @@ fn the_window_keys() {
     let (mut app, desktop) = desk();
     let first = open_new(&mut app, desktop, (0, 0, 30, 10));
     let second = open_new(&mut app, desktop, (20, 5, 30, 10));
+    // DOS Navigator's cmNext and cmPrev keys, F9 and Shift+F9.
+    handle(&mut app, [with("f9", |_| {})]);
+    assert_eq!(active_window(&app, desktop), Some(first.id));
+    handle(&mut app, [with("f9", |key| key.shift = true)]);
+    assert_eq!(active_window(&app, desktop), Some(second.id));
+    handle(&mut app, [with("f9", |key| key.shift = true)]);
+    assert_eq!(active_window(&app, desktop), Some(first.id));
     handle(&mut app, [with("f6", |key| key.ctrl = true)]);
+    // Ctrl+F6 is no window key any more.
     assert_eq!(active_window(&app, desktop), Some(first.id));
     handle(
         &mut app,

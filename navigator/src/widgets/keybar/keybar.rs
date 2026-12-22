@@ -11,15 +11,20 @@
 //! definition left out.  An item whose command cannot run is greyed whole,
 //! key included, in the status line's *Disabled* slot.
 //!
-//! The original also swapped the whole line while Alt, Ctrl or Shift was
-//! held -- the `-`, `+` and `:` items of `StatusDef hcFilePanel`.  A terminal
-//! reports no key releases, so a held modifier cannot be seen, and that half
-//! is not attempted.
+//! **While Alt, Ctrl or Shift is held the whole line is that modifier's** --
+//! the `-`, `+` and `:` items of `StatusDef hcFilePanel` -- read off the same
+//! bindings: every key bound with exactly the modifiers held, the function
+//! keys first and in order, then the letters in the order the tables declare
+//! them.  Each item shows the key alone, `F6` or `B`, as the original did --
+//! the row is what says which modifier is down.  The held set is
+//! [`Tree::modifiers`], which is reactive, so the row swaps on the press and
+//! swaps back on the release; only a terminal speaking the kitty keyboard
+//! protocol reports either, and on any other the plain row is all there is.
 //!
 //! What a key asks for depends on the rest of the tree, which a widget's
 //! `render` cannot see, so the line paints from [`Widget::render_in_tree`].
 
-use navkit::commands::{Binding, key_label};
+use navkit::commands::{Binding, key_label, layer_key};
 use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId};
@@ -48,37 +53,54 @@ impl KeyBar {
         tree.insert_with(frame, |geometry| KeyBar { geometry })
     }
 
-    /// Each item, left to right, on a line `width` wide.
+    /// `(key, command, start, width)` for each item, left to right.
     ///
-    /// `width` counts the space either side, as `DrawSelect` advances by it;
-    /// an item is left out unless its text, without those two spaces, ends
-    /// before the right edge -- `I + L < Size.X` there, which lets the last
-    /// item's trailing space fall off the end.
+    /// `key` is the binding's full spec -- `"alt+f6"` while Alt is held --
+    /// and the item shows it without the modifiers.  `width` counts the
+    /// space either side, as `DrawSelect` advances by it; an item is left out
+    /// unless its text, without those two spaces, ends before the right edge
+    /// -- `I + L < Size.X` there, which lets the last item's trailing space
+    /// fall off the end.
     pub fn items(tree: &Tree, width: i32) -> Vec<Item> {
-        let bound = tree.bindings();
         let mut found = Vec::new();
         let mut column = 0;
-        for index in 1..=KEYS {
-            let key = format!("f{index}");
-            let Some(command) = bound.get(&key) else {
-                continue;
-            };
-            if command.title().is_empty() {
-                continue;
-            }
-            let wide = char_count(&key_label(&key)) + 1 + char_count(command.title()) + 2;
+        for (key, command) in KeyBar::row(tree) {
+            let wide = char_count(&shown(&key)) + 1 + char_count(command.title()) + 2;
             if column + wide - 2 >= width {
                 break;
             }
             found.push(Item {
                 key,
-                command: command.clone(),
+                command,
                 start: column,
                 width: wide,
             });
             column += wide;
         }
         found
+    }
+
+    /// The titled bindings for the modifiers held, in the line's order: the
+    /// function keys first and in order, then -- with a modifier held -- the
+    /// letters in the order the tables declare them.
+    fn row(tree: &Tree) -> Vec<(String, Binding)> {
+        let bound = tree.bindings();
+        let held = tree.modifiers().names();
+        let mut keys: Vec<String> = (1..=KEYS)
+            .map(|index| layer_key(held.iter(), &format!("f{index}")))
+            .collect();
+        if !held.is_empty() {
+            let letters: Vec<String> = ('a'..='z')
+                .map(|letter| layer_key(held.iter(), &letter.to_string()))
+                .collect();
+            keys.extend(bound.keys().filter(|key| letters.contains(key)).cloned());
+        }
+        keys.into_iter()
+            .filter_map(|key| {
+                let command = bound.get(&key)?.clone();
+                (!command.title().is_empty()).then_some((key, command))
+            })
+            .collect()
     }
 }
 
@@ -98,7 +120,7 @@ impl Widget for KeyBar {
         for item in KeyBar::items(tree, frame.width) {
             let disabled = !tree.command_enabled(&*item.command);
             let label = part("label", disabled);
-            let name = key_label(&item.key);
+            let name = shown(&item.key);
             surface.draw_text(item.start, 0, " ", label, None);
             surface.draw_text(item.start + 1, 0, &name, part("key", disabled), None);
             surface.draw_text(
@@ -115,6 +137,8 @@ impl Widget for KeyBar {
     ///
     /// Claimed wherever it lands, so that a click on a greyed item or on the
     /// empty end of the line does not fall through to what is behind it.
+    /// While a modifier is held the row is that modifier's, and so is what a
+    /// click on it runs.
     fn on_mouse_click<'a>(
         &'a mut self,
         _id: WidgetId,
@@ -135,4 +159,9 @@ impl Widget for KeyBar {
             true
         })
     }
+}
+
+/// How an item spells its key: `"alt+f6"` is `F6`, as `~F6~` was.
+fn shown(key: &str) -> String {
+    key_label(key.rsplit('+').next().unwrap_or(key))
 }

@@ -195,6 +195,12 @@ pub struct TerminalInfo {
     /// otherwise, box drawing being safe on any terminal of the last thirty
     /// years that reads UTF-8.
     pub glyphs: u8,
+    /// Whether to push the kitty keyboard protocol, the only way a terminal
+    /// reports a bare modifier and a release -- what lets a key bar follow a
+    /// held Alt.  Pushed without a query, since a terminal that does not know
+    /// it ignores it; `NAVKIT_KEYBOARD=legacy` is the way out if one does
+    /// not.
+    pub kitty_keyboard: bool,
 }
 
 impl Default for TerminalInfo {
@@ -207,6 +213,7 @@ impl Default for TerminalInfo {
             title: true,
             palette: None,
             glyphs: GLYPHS_UNICODE,
+            kitty_keyboard: true,
         }
     }
 }
@@ -272,6 +279,7 @@ pub const FULL: TerminalInfo = TerminalInfo {
     title: true,
     palette: None,
     glyphs: GLYPHS_NERD,
+    kitty_keyboard: true,
 };
 
 impl TerminalInfo {
@@ -333,6 +341,10 @@ impl TerminalInfo {
     /// gets Unicode, and anything else gets ASCII -- conservative in the same
     /// direction as the colour guess, since a missing glyph is a replacement
     /// box on every line of the frame.
+    ///
+    /// `NAVKIT_KEYBOARD` (`kitty`, or `legacy`) says whether to push the
+    /// kitty keyboard protocol, which is otherwise pushed on any interactive
+    /// terminal.
     pub fn detect_from(
         environment: impl Fn(&str) -> Option<String>,
         is_tty: bool,
@@ -380,6 +392,12 @@ impl TerminalInfo {
         });
         let glyphs = tier_named(&get("NAVKIT_GLYPHS")).unwrap_or(glyphs);
 
+        let kitty_keyboard = match get("NAVKIT_KEYBOARD").trim().to_lowercase().as_str() {
+            "legacy" | "none" | "off" => false,
+            "kitty" => true,
+            _ => !is_plain,
+        };
+
         let palette = match get("NAVKIT_PALETTE").trim().to_lowercase().as_str() {
             "dos" | "vga" => Some(VGA_PALETTE),
             "terminal" | "none" | "off" => None,
@@ -394,6 +412,7 @@ impl TerminalInfo {
             mouse: !is_plain,
             bracketed_paste: !is_plain,
             title: !is_plain,
+            kitty_keyboard,
         }
     }
 

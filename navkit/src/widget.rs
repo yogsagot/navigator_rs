@@ -43,7 +43,7 @@ use crate::commands::{
     ApplicationCommands, Binding, Command, KeyTable, Target, handled_commands, key_table,
 };
 use crate::events::{
-    CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseAction, MouseClickEvent,
+    CustomEvent, DoubleClickEvent, EventType, KeyEvent, Modifiers, MouseAction, MouseClickEvent,
 };
 use crate::glyphs::{
     BOX_CHARSET_NAMES, BoxCharset, BoxJoins, DEFAULT_BOX, GLYPHS_UNICODE, charset, joins,
@@ -1343,6 +1343,8 @@ pub struct Tree {
     /// widget's `focus_within` and `hovered` are read off.
     focused_geometry: Reactive<Option<Geometry>>,
     hovered_geometry: Reactive<Option<Geometry>>,
+    /// The modifier keys held down; see [`Tree::modifiers`].
+    modifiers: Reactive<Modifiers>,
     /// Modal widgets, innermost last, each with whatever held the focus when
     /// it took over.  Maintained by the mount walks.
     modals: Vec<(WidgetId, Option<WidgetId>)>,
@@ -1380,6 +1382,7 @@ impl Default for Tree {
             hovered: Reactive::new(None).named("Tree.hovered"),
             focused_geometry: Reactive::new(None).named("Tree.focused_geometry"),
             hovered_geometry: Reactive::new(None).named("Tree.hovered_geometry"),
+            modifiers: Reactive::new(Modifiers::NONE).named("Tree.modifiers"),
             modals: Vec::new(),
             modal_changes: 0,
             mouse_capture: None,
@@ -2267,11 +2270,14 @@ impl Tree {
     /// Every key that asks for a command right now, and the command it asks
     /// for: what a key bar shows.
     ///
-    /// The tables along [`Tree::chain`] from the outside in, so the nearest
-    /// binding of a key wins -- and the application's own table last of all,
-    /// since it is consulted before any widget's and so wins every tie.
-    /// While a modal is up the application's table is not consulted, and is
-    /// not shown.
+    /// The tables along [`Tree::chain`], the nearest binding of a key
+    /// winning -- and the application's own table last of all, since it is
+    /// consulted before any widget's and so wins every tie.  **Ordered
+    /// nearest first**, each table in its own declaration order and the
+    /// application's after them all, which is the order a key bar shows a row
+    /// of letters in -- the focused window's own before the desktop's.  While
+    /// a modal is up the application's table is not consulted, and is not
+    /// shown.
     pub fn bindings(&self) -> KeyTable {
         self.bindings_from(None)
     }
@@ -2281,13 +2287,12 @@ impl Tree {
     /// about the focus behind the modal rather than inside it.
     pub fn bindings_from(&self, start: Option<WidgetId>) -> KeyTable {
         let mut found = KeyTable::new();
-        for id in self.chain_from(start).into_iter().rev() {
-            found.extend(
-                self.nodes[id]
-                    .keys
-                    .iter()
-                    .map(|(key, binding)| (key.clone(), binding.clone())),
-            );
+        for id in self.chain_from(start) {
+            for (key, binding) in self.nodes[id].keys.iter() {
+                if !found.contains_key(key) {
+                    found.insert(key.clone(), binding.clone());
+                }
+            }
         }
         if self.modal().is_none() || start.is_some() {
             found.extend(
@@ -2613,6 +2618,25 @@ impl Tree {
     /// it on the application, for the reason the focus is.
     pub fn hovered(&self) -> Option<WidgetId> {
         self.hovered.get()
+    }
+
+    /// The modifier keys held down right now: Python's
+    /// `Application.modifiers`, the tree's because a widget reaches only the
+    /// tree.
+    ///
+    /// Moved only by a [`crate::ModifiersEvent`], which only a terminal
+    /// speaking the kitty keyboard protocol sends, so elsewhere it is always
+    /// empty.  Reactive, so a key bar reading it while it paints swaps its
+    /// row while Alt is held and swaps it back on the release.
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers.get()
+    }
+
+    /// Say what is held: the application's, on a [`crate::ModifiersEvent`].
+    pub fn set_modifiers(&self, held: Modifiers) {
+        if self.modifiers.get_untracked() != held {
+            self.modifiers.set(held);
+        }
     }
 
     /// Point the hover at `id`, or at nothing.  Unpoliced, as

@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use navkit::application::AppContext;
 use navkit::capabilities::FULL;
+use navkit::events::{CustomEvent, EventType, Modifiers, ModifiersEvent};
 use navkit::events::{MouseAction, MouseButton};
 use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE};
 use navkit::screen::char_width;
@@ -20,12 +22,13 @@ use navkit::terminal::{SHOW_CURSOR, encode_key};
 use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, settle};
 use navkit::widget::{BORDER, Geometry};
 use navkit::{
-    Application, Event, Frame, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree, Widget,
-    WidgetId,
+    Application, Event, Frame, Handled, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree,
+    Widget, WidgetId, handled,
 };
 use navml::widgets::dialog::input_line::InputLine;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
 use navml::widgets::timer::{Timer, TimerEvent};
+use navml::widgets::window::Window;
 use tempfile::TempDir;
 
 use std::any::Any;
@@ -2473,6 +2476,198 @@ fn a_click_on_a_greyed_caption_does_nothing_and_goes_nowhere() {
     assert_eq!(*seen.lock().unwrap(), [(true, true)]);
 }
 
+/// The same line while each modifier is held: the `-`, `+` and `:` items of
+/// `StatusDef hcFilePanel`, the function keys first, then the letters nearest
+/// table first -- the file manager's, the desktop's Zoom and Close, the
+/// application's.  At 80 columns the Ctrl row closes before *Show*: the
+/// desktop's F4 Close takes the room, which DOS Navigator's file panel row
+/// did not caption.
+const ALT_STATUS: &str =
+    " F6 Ren  F7 Find  B Sort  C Drive  S Setup  L List  R Re-read  Z Zoom  X Exit";
+const CTRL_STATUS: &str =
+    " F3 New Manager  F4 Close  F6 Calc  F9 Print  K Desc  L Info  T Tree  Q Preview";
+const SHIFT_STATUS: &str =
+    " F1 Arc  F2 Ext  F3 Phones  F4 Edit...  F5 Split/Combine  F6 Reanimate  F8 Del";
+
+/// Row `y` of the screen, painted on the loop.
+fn screen_row(context: &mut AppContext, y: i32) -> String {
+    let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+    let root = context.tree.root().unwrap();
+    context.tree.layout(root, 80, 24);
+    settle();
+    context.tree.render_tree(root, &mut buffer);
+    row_of(&buffer, y).trim_end().to_string()
+}
+
+fn holding(names: &[&str]) -> Action {
+    Event::Modifiers(ModifiersEvent {
+        modifiers: Modifiers::of(names),
+    })
+    .into()
+}
+
+#[test]
+fn a_held_modifier_swaps_the_key_bar_for_its_row() {
+    for (held, expected) in [
+        (&["alt"], ALT_STATUS),
+        (&["ctrl"], CTRL_STATUS),
+        (&["shift"], SHIFT_STATUS),
+    ] {
+        let (_directory, root) = fixture();
+        let mut app = navigator(&root);
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let (during, after) = (rows.clone(), rows.clone());
+        run_app(
+            &mut app,
+            vec![
+                holding(held),
+                Action::call(move |context| during.lock().unwrap().push(screen_row(context, 23))),
+                holding(&[]),
+                Action::call(move |context| after.lock().unwrap().push(screen_row(context, 23))),
+            ],
+        )
+        .unwrap();
+        assert_eq!(*rows.lock().unwrap(), [expected, STATUS], "{held:?}");
+    }
+}
+
+#[test]
+fn the_ctrl_row_greys_what_is_not_written_and_not_what_is() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let enabled = Arc::new(Mutex::new(Vec::new()));
+    let probe = enabled.clone();
+    run_app(
+        &mut app,
+        vec![
+            holding(&["ctrl"]),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                probe.lock().unwrap().extend(
+                    KeyBar::items(tree, 80)
+                        .into_iter()
+                        .filter(|item| tree.command_enabled(&*item.command))
+                        .map(|item| item.command.title().to_string()),
+                );
+            }),
+        ],
+    )
+    .unwrap();
+    let enabled = enabled.lock().unwrap();
+    assert!(!enabled.contains(&"Print".to_string()));
+    assert_eq!(*enabled, ["New Manager", "Close", "Tree"]);
+}
+
+#[test]
+fn a_click_on_a_held_row_runs_that_row_s_command() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let (before, after) = (counts.clone(), counts.clone());
+    let count = |context: &AppContext| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        Desktop::windows(tree, shell.desktop).len()
+    };
+    let x = CTRL_STATUS.find("F3").unwrap() as i32;
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| before.lock().unwrap().push(count(context))),
+            holding(&["ctrl"]),
+            press(x, 23, MouseButton::Left).into(),
+            Action::call(move |context| after.lock().unwrap().push(count(context))),
+        ],
+    )
+    .unwrap();
+    let counts = counts.lock().unwrap();
+    assert_eq!(counts[1], counts[0] + 1);
+}
+
+/// Python's `Hex`: a window's own F4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hex;
+
+impl CustomEvent for Hex {}
+
+impl navkit::commands::Command for Hex {
+    fn title(&self) -> &'static str {
+        "Hex"
+    }
+}
+
+/// Python's `Editor(Window)` with `keys = {"f4": Hex}` and an `on_hex`.
+struct Editor {
+    window: Window,
+}
+
+impl Widget for Editor {
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.window)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.window)
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.window.render(frame, surface);
+    }
+
+    fn keys(&self) -> Vec<(&'static str, navkit::commands::Binding)> {
+        vec![("f4", navkit::commands::binding(Hex))]
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![EventType::of::<Hex>()]
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        handled(event.downcast_ref::<Hex>().is_some())
+    }
+}
+
+#[test]
+fn a_window_s_own_function_key_takes_the_bar() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let probe = rows.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| {
+                let tree = &mut context.tree;
+                let frame = Frame {
+                    width: 20,
+                    height: 5,
+                    ..Frame::default()
+                };
+                let editor = tree.insert_building(frame, |tree, id, geometry| Editor {
+                    window: Window::build(tree, id, geometry),
+                });
+                tree.geometry(editor).can_focus.set(true);
+                let desktop = tree.get::<Shell>(tree.root().unwrap()).unwrap().desktop;
+                Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, editor));
+                tree.focus(editor);
+            }),
+            Action::call(move |context| probe.lock().unwrap().push(screen_row(context, 23))),
+        ],
+    )
+    .unwrap();
+    let rows = rows.lock().unwrap();
+    assert!(
+        rows[0].contains(" F4 Hex ") && !rows[0].contains("Edit"),
+        "{}",
+        rows[0]
+    );
+}
+
 #[test]
 fn alt_x_is_vetoed_while_the_console_is_over_the_windows() {
     let (_directory, root) = fixture();
@@ -2622,7 +2817,7 @@ fn a_bound_entry_shows_its_live_key_and_an_unbound_one_dos_navigators() {
                 &["File", "Exit"],               // unbound Quit::default(): the original's
                 &["Panel", "Re-read"],           // bound twice: the first binding
                 &["Window", "Zoom"],             // the desktop's table
-                &["Utilities", "Calculator"],    // no command at all
+                &["Utilities", "Calculator"],    // bound, but nobody handles it
             ]
             .iter()
             .map(|path| key_caption(tree, menu_entry(tree, shell.menu, path), behind))

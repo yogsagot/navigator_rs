@@ -60,7 +60,7 @@ use crate::style::{DEFAULT_STYLE, Style};
 use crate::stylesheet::{Stylesheet, Value};
 use crate::tasks::{CatchUnwind, SpawnError};
 use crate::terminal::{
-    HIDE_CURSOR, Terminal, TerminalDevice, from_crossterm, move_cursor, place_cursor,
+    HIDE_CURSOR, KeyboardState, Terminal, TerminalDevice, move_cursor, place_cursor,
 };
 use crate::widget::{CARET, PointerEvent, Tree, WidgetId};
 
@@ -821,6 +821,13 @@ impl<H: Hooks> Application<H> {
         match &event {
             Event::Wake => return,
             Event::Resize(resize) => self.resize(resize.width, resize.height),
+            Event::Modifiers(held) => {
+                // A fact about the keyboard rather than something to act on,
+                // kept the way the pointer's position is: nothing is offered
+                // it.
+                self.context.tree.set_modifiers(held.modifiers);
+                return;
+            }
             _ => {}
         }
         let (hooks, context) = (&mut self.hooks, &mut self.context);
@@ -886,6 +893,7 @@ impl<H: Hooks> Application<H> {
             }
             Event::Resize(resize) => hooks.on_resize(context, resize).await,
             Event::Paste(paste) => hooks.on_paste(context, paste).await,
+            Event::Modifiers(_) => {}
             Event::Custom(posted) => {
                 hooks.on_custom_event(context, &*posted.0).await;
             }
@@ -973,6 +981,7 @@ async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
 /// is set or the tty goes away, which it reports as [`Message::InputClosed`].
 fn spawn_input_thread(sender: UnboundedSender<Message>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     std::thread::spawn(move || {
+        let mut keyboard = KeyboardState::default();
         while !stop.load(Ordering::Relaxed) {
             let event = match crossterm::event::poll(INPUT_POLL_INTERVAL) {
                 Ok(false) => continue,
@@ -980,10 +989,20 @@ fn spawn_input_thread(sender: UnboundedSender<Message>, stop: Arc<AtomicBool>) -
                 Err(error) => Err(error),
             };
             let message = match event {
-                Ok(event) => match from_crossterm(event) {
-                    Some(event) => Message::Event(event),
-                    None => continue,
-                },
+                Ok(event) => {
+                    let mut events = keyboard.translate(event);
+                    match events.pop() {
+                        Some(last) => {
+                            for event in events {
+                                if sender.send(Message::Event(event)).is_err() {
+                                    return;
+                                }
+                            }
+                            Message::Event(last)
+                        }
+                        None => continue,
+                    }
+                }
                 Err(_) => Message::InputClosed,
             };
             let closed = matches!(message, Message::InputClosed);

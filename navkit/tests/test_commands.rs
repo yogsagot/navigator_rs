@@ -10,7 +10,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use navkit::commands::{Binding, Command, KeyTableError, binding, key_table, parse_key};
+use navkit::commands::{
+    Binding, Command, KeyTable, KeyTableError, binding, key_table, layer_key, parse_key,
+};
 use navkit::events::{CustomEvent, EventType};
 use navkit::reactive::{Computed, Reactive};
 use navkit::testing::{Action, FakeTerminal, awaited, key, run_app};
@@ -186,7 +188,7 @@ impl Widget for Derived {
 }
 
 /// Each key's command, by its debug name.
-fn names(table: &BTreeMap<String, Binding>) -> BTreeMap<String, String> {
+fn names(table: &KeyTable) -> BTreeMap<String, String> {
     table
         .iter()
         .map(|(key, binding)| (key.clone(), format!("{binding:?}")))
@@ -452,6 +454,37 @@ fn run_command_is_what_a_key_bar_button_calls() {
 }
 
 // -- what a key bar reads ----------------------------------------------------
+
+#[test]
+fn a_layer_key_is_spelled_the_way_a_table_is_keyed() {
+    assert_eq!(layer_key(Vec::<&str>::new(), "f6"), "f6");
+    assert_eq!(layer_key(["shift", "ctrl"], "f6"), "ctrl+shift+f6");
+    assert_eq!(layer_key(["alt"], "B"), "alt+b");
+}
+
+/// Nearest first, each table in its own order, the application's last: the
+/// order a key bar shows a row of letters in.
+#[test]
+fn bindings_are_ordered_nearest_first_in_declaration_order() {
+    let mut app = Application::new(App::default()).with_terminal(FakeTerminal::new(80, 24));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(
+        Table(vec![
+            ("f4", || binding(Save)),
+            ("alt+b", || binding(Close)),
+            ("f2", || binding(Close)),
+        ]),
+        Frame::default(),
+    );
+    let editor = tree.insert_child(root, Recorder::editor(), Frame::default());
+    tree.set_root(Some(root));
+    tree.geometry(editor).can_focus.set(true);
+    tree.focus(editor);
+    // The editor's ctrl+s and f4, the frame's alt+b and f2 (its f4 is the
+    // editor's), then the application's ctrl+q and f9.
+    let keys: Vec<String> = tree.bindings().into_keys().collect();
+    assert_eq!(keys, ["ctrl+s", "f4", "alt+b", "f2", "ctrl+q", "f9"]);
+}
 
 /// f4 is the editor's Close, not the frame's Save: the nearer table wins.
 #[test]
