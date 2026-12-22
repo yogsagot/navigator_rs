@@ -108,6 +108,12 @@ pub enum ListKey {
 /// How a list looks, row by row: Python's overridable painting methods, with
 /// the list they paint for.
 pub trait ListPainter {
+    /// Whether row `index` is painted as the cursor's whole line.  The list's
+    /// own answer unless told otherwise: a tree marks only the cursor's name.
+    fn row_selected(&self, list: &ListViewer, index: usize) -> bool {
+        list.row_selected(index)
+    }
+
     /// The text for one row.  The item's `Display` unless told otherwise.
     fn row_text(&self, _list: &ListViewer, _index: usize, item: &Item) -> String {
         item.to_string()
@@ -376,7 +382,7 @@ impl ListViewer {
             // which looks identical and is not: `render_diff` compares cells
             // by style and emits an SGR sequence for every run that differs,
             // so a fill nobody can see is real bytes on the wire.
-            if self.row_selected(index) {
+            if painter.row_selected(self, index) {
                 surface.fill(
                     1,
                     y,

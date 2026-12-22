@@ -29,7 +29,7 @@ use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
     Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, History,
     HorizontalLayout, InputLine, Label, Layout, ListViewer, MenuBar, MenuBox, MenuItem, MenuLine,
-    Modal, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, Timer,
+    Modal, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, Timer, TreeView,
     VerticalLayout, Window,
 };
 
@@ -37,7 +37,7 @@ type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 29] = [
+const WIDGETS: [(&str, Insert); 30] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
@@ -54,6 +54,7 @@ const WIDGETS: [(&str, Insert); 29] = [
     ("dialog/radio_buttons", RadioButtons::insert),
     ("dialog/scroll_bar", ScrollBar::insert),
     ("dialog/static_text", StaticText::insert),
+    ("dialog/tree_view", TreeView::insert),
     ("layout/dock_layout", DockLayout::insert),
     ("layout/grid_layout", GridLayout::insert),
     ("layout/horizontal_layout", HorizontalLayout::insert),

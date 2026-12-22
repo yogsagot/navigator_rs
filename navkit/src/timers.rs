@@ -171,6 +171,13 @@ impl Repeats {
         repeat
     }
 
+    /// Whether the application is running, so a repeat registered now
+    /// starts counting at once: Python's `app.is_running`, for code that
+    /// holds this handle and no tree -- an effect.
+    pub fn is_running(&self) -> bool {
+        self.0.borrow().waker.is_some()
+    }
+
     /// How many repeats are running or waiting to.
     pub fn len(&self) -> usize {
         let mut registry = self.0.borrow_mut();

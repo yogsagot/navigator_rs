@@ -25,3 +25,4 @@ pub mod modal;
 pub mod radio_buttons;
 pub mod scroll_bar;
 pub mod static_text;
+pub mod tree_view;

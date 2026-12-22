@@ -13,6 +13,7 @@
 
 pub mod clock;
 pub mod console;
+pub mod directory_tree;
 pub mod keybar;
 pub mod main_menu;
 pub mod manager;

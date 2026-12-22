@@ -48,6 +48,10 @@ commands! {
     SwitchPanel => "";
     /// Ctrl+R: read the active panel's directory again.
     Rescan => "";
+    /// Ctrl+T: the passive panel becomes a directory tree, or a panel again.
+    ///
+    /// DOS Navigator's `cmDirTree`, Manager > Directory tree.
+    ToggleTree => "Tree";
 }
 
 /// Leave Navigator.

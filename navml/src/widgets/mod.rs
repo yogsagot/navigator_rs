@@ -45,6 +45,7 @@ pub use dialog::modal::Modal;
 pub use dialog::radio_buttons::RadioButtons;
 pub use dialog::scroll_bar::ScrollBar;
 pub use dialog::static_text::StaticText;
+pub use dialog::tree_view::TreeView;
 pub use layout::dock_layout::DockLayout;
 pub use layout::grid_layout::GridLayout;
 pub use layout::horizontal_layout::HorizontalLayout;

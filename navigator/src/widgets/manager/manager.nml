@@ -1,5 +1,6 @@
 use crate::commands::{Copy, Delete, Edit, MakeDirectory, RenameMove};
-use crate::commands::{Rescan, SwitchPanel, UserMenu, View};
+use crate::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
+use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::panel::Panel;
 use navml::widgets::layout::horizontal_layout::HorizontalLayout;
 use navml::widgets::window::Window;
@@ -36,6 +37,7 @@ Manager(Window):
         tab: SwitchPanel
         alt+r: Rescan
         ctrl+r: Rescan
+        ctrl+t: ToggleTree
         f2: UserMenu
         f3: View
         f4: Edit
@@ -58,3 +60,10 @@ Manager(Window):
         Panel:
             id: right
             title_margin: 5
+
+        #: The directory tree Ctrl+T puts in the passive panel's place.  Last
+        #: here, and hidden; `manager.rs` moves it beside the panel it
+        #: replaces, since a row lays its children out in order.  Python's
+        #: id is `tree`, which every generated `build` takes for the tree.
+        DirectoryTree:
+            id: directory_tree

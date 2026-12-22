@@ -1,0 +1,369 @@
+//! Trees: the library's `TreeView`.
+//!
+//! Python's `tests/test_tree.py`, its first part.  The directory tree in the
+//! file manager is nav's, in `navigator/src/tests.rs`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use navkit::events::{CustomEvent, Event, MouseAction, MouseButton, MouseClickEvent};
+use navkit::style::DEFAULT_STYLE;
+use navkit::stylesheet::parse;
+use navkit::testing::{FakeTerminal, NoHooks, awaited, key, settle};
+use navkit::{Application, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId};
+use navml::widgets::dialog::tree_view::{ChosenEvent, TreeNode, TreeRow, TreeView};
+
+fn node(name: &str, children: Vec<TreeNode>, expanded: bool) -> TreeNode {
+    let made = TreeNode::new(name, children);
+    made.set_expanded(expanded);
+    made
+}
+
+fn leaf(name: &str) -> TreeNode {
+    node(name, Vec::new(), false)
+}
+
+/// `/` with bin, usr (lib (x), share) and var; the root and usr open.
+fn sample() -> TreeNode {
+    node(
+        "/",
+        vec![
+            leaf("bin"),
+            node(
+                "usr",
+                vec![node("lib", vec![leaf("x")], false), leaf("share")],
+                true,
+            ),
+            leaf("var"),
+        ],
+        true,
+    )
+}
+
+/// Enough of a sheet that the cursor's style differs from a name's.
+const SHEET: &str = "TreeView::node:selected { bg: red }";
+
+struct Mounted {
+    app: Application<NoHooks>,
+    id: WidgetId,
+}
+
+impl Mounted {
+    fn tree(&self) -> &Tree {
+        &self.app.context.tree
+    }
+
+    fn view(&self) -> &TreeView {
+        self.tree().get::<TreeView>(self.id).unwrap()
+    }
+
+    fn root(&self) -> TreeNode {
+        self.view().root.get().unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.view()
+            .items
+            .get()
+            .iter()
+            .map(|item| item.get::<TreeRow>().unwrap().node.name().to_string())
+            .collect()
+    }
+
+    fn buffer(&self) -> ScreenBuffer {
+        let frame = self.tree().frame(self.id);
+        let mut buffer = ScreenBuffer::new(frame.width, frame.height, DEFAULT_STYLE);
+        self.tree().render_tree(self.id, &mut buffer);
+        buffer
+    }
+
+    /// Without the frame's right edge, so a row reads as what the tree drew.
+    fn rows(&self) -> Vec<String> {
+        let buffer = self.buffer();
+        (0..buffer.height)
+            .map(|y| {
+                let row: String = (0..buffer.width - 1)
+                    .map(|x| {
+                        let text = buffer.get(x, y).text.to_string();
+                        if text.is_empty() {
+                            " ".to_string()
+                        } else {
+                            text
+                        }
+                    })
+                    .collect();
+                row.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    fn press(&mut self, events: impl IntoIterator<Item = KeyEvent>) {
+        for event in events {
+            awaited(self.app.handle_now(Event::Key(event)));
+            settle();
+        }
+    }
+}
+
+fn mounted_tree(root: Option<TreeNode>, width: i32, height: i32) -> Mounted {
+    let mut app = Application::new(NoHooks)
+        .with_terminal(FakeTerminal::new(width, height))
+        .with_stylesheet(parse(SHEET).unwrap());
+    let id = TreeView::insert(&mut app.context.tree, Default::default());
+    app.context
+        .tree
+        .get::<TreeView>(id)
+        .unwrap()
+        .root
+        .set(Some(root.unwrap_or_else(sample)));
+    app.set_root(Some(id));
+    let geometry = app.context.tree.geometry(id);
+    geometry.x.set(0);
+    geometry.y.set(0);
+    geometry.width.set(width);
+    geometry.height.set(height);
+    app.context.tree.focus(id);
+    settle();
+    Mounted { app, id }
+}
+
+fn sample_tree() -> Mounted {
+    mounted_tree(None, 30, 10)
+}
+
+fn child(node: &TreeNode, index: usize) -> TreeNode {
+    node.children()[index].clone()
+}
+
+fn typed(char: char) -> KeyEvent {
+    KeyEvent {
+        char: Some(char),
+        ..key(&char.to_string())
+    }
+}
+
+// -- drawing, as TTreeView.Draw does -----------------------------------------
+
+#[test]
+fn branches_rails_and_markers_are_drawn_as_the_original_draws_them() {
+    let tree = sample_tree();
+    assert_eq!(
+        tree.rows()[1..7],
+        [
+            "│  /",
+            "│  ├───bin",
+            "│  ├─[-] usr",
+            "│  │  ├─[+] lib",
+            "│  │  └───share",
+            "│  └───var",
+        ]
+    );
+}
+
+#[test]
+fn the_expanded_view_draws_a_junction_instead_of_a_marker() {
+    let tree = sample_tree();
+    tree.view().collapsible.set(false);
+    settle();
+    let rows = tree.rows();
+    assert!(rows.contains(&"│  ├──┬usr".to_string()), "{rows:?}");
+    assert!(rows.contains(&"│  │  │  └───x".to_string()), "{rows:?}"); // everything is shown
+}
+
+#[test]
+fn the_cursor_marks_the_name_one_column_early_and_nothing_else() {
+    let tree = sample_tree();
+    tree.view().cursor.set(1); // bin
+    settle();
+    let buffer = tree.buffer();
+    let selected = tree
+        .tree()
+        .geometry(tree.id)
+        .part_style("node", &[], &[("selected", true)]);
+    // " bin " begins on the last cell of "├───"
+    let marked: Vec<bool> = (5..12)
+        .map(|x| buffer.get(x, 2).style == selected)
+        .collect();
+    assert_eq!(marked, [false, true, true, true, true, true, false]);
+}
+
+// -- the node model and what the view does with it ---------------------------
+
+#[test]
+fn a_branch_opens_and_closes_and_the_cursor_follows_a_closed_one() {
+    let tree = sample_tree();
+    let cells = tree.view().cells();
+    let usr = child(&tree.root(), 1);
+    cells.toggle(&child(&usr, 0));
+    settle();
+    assert_eq!(
+        tree.names(),
+        ["/", "bin", "usr", "lib", "x", "share", "var"]
+    );
+    tree.view().cursor.set(4); // x
+    settle();
+    cells.toggle(&usr); // close usr, around the cursor
+    settle();
+    assert_eq!(tree.names(), ["/", "bin", "usr", "var"]);
+    assert_eq!(tree.view().selected_node.get().unwrap().name(), "usr");
+}
+
+#[test]
+fn children_are_read_only_when_a_branch_opens() {
+    let calls: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    let loader: navml::widgets::dialog::tree_view::Loader = Rc::new(move |parent: &TreeNode| {
+        seen.borrow_mut().push(parent.name().to_string());
+        Ok(vec![leaf("child")])
+    });
+    let root = TreeNode::lazy("/", loader.clone(), None);
+    root.set_expanded(true);
+    let lazy = TreeNode::lazy("lazy", loader, Some(Rc::new(|_: &TreeNode| Ok(true))));
+    root.set_children(vec![lazy.clone()]);
+    let tree = mounted_tree(Some(root), 30, 10);
+    assert!(calls.borrow().is_empty());
+    tree.view().cells().toggle(&lazy);
+    settle();
+    assert_eq!(*calls.borrow(), ["lazy"]);
+    assert_eq!(tree.names(), ["/", "lazy", "child"]);
+}
+
+#[test]
+fn a_probe_answers_for_an_unopened_branch_and_an_empty_one_loses_its_marker() {
+    let empty = TreeNode::lazy("empty", Rc::new(|_: &TreeNode| Ok(Vec::new())), None);
+    let root = node("/", Vec::new(), true);
+    root.set_children(vec![empty.clone()]);
+    let tree = mounted_tree(Some(root), 30, 10);
+    // Unknown: assumed to have some.
+    assert!(!tree.rows().concat().contains("├───empty"));
+    tree.view().cells().toggle(&empty);
+    settle();
+    assert!(tree.rows().iter().any(|row| row.ends_with("└───empty")));
+}
+
+#[test]
+fn locate_opens_every_branch_above_the_node_it_finds() {
+    let tree = sample_tree();
+    let cells = tree.view().cells();
+    child(&tree.root(), 1).set_expanded(false);
+    cells.refresh();
+    settle();
+    let found = cells.locate(&["/", "usr", "lib", "x", "missing"]).unwrap();
+    settle();
+    assert_eq!(found.name(), "x");
+    assert_eq!(tree.view().selected_node.get(), Some(found));
+    assert_eq!(
+        tree.names(),
+        ["/", "bin", "usr", "lib", "x", "share", "var"]
+    );
+}
+
+// -- keys and the mouse --------------------------------------------------------
+
+#[test]
+fn left_and_right_move_up_and_down_as_in_the_original() {
+    let mut tree = sample_tree();
+    tree.view().cursor.set(2);
+    settle();
+    tree.press([key("right")]);
+    assert_eq!(tree.view().cursor.get(), 3);
+    tree.press([key("left"), key("left")]);
+    assert_eq!(tree.view().cursor.get(), 1);
+}
+
+#[test]
+fn space_plus_and_minus_toggle_the_branch_under_the_cursor() {
+    for event in [
+        KeyEvent {
+            char: Some(' '),
+            ..key("space")
+        },
+        typed('+'),
+        typed('-'),
+    ] {
+        let mut tree = sample_tree();
+        tree.view().cursor.set(3); // lib, closed
+        settle();
+        tree.press([event.clone()]);
+        assert!(
+            child(&child(&tree.root(), 1), 0).is_expanded(),
+            "{}",
+            event.name()
+        );
+    }
+}
+
+#[test]
+fn star_opens_every_branch_already_read() {
+    let mut tree = sample_tree();
+    child(&child(&tree.root(), 1), 0).children(); // lib is read, not open
+    tree.press([typed('*')]);
+    assert!(tree.names().contains(&"x".to_string()));
+}
+
+#[test]
+fn typing_searches_forward_and_backspace_and_escape_end_it() {
+    let mut tree = sample_tree();
+    let selected = |tree: &Mounted| tree.view().selected_node.get().unwrap().name().to_string();
+    tree.press([typed('s')]);
+    assert_eq!(
+        (selected(&tree), tree.view().search.get()),
+        ("share".into(), "s".into())
+    );
+    tree.press([typed('v')]); // no "sv": stays put
+    assert_eq!(
+        (selected(&tree), tree.view().search.get()),
+        ("share".into(), "s".into())
+    );
+    tree.press([key("backspace")]);
+    assert_eq!(tree.view().search.get(), "");
+    tree.press([typed('u'), key("escape")]);
+    assert_eq!(
+        (selected(&tree), tree.view().search.get()),
+        ("usr".into(), String::new())
+    );
+}
+
+#[test]
+fn enter_emits_chosen_with_the_node() {
+    let mut tree = sample_tree();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let probe = seen.clone();
+    // Python's `Host(TreeView)` with an `on_chosen`: an instance handler.
+    tree.app
+        .context
+        .tree
+        .set_handler::<ChosenEvent, _>(tree.id, move |_tree, event| {
+            probe.borrow_mut().push(event.node.name().to_string());
+            Box::pin(async { true })
+        });
+    tree.view().cursor.set(1);
+    settle();
+    tree.press([key("enter")]);
+    assert_eq!(*seen.borrow(), ["bin"]);
+}
+
+#[test]
+fn a_click_on_a_marker_opens_the_branch() {
+    let mut tree = sample_tree();
+    // lib is row 4 of the widget; its "[+]" is DOS Navigator columns 6-8.
+    let press = MouseClickEvent {
+        x: 1 + 6,
+        y: 4,
+        button: MouseButton::Left,
+        action: MouseAction::Press,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    awaited(tree.app.handle_now(Event::MouseClick(press)));
+    settle();
+    assert!(child(&child(&tree.root(), 1), 0).is_expanded());
+}
+
+/// What `ChosenEvent` is: a custom event, reaching `on_chosen`.
+#[test]
+fn chosen_reaches_on_chosen() {
+    let event = ChosenEvent { node: leaf("x") };
+    assert_eq!(event.handler(), "on_chosen");
+}

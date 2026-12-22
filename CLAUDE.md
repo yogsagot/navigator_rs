@@ -477,6 +477,23 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   own text to `open`, the line being lifted. `Dialog::record_history(id, tree)` runs from `on_ok_click`. `Field`
   gained `history_id` and a `History` child (visible when named); `MkdirDialog`'s is `"mkdir"`. The store tests are
   navml's `tests/test_history.rs`, the dialog ones nav's.
+- Directory tree (Python's `11171fe48`): navml's Rust-only **`dialog/tree_view/`** -- `TreeNode` (a shared handle,
+  equal by identity: name, `with_data` (a constructor's step, before the node is shared), `expanded`, a weak parent,
+  children given or read lazily by a `Loader` with an optional `Probe`, an `io::Error` reading as none), `TreeRow`
+  (`Display` is the name), `ChosenEvent { node }`, and `TreeView`, a `ListViewer` embedder (`root`, `collapsible`,
+  `revision`, `search`, computed `selected_node` and `shift`). Opening, closing, `select` and `locate` are
+  **`TreeCells`**, a `Copy` handle of the view's cells, so an effect can steer a view. `ListPainter` gained
+  `row_selected` (a tree does not fill the cursor's line), and the list's scroll bar is `rows + header` tall
+  (Python's change). navkit gained `Repeats::is_running`. nav: `commands::ToggleTree` (Ctrl+T, Manager > Directory
+  tree); Rust-only **`DirectoryTree`** (`widgets/directory_tree/`: `/` lazily, `count_files`, `files_line`, the two
+  info rows, `rows` rebound two shorter, `show`/`show_in`/`reload`; it re-declares `ChosenEvent` in its own `fn
+  emits` because the build reads a widget's own file); the Manager's `DirectoryTree` child is **`id:
+  directory_tree`**, since `tree` is the name every generated `build` takes, so Python's `on_tree_chosen` is
+  `on_directory_tree_chosen`. `Manager::tree_replaces` steers `active_panel`; `toggle_tree` places the tree before
+  the passive panel (`Tree::place_child`); the two follow effects are registered in `mounted`, and the "cursor at
+  rest" wait (`NeedLocated`, `Manager::LOCATE_DELAY`, `locate_delay` for a test) is a repeat that cancels itself
+  on its first tick, since an effect cannot spawn a task but can hold `Tree::repeats()`. TreeView's tests are
+  navml's `tests/test_tree.rs`, the file manager's nav's.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -488,9 +505,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d65654aaf` "History". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `11171fe48` "Directory tree". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`11171fe48` "Directory tree".
+`382783769` "Change directory dialog".
 
 ## Commands
 

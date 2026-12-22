@@ -37,6 +37,8 @@ use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
+use crate::widgets::directory_tree::DirectoryTree;
+use crate::widgets::directory_tree::directory_tree::{count_files, files_line};
 use crate::widgets::keybar::KeyBar;
 use crate::widgets::main_menu::MainMenu;
 use crate::widgets::manager::ManagerMarkup;
@@ -51,6 +53,7 @@ use navml::widgets::dialog::history::HistoryList;
 use navml::widgets::menu::menu_bar::{MenuBar, MenuSession, SHADOW};
 use navml::widgets::menu::menu_box::{MenuBox, key_caption};
 use navml::widgets::menu::menu_item::MenuCommand;
+use navml::widgets::menu::menu_item::MenuItem;
 use navml::widgets::menu::sub_menu::{self, Anchor, Place, SubMenu};
 
 /// A small directory tree to list, and its resolved path.
@@ -2934,4 +2937,179 @@ fn the_list_is_where_thistory_puts_it() {
     // the dialog clips it, and the eight-row Make directory dialog does.
     assert_eq!((window.0, window.1, window.2), (x, y, width));
     assert!(0 < window.3 && window.3 <= 8, "{window:?}");
+}
+
+// -- the directory tree in the file manager ----------------------------------
+//
+// Python's `tests/test_tree.py`, its second part.  Python's `tree` id is
+// `directory_tree` here: `tree` is the name every generated `build` takes.
+
+/// alpha (with inner and a five-byte file), beta and gamma.
+fn places() -> (TempDir, PathBuf) {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    for sub in ["alpha/inner", "beta", "gamma"] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    fs::write(root.join("alpha").join("file.txt"), "hello").unwrap();
+    (directory, root)
+}
+
+#[test]
+fn the_info_band_counts_the_files_with_their_bytes() {
+    let (_directory, root) = places();
+    assert_eq!(count_files(&root.join("alpha")), (1, 5));
+    assert_eq!(files_line(1, 5), "1 file with 5 bytes");
+    assert_eq!(files_line(3, 1), "3 files with 1 byte");
+    assert_eq!(files_line(2, 12345), "2 files with 12,345 bytes");
+}
+
+#[test]
+fn ctrl_t_puts_a_tree_where_the_passive_panel_was() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    let id = shell(&app).manager;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            ctrl("t").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let manager = tree.get::<Manager>(id).unwrap();
+                let children = tree.children(manager.panels);
+                let at = |child| children.iter().position(|&c| c == child).unwrap();
+                let view = tree.get::<DirectoryTree>(manager.directory_tree).unwrap();
+                probe.lock().unwrap().push((
+                    tree.geometry(manager.left).visible.get(),
+                    tree.geometry(manager.right).visible.get(),
+                    tree.geometry(manager.directory_tree).visible.get(),
+                    at(manager.directory_tree) < at(manager.right),
+                    tree.focused() == Some(manager.left),
+                    view.selected_path.get(),
+                ));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(true, false, true, true, true, Some(root.clone()))]
+    );
+}
+
+#[test]
+fn ctrl_t_again_restores_the_panel() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![ctrl("t").into(), key("tab").into(), ctrl("t").into()],
+    )
+    .unwrap();
+    let manager = manager(&app);
+    let tree = &app.context.tree;
+    assert_eq!(
+        (
+            tree.geometry(manager.right).visible.get(),
+            tree.geometry(manager.directory_tree).visible.get()
+        ),
+        (true, false)
+    );
+    assert_eq!(manager.tree_replaces.get(), None);
+    // The tree had it; the panel gets it.
+    assert_eq!(tree.focused(), Some(manager.right));
+}
+
+#[test]
+fn the_tree_follows_the_active_panel() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    let id = shell(&app).manager;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            ctrl("t").into(),
+            // The panel goes into alpha.
+            key("down").into(),
+            key("enter").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let manager = tree.get::<Manager>(id).unwrap();
+                let view = tree.get::<DirectoryTree>(manager.directory_tree).unwrap();
+                probe.lock().unwrap().push(view.selected_path.get());
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some(root.join("alpha"))]);
+}
+
+/// The tree opens the branches *above* the panel's directory, not its own:
+/// "+" opens it, and Down reaches its first subdirectory.
+#[test]
+fn enter_in_the_tree_sends_the_panel_there_now() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            ctrl("t").into(),
+            key("tab").into(),
+            letter_key('+').into(),
+            key("down").into(),
+            key("enter").into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+}
+
+#[test]
+fn a_cursor_at_rest_in_the_tree_takes_the_panel_with_it() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    manager(&app)
+        .locate_delay
+        .set(std::time::Duration::from_millis(10));
+    navkit::testing::run_app_settling(
+        &mut app,
+        vec![
+            ctrl("t").into(),
+            key("tab").into(),
+            letter_key('+').into(),
+            key("down").into(),
+            Action::call(|_| {}),
+        ],
+        std::time::Duration::from_millis(100),
+    )
+    .unwrap();
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+}
+
+#[test]
+fn the_tree_menu_entry_is_ctrl_t_and_is_enabled() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Manager", "Directory tree"]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe.lock().unwrap().push((
+                key_caption(tree, item, Some(left)),
+                tree.command_enabled_from(command, Some(left)),
+            ));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("Ctrl-T".to_string(), true)]);
 }

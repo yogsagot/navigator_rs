@@ -4,18 +4,24 @@
 //! geometry and the keys; what is left here is the logic -- what the commands
 //! do, which panel is active, and where the panels open.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
 use navkit::application::Waker;
 use navkit::commands::Binding;
 use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
-use navkit::reactive::Computed;
+use navkit::reactive::{Computed, Reactive, untracked};
+use navkit::timers::Repeat;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
 
-use crate::commands::{MakeDirectory, Rescan, SwitchPanel};
+use crate::commands::{MakeDirectory, Rescan, SwitchPanel, ToggleTree};
+use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::Panel;
 use crate::widgets::panel::panel::error_text;
@@ -31,7 +37,7 @@ mod manager_nml {
     include!(concat!(env!("OUT_DIR"), "/widgets/manager/manager_nml.rs"));
 }
 
-pub use manager_nml::ManagerMarkup;
+pub use manager_nml::{ManagerEvents, ManagerMarkup};
 
 /// The file manager: two panels, in a window on the desktop.
 pub struct Manager {
@@ -40,8 +46,18 @@ pub struct Manager {
     ///
     /// The right one only when it actually holds the focus, so that a
     /// window with the focus somewhere else entirely -- in the console, in a
-    /// dialog -- still answers "the left one" rather than guessing.
+    /// dialog -- still answers "the left one" rather than guessing.  While
+    /// the tree stands in for one panel, the other is the active one whether
+    /// or not it holds the keyboard: it is the one the tree steers.
     pub active_panel: Computed<WidgetId>,
+    /// The panel the directory tree stands in for, or `None` while there is
+    /// no tree.  Reactive, so `active_panel` and the follow effects move with
+    /// it.
+    pub tree_replaces: Reactive<Option<WidgetId>>,
+    /// How long the tree's cursor has to rest before the panel follows it:
+    /// [`Manager::LOCATE_DELAY`] unless a test shortens it, as Python's
+    /// monkeypatches the class attribute.
+    pub locate_delay: Reactive<Duration>,
 }
 
 impl std::ops::Deref for Manager {
@@ -53,6 +69,9 @@ impl std::ops::Deref for Manager {
 }
 
 impl Manager {
+    /// DOS Navigator's thirty ticks of the 18.2 Hz timer (`NeedLocated`).
+    pub const LOCATE_DELAY: Duration = Duration::from_millis(1648);
+
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
         tree.insert_building(frame, Manager::build)
     }
@@ -86,22 +105,39 @@ impl Manager {
         let markup = ManagerMarkup::build(tree, id, base);
         let (left, right) = (markup.left, markup.right);
         let right_geometry = tree.geometry(right);
-        let active_panel = Computed::new(move || {
-            if right_geometry.is_focused() {
-                right
-            } else {
-                left
-            }
+        let tree_replaces = Reactive::new(None).named("Manager.tree_replaces");
+        let active_panel = Computed::new(move || match tree_replaces.get() {
+            Some(replaced) if replaced == left => right,
+            Some(_) => left,
+            None if right_geometry.is_focused() => right,
+            None => left,
         })
         .named("Manager.active_panel");
+        tree.geometry(markup.directory_tree).visible.set(false);
         Manager {
             markup,
             active_panel,
+            tree_replaces,
+            locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
         }
     }
 
-    /// Move the keyboard to the other panel.
+    /// The path cell of panel `panel`.
+    fn path_of(tree: &Tree, panel: WidgetId) -> Reactive<PathBuf> {
+        tree.get::<Panel>(panel).expect("a Panel").path
+    }
+
+    /// Move the keyboard to the other panel, or between panel and tree.
     pub fn switch_panel(&self, tree: &Tree) {
+        if self.tree_replaces.get_untracked().is_some() {
+            let target = if tree.geometry(self.directory_tree).is_focused() {
+                self.active_panel.get_untracked()
+            } else {
+                self.directory_tree
+            };
+            tree.focus(target);
+            return;
+        }
         let other = if self.active_panel.get() == self.left {
             self.right
         } else {
@@ -122,9 +158,15 @@ impl Manager {
         if event.downcast_ref::<SwitchPanel>().is_some() {
             self.switch_panel(tree);
         } else if event.downcast_ref::<Rescan>().is_some() {
-            if let Some(panel) = tree.get::<Panel>(panel) {
+            if tree.geometry(self.directory_tree).is_focused() {
+                if let Some(directory) = tree.get::<DirectoryTree>(self.directory_tree) {
+                    directory.reload();
+                }
+            } else if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.reload();
             }
+        } else if event.downcast_ref::<ToggleTree>().is_some() {
+            self.toggle_tree(tree);
         } else if event.downcast_ref::<MakeDirectory>().is_some() {
             // **Started, not awaited.**  A handler that waits for a dialog
             // holds the event queue's only consumer, so the dialog is never
@@ -138,6 +180,137 @@ impl Manager {
             }
         } else {
             return false;
+        }
+        true
+    }
+}
+
+impl Manager {
+    // -- the directory tree -------------------------------------------------
+
+    /// Ctrl+T: `SwitchView(dtTree)`.
+    ///
+    /// The **passive** panel gives way to the tree, in its place, and the
+    /// keyboard stays with the active one.  The second Ctrl+T puts the panel
+    /// back -- and gives it the keyboard if the tree had it, as the original
+    /// re-selected the panel it restored.
+    pub fn toggle_tree(&self, tree: &mut Tree) {
+        let directory = self.directory_tree;
+        match self.tree_replaces.get_untracked() {
+            None => {
+                let active = self.active_panel.get_untracked();
+                let passive = if active == self.left {
+                    self.right
+                } else {
+                    self.left
+                };
+                let index = tree
+                    .children(self.panels)
+                    .iter()
+                    .filter(|&&child| child != directory)
+                    .position(|&child| child == passive)
+                    .expect("the passive panel is in the row");
+                tree.place_child(self.panels, directory, index);
+                let path = Manager::path_of(tree, active).get_untracked();
+                if let Some(view) = tree.get::<DirectoryTree>(directory) {
+                    view.show(&path);
+                }
+                tree.geometry(passive).visible.set(false);
+                tree.geometry(directory).visible.set(true);
+                self.tree_replaces.set(Some(passive));
+            }
+            Some(replaced) => {
+                let had_keys = tree.geometry(directory).is_focused();
+                tree.geometry(directory).visible.set(false);
+                tree.geometry(replaced).visible.set(true);
+                self.tree_replaces.set(None);
+                if had_keys {
+                    tree.focus(replaced);
+                }
+            }
+        }
+        tree.invalidate();
+    }
+
+    /// The tree's two follow rules, as effects: Python's `_tree_follows_panel`
+    /// and `_panel_follows_tree`.
+    fn follow_effects(&self, id: WidgetId, tree: &mut Tree) {
+        let (left, directory) = (self.left, self.directory_tree);
+        let (left_path, right_path) = (
+            Manager::path_of(tree, self.left),
+            Manager::path_of(tree, self.right),
+        );
+        let path_of = move |panel: WidgetId| if panel == left { left_path } else { right_path };
+        let view = tree
+            .get::<DirectoryTree>(directory)
+            .expect("a DirectoryTree");
+        let (cells, selected_path) = (view.view.cells(), view.selected_path);
+        let tree_geometry = tree.geometry(directory);
+        let (replaces, active, delay) = (self.tree_replaces, self.active_panel, self.locate_delay);
+
+        // The tree's cursor goes wherever the active panel goes: `cmChangeTree`.
+        tree.effect(id, move || {
+            if replaces.get().is_none() {
+                return;
+            }
+            let path = path_of(active.get()).get();
+            untracked(|| {
+                if !DirectoryTree::shows(selected_path.get(), &path) {
+                    DirectoryTree::show_in(cells, &path);
+                }
+            });
+        })
+        .named("Manager.tree_follows_panel");
+
+        // A cursor at rest in a focused tree takes the panel with it: DOS
+        // Navigator's `NeedLocated`.  Every move restarts the wait, and the
+        // panel moves only once the cursor has stayed put for the delay.
+        // The wait is a repeat that cancels itself on its first tick, since
+        // an effect holds no tree to spawn a task from, and a repeat
+        // registry is a handle it can hold.
+        let repeats = tree.repeats();
+        let pending: Rc<RefCell<Option<Repeat>>> = Rc::new(RefCell::new(None));
+        tree.effect(id, move || {
+            let (path, focused) = (selected_path.get(), tree_geometry.is_focused());
+            untracked(|| {
+                if let Some(waiting) = pending.borrow_mut().take() {
+                    waiting.cancel();
+                }
+                let Some(path) = path else { return };
+                if replaces.get().is_none() || !focused || !repeats.is_running() {
+                    return;
+                }
+                let slot = pending.clone();
+                let repeat = repeats.call_every(delay.get(), move |_tree| {
+                    if let Some(me) = slot.borrow_mut().take() {
+                        me.cancel();
+                    }
+                    if tree_geometry.is_focused()
+                        && selected_path.get_untracked().as_ref() == Some(&path)
+                    {
+                        path_of(active.get_untracked()).set(path.clone());
+                    }
+                    Box::pin(async {})
+                });
+                *pending.borrow_mut() = Some(repeat);
+            });
+        })
+        .named("Manager.panel_follows_tree");
+    }
+}
+
+impl ManagerEvents for Manager {
+    /// Enter in the tree: the panel goes there now, not after the pause.
+    ///
+    /// Named by the generator's `on_<id>_<event>` convention.
+    async fn on_directory_tree_chosen(
+        &mut self,
+        _id: WidgetId,
+        tree: &mut Tree,
+        event: &ChosenEvent,
+    ) -> bool {
+        if let Some(path) = event.node.data::<PathBuf>() {
+            Manager::path_of(tree, self.active_panel.get_untracked()).set(path);
         }
         true
     }
@@ -194,6 +367,7 @@ impl Widget for Manager {
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         self.markup.base.mounted(id, tree);
+        self.follow_effects(id, tree);
     }
 
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
@@ -263,6 +437,7 @@ impl Widget for Manager {
             EventType::of::<SwitchPanel>(),
             EventType::of::<Rescan>(),
             EventType::of::<MakeDirectory>(),
+            EventType::of::<ToggleTree>(),
         ]
     }
 
