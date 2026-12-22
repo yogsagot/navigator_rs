@@ -38,17 +38,18 @@ const SHIPPED: [&str; 6] = [
 ];
 
 /// One file of a shipped component, `button.nml` being
-/// `navml/src/widgets/button/button.nml`.
+/// `navml/src/widgets/dialog/button/button.nml`.
 ///
 /// A component is a directory whose files repeat its name, so the paths in
 /// here go through this rather than being spelled out.
 fn widget(name: &str) -> PathBuf {
     let stem = name.split('.').next().unwrap();
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let widgets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../navml/src/widgets")
         .canonicalize()
-        .unwrap()
-        .join(stem)
+        .unwrap();
+    component_directory(&widgets, stem)
+        .unwrap_or_else(|| panic!("no component {stem}"))
         .join(name)
 }
 
@@ -229,20 +230,20 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     assert_eq!(
         modules,
         [
-            ["crate::widgets::button"],
+            ["crate::widgets::dialog::button"],
             ["crate::widgets::layout::horizontal_layout"],
-            ["crate::widgets::static_text"],
-            ["crate::widgets::modal"]
+            ["crate::widgets::dialog::static_text"],
+            ["crate::widgets::dialog::modal"]
         ]
     );
     let sources: Vec<&str> = lines.iter().map(|line| line.source.as_str()).collect();
     assert_eq!(
         sources,
         [
-            "use crate::widgets::button::Button;",
+            "use crate::widgets::dialog::button::Button;",
             "use crate::widgets::layout::horizontal_layout::HorizontalLayout;",
-            "use crate::widgets::static_text::StaticText;",
-            "use crate::widgets::modal::Modal;"
+            "use crate::widgets::dialog::static_text::StaticText;",
+            "use crate::widgets::dialog::modal::Modal;"
         ]
     );
 }
@@ -256,16 +257,16 @@ fn an_import_is_read_with_rusts_own_grammar() {
         "use navkit;\n\
          use std::path::Path as P;\n\
          use crate::widgets::{self, label};\n\
-         use crate::widgets::label::{Label, Spacer};\n\
+         use crate::widgets::dialog::label::{Label, Spacer};\n\
          use navkit::reactive::Reactive as _;\n\
          \n\
          Panel:\n",
     );
     let bound: Vec<(String, String)> = document.bound().into_iter().collect();
     let expected: Vec<(String, String)> = [
-        ("Label", "crate::widgets::label"),
+        ("Label", "crate::widgets::dialog::label"),
         ("P", "std::path"),
-        ("Spacer", "crate::widgets::label"),
+        ("Spacer", "crate::widgets::dialog::label"),
         ("label", "crate::widgets"),
         ("navkit", ""),
         ("widgets", "crate::widgets"),
@@ -274,7 +275,10 @@ fn an_import_is_read_with_rusts_own_grammar() {
     .map(|(name, module)| (name.to_string(), module.to_string()))
     .collect();
     assert_eq!(bound, expected);
-    assert_eq!(document.imports[3].modules, ["crate::widgets::label"]);
+    assert_eq!(
+        document.imports[3].modules,
+        ["crate::widgets::dialog::label"]
+    );
     assert_eq!(document.imports[2].modules, ["crate", "crate::widgets"]);
     assert_eq!(document.imports[0].modules, ["navkit"]);
     assert!(document.imports[4].names.is_empty());
@@ -888,4 +892,32 @@ fn a_declared_property_value_has_to_be_an_expression() {
         2,
         "cannot read the value of 'count'",
     );
+}
+
+/// The directory of the component named `stem` under `widgets`, at any depth:
+/// a component may sit in a group directory (`dialog/button`), so it is found
+/// by name rather than by a fixed depth -- the directory of that name holding
+/// a file of that name, since `dialog/` is a group and `dialog/dialog/` the
+/// component.
+fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::path::PathBuf> {
+    let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(widgets)
+        .ok()?
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    entries.sort();
+    entries
+        .iter()
+        .find(|path| {
+            path.ends_with(stem)
+                && [".rs", ".nml"]
+                    .iter()
+                    .any(|suffix| path.join(format!("{stem}{suffix}")).exists())
+        })
+        .cloned()
+        .or_else(|| {
+            entries
+                .iter()
+                .find_map(|path| component_directory(path, stem))
+        })
 }

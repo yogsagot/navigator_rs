@@ -11,14 +11,14 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Style, Tree, Widget, WidgetId};
 
 use crate::component::Component;
-use crate::widgets::control::parse_shortcut;
+use crate::widgets::dialog::control::parse_shortcut;
 
 /// The markup half, generated from `static_text.nml`, in its own module; see
 /// `button.rs`.
 mod static_text_nml {
     include!(concat!(
         env!("OUT_DIR"),
-        "/widgets/static_text/static_text_nml.rs"
+        "/widgets/dialog/static_text/static_text_nml.rs"
     ));
 }
 

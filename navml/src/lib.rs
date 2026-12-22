@@ -12,7 +12,7 @@
 //! | markup only | `field.nml`                | generated whole: `FieldMarkup` and `Field`       |
 //! | both        | `button.nml`, `button.rs`  | `button.rs`'s `Button`, embedding `ButtonMarkup` |
 //!
-//! Each component's files sit in a directory of its own, `widgets/button/`,
+//! Each component's files sit in a directory of its own, `widgets/dialog/button/`,
 //! beside a `mod.rs` that re-exports the type -- see [`widgets`].
 //!
 //! The build script runs [`navml_build`] over every `.nml` under `src`, and

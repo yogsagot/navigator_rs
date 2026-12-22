@@ -1,7 +1,7 @@
-use crate::widgets::button::Button;
+use crate::widgets::dialog::button::Button;
 use crate::widgets::layout::horizontal_layout::HorizontalLayout;
-use crate::widgets::static_text::StaticText;
-use crate::widgets::modal::Modal;
+use crate::widgets::dialog::static_text::StaticText;
+use crate::widgets::dialog::modal::Modal;
 
 #: A modal window with an OK and a Cancel, and an answer.
 #:

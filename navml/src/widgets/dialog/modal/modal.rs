@@ -38,10 +38,13 @@ use navkit::widget::{BORDER, Geometry};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
 use crate::component::Component;
-use crate::widgets::control::ActivateEvent;
+use crate::widgets::dialog::control::ActivateEvent;
 
 mod modal_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/modal/modal_nml.rs"));
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/dialog/modal/modal_nml.rs"
+    ));
 }
 
 pub use modal_nml::ModalMarkup;

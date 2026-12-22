@@ -23,8 +23,8 @@ use navkit::{
     Application, Event, Frame, Hooks, KeyEvent, MouseClickEvent, ScreenBuffer, Surface, Tree,
     Widget, WidgetId,
 };
-use navml::widgets::input_line::InputLine;
-use navml::widgets::scroll_bar::ScrollBar;
+use navml::widgets::dialog::input_line::InputLine;
+use navml::widgets::dialog::scroll_bar::ScrollBar;
 use navml::widgets::timer::{Timer, TimerEvent};
 use tempfile::TempDir;
 

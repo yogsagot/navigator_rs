@@ -1,5 +1,5 @@
-use navml::widgets::dialog::Dialog;
-use navml::widgets::field::Field;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
 
 #: F7: make a directory in the active panel.
 #:

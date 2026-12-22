@@ -25,7 +25,7 @@ use crate::component::Component;
 mod scroll_bar_nml {
     include!(concat!(
         env!("OUT_DIR"),
-        "/widgets/scroll_bar/scroll_bar_nml.rs"
+        "/widgets/dialog/scroll_bar/scroll_bar_nml.rs"
     ));
 }
 

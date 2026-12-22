@@ -1,4 +1,4 @@
-use navml::widgets::button::Button;
+use navml::widgets::dialog::button::Button;
 
 #: Markup alone, derived from a component with two halves: everything it does
 #: not say is its base's.

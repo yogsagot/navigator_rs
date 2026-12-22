@@ -30,13 +30,13 @@ use navkit::widget::{CARET, Geometry};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::component::Component;
-use crate::widgets::control::{ActivateEvent, Control};
-use crate::widgets::scroll_bar;
+use crate::widgets::dialog::control::{ActivateEvent, Control};
+use crate::widgets::dialog::scroll_bar;
 
 mod input_line_nml {
     include!(concat!(
         env!("OUT_DIR"),
-        "/widgets/input_line/input_line_nml.rs"
+        "/widgets/dialog/input_line/input_line_nml.rs"
     ));
 }
 

@@ -314,7 +314,7 @@ impl Resolver {
         // the component directory whose `mod.rs` only re-exports -- so a flat
         // `button.nml` beside `button/` is stale (an untracked copy, or one a
         // move left behind), and reading it would resolve every
-        // `use crate::widgets::button::Button` against markup from before the
+        // `use crate::widgets::dialog::button::Button` against markup from before the
         // move, with no error.  Such a module's markup is looked for inside
         // the directory, as `mod.nml`, which no document is named; the
         // re-export is then followed to the real one.
@@ -420,7 +420,7 @@ impl Resolver {
         if markup.exists() {
             return Some(markup);
         }
-        // A re-export, `pub use button::Button;` in `widgets/button/mod.rs`
+        // A re-export, `pub use button::Button;` in `widgets/dialog/button/mod.rs`
         // or `widgets/mod.rs`: one
         // step, which is what a build needs to order the documents.
         let source = sources.iter().find(|path| path.exists())?;

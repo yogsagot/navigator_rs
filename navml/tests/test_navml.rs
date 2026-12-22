@@ -28,12 +28,12 @@ use navkit::testing::awaited;
 use navkit::{Container, Frame, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId, handled};
 use navml::component::Component;
 use navml::parser::imports_of;
-use navml::widgets::button::ButtonMarkup;
-use navml::widgets::button::ClickEvent;
-use navml::widgets::dialog::{DialogEvents, DialogMarkup};
-use navml::widgets::field::FieldMarkup;
-use navml::widgets::label::LabelMarkup;
-use navml::widgets::modal::ModalMarkup;
+use navml::widgets::dialog::button::ButtonMarkup;
+use navml::widgets::dialog::button::ClickEvent;
+use navml::widgets::dialog::dialog::{DialogEvents, DialogMarkup};
+use navml::widgets::dialog::field::FieldMarkup;
+use navml::widgets::dialog::label::LabelMarkup;
+use navml::widgets::dialog::modal::ModalMarkup;
 use navml::widgets::window::WindowMarkup;
 use navml::widgets::{
     Button, Control, Dialog, Field, InputLine, Label, Modal, Spacer, StaticText, Window,
@@ -234,17 +234,19 @@ const MARKUP_HALVES: [&str; 10] = [
 /// `OUT_DIR`, at the same relative path.
 ///
 /// A component is a directory whose files repeat its name, so every path in
-/// here goes through this rather than being spelled out -- the next layout
-/// question then has one place to answer.
+/// here goes through this rather than being spelled out.  A component may sit
+/// in a group directory, so it is found by name rather than by a fixed depth;
+/// the generated half lands at the same relative path in `OUT_DIR`.
 fn shipped(stem: &str, suffix: &str) -> std::path::PathBuf {
-    let base = if suffix == "_nml.rs" {
-        std::path::PathBuf::from(env!("OUT_DIR"))
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let directory = component_directory(&source.join("widgets"), stem)
+        .unwrap_or_else(|| panic!("no component {stem}"));
+    let directory = if suffix == "_nml.rs" {
+        std::path::Path::new(env!("OUT_DIR")).join(directory.strip_prefix(&source).unwrap())
     } else {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+        directory
     };
-    base.join("widgets")
-        .join(stem)
-        .join(format!("{stem}{suffix}"))
+    directory.join(format!("{stem}{suffix}"))
 }
 
 /// The text of [`shipped`]`(stem, suffix)`.
@@ -339,21 +341,26 @@ fn every_markup_line_reference_points_at_a_real_line() {
 fn every_document_is_generated_at_build_time() {
     let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets");
     let out = std::path::Path::new(env!("OUT_DIR")).join("widgets");
-    // One level down: a component is a directory.
-    let stems = |directory: &std::path::Path, suffix: &str| {
-        let mut found: Vec<String> = Vec::new();
-        for component in std::fs::read_dir(directory).unwrap() {
-            let component = component.unwrap().path();
-            if !component.is_dir() {
-                continue;
-            }
-            for entry in std::fs::read_dir(&component).unwrap() {
-                let name = entry.unwrap().file_name().into_string().unwrap();
-                if let Some(stem) = name.strip_suffix(suffix) {
-                    found.push(stem.to_string());
-                }
+    // Any depth: a component is a directory, and it may sit in a group.
+    fn walk(directory: &std::path::Path, suffix: &str, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, suffix, found);
+            } else if let Some(stem) = path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .strip_suffix(suffix)
+            {
+                found.push(stem.to_string());
             }
         }
+    }
+    let stems = |directory: &std::path::Path, suffix: &str| {
+        let mut found: Vec<String> = Vec::new();
+        walk(directory, suffix, &mut found);
         found.sort();
         found
     };
@@ -776,4 +783,32 @@ fn a_widget_markup_constructs_needs_nothing_but_the_tree_and_a_frame() {
     for id in ids {
         assert!(!tree.geometry(id).type_names().is_empty());
     }
+}
+
+/// The directory of the component named `stem` under `widgets`, at any depth:
+/// a component may sit in a group directory (`dialog/button`), so it is found
+/// by name rather than by a fixed depth -- the directory of that name holding
+/// a file of that name, since `dialog/` is a group and `dialog/dialog/` the
+/// component.
+fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::path::PathBuf> {
+    let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(widgets)
+        .ok()?
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    entries.sort();
+    entries
+        .iter()
+        .find(|path| {
+            path.ends_with(stem)
+                && [".rs", ".nml"]
+                    .iter()
+                    .any(|suffix| path.join(format!("{stem}{suffix}")).exists())
+        })
+        .cloned()
+        .or_else(|| {
+            entries
+                .iter()
+                .find_map(|path| component_directory(path, stem))
+        })
 }

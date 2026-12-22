@@ -12,8 +12,8 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId};
 use navml::component::Component;
-use navml::widgets::dialog::{Answer, Dialog};
-use navml::widgets::field::Field;
+use navml::widgets::dialog::dialog::{Answer, Dialog};
+use navml::widgets::dialog::field::Field;
 
 #[allow(dead_code)]
 mod mkdir_dialog_nml {

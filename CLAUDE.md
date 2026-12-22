@@ -170,7 +170,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   would swallow what the generator writes after the value on its line. Anything subtler is rustc's, at the cited line.
 - navml's two halves (Python's import hook, `navml/_merge.py`, rebases the hand-written class onto the generated
   one) are joined by **composition**: the generated `<name>_nml.rs`, `include!`d as its own module (`mod button_nml`
-  inside `widgets/button/button.rs`, re-exporting `ButtonMarkup`), declares
+  inside `widgets/dialog/button/button.rs`, re-exporting `ButtonMarkup`), declares
   `<Name>Markup` -- the declared properties, child ids, the component's `Geometry`, `TYPE_NAMES`, a `build(tree, id,
   geometry)` that makes and binds the children under `id`, and implements `navml::component::Component` (Python's
   shared base class `navml/component.py`: `SOURCE`, the `.nml` it came from, and the size-only `layout`, which does
@@ -181,11 +181,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   until a path is set). The hand-written `<name>.rs` owns
   `struct <Name> { markup: <Name>Markup, .. }`, `Deref`s to it, implements `Widget` (delegating `layout`, returning
   `TYPE_NAMES`), and calls `build` first, so ids are live from its next line. Markup only: the generated file also
-  emits the component (`field`, an inline module in `widgets/field/mod.rs`). Rust only: a plain `Widget` (`spacer`). A
+  emits the component (`field`, an inline module in `widgets/dialog/field/mod.rs`). Rust only: a plain `Widget` (`spacer`). A
   derived component's markup part embeds the base *component* (`DialogMarkup { base: Modal, .. }`), so the
   base's tree is built first and `TYPE_NAMES` lists both; inherited behaviour is called through `base` explicitly.
   Components are made with `Tree::insert_building` (the node exists, widget-less, while `build` runs). Every component
-  offers `insert(tree, frame)`. A document opens with Rust `use` lines (`use crate::widgets::label::Label;`), copied
+  offers `insert(tree, frame)`. A document opens with Rust `use` lines (`use crate::widgets::dialog::label::Label;`), copied
   into the generated module verbatim -- its own module, so they cannot collide with the hand-written half's -- and
   writes a bare `Button:` to extend `Widget`; the generator binds no names of its own (full `::navkit::` paths, where
   Python underscores `_bind`, `_Widget`), so there is no reserved word. Tests check the two halves' imports agree and
@@ -196,7 +196,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   component (in the root block it is refused: nothing outside the document can be read while it is built). Every
   component offers `build(tree, id, geometry)` -- a derived markup-only one calls its base's -- and `insert(tree,
   frame)`; `Button::with_text` sets the text after. The shapes: `Spacer` and `Control` Rust only, `Field` markup only and derived from the Rust-only `HorizontalLayout` (`pub mod
-  field { include!(..) }` in `widgets/field/mod.rs`), `StaticText`/`Modal`/`Window`/`ScrollBar` both, `Dialog` both and
+  field { include!(..) }` in `widgets/dialog/field/mod.rs`), `StaticText`/`Modal`/`Window`/`ScrollBar` both, `Dialog` both and
   derived from `Modal`, `Manager` (nav) both and derived from `Window`, `Desktop` Rust only, `Label`/`Button`/`InputLine`/`ListViewer` both and derived from the Rust-only `Control`
   (`Label(Control):`; Label's hand-written `build` calls `Control::build_accepting(.., false)`, since
   `accepts_focus` is a fact about the kind of control, and each binds `base.shortcut_text` -- Python's overridable
@@ -212,14 +212,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   markup-only component derived from another delegates every `Widget` method and `base()` to it. A test checks every
   `.nml` under `src/widgets` is generated into `OUT_DIR` and nothing generated is checked in; the crate package carries
   the `.nml` files, which its build script reads.
-- **A component is a directory** (Python's `09cfcb6d0`), in navml and in nav alike: `widgets/button/` holds
+- **A component is a directory** (Python's `09cfcb6d0`), in navml and in nav alike: `widgets/dialog/button/` holds
   `button.nml`, `button.rs` and a `mod.rs` that is a doc line, `#[allow(clippy::module_inception)] pub mod button;` and
   a `pub use` of what the component publishes (`Button`, `ButtonMarkup`, `ClickEvent`), so every `use
-  crate::widgets::button::Button` line is unchanged. The files repeat the directory's name (everything navml prints is
+  crate::widgets::dialog::button::Button` line names the directory. The files repeat the directory's name (everything navml prints is
   a bare filename), so the inner module repeats it too, which is what `module_inception` is allowed for. Every
   component gets one, Rust-only ones included. The generated half lands at the same relative path,
-  `OUT_DIR/widgets/button/button_nml.rs`, and event types are spelled where they are declared
-  (`crate::widgets::button::button::ClickEvent`), so the inner module is `pub`. The resolver needed no new rule to
+  `OUT_DIR/widgets/dialog/button/button_nml.rs`, and event types are spelled where they are declared
+  (`crate::widgets::dialog::button::button::ClickEvent`), so the inner module is `pub`. The resolver needed no new rule to
   follow `mod.rs`'s re-export (ordering included), but it **never reads a flat `button.nml` beside a `button/mod.rs`**:
   that file is stale, and Python's finder likewise refuses to claim a package. Python's `register` walk and its
   `_forget` eviction have no counterpart (one `Root` covers every depth; a `Resolver` lives for one build). The flat
@@ -237,7 +237,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   refuses one whose `<a>` is no id, so a method that is not one is named otherwise (`Modal::shortcut_key`). An
   explicit `on_click: root.show_info(event).await` line suppresses that child's stub; `root` is the taken component
   and the generated handler returns true. The event's type is spelled as a full path beside the component that
-  declares it (`crate::widgets::button::ClickEvent`), learnt by reading that component's `fn emits`. A markup-only
+  declares it (`crate::widgets::dialog::button::ClickEvent`), learnt by reading that component's `fn emits`. A markup-only
   component's stubs are implemented by the generated `impl <Name>Events for <Name> {}`.
 - Packaging (Python's PyPI step, here crates.io): the `nav` package is **`navigator-fm`** -- plain `navigator` is taken
   on crates.io as it was on PyPI -- while its directory stays `navigator/` and its binary `nav`. `navkit` and `navml` are
@@ -383,6 +383,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (`button_row` gone), Manager's panels in a `panels` row, and `Shell(DockLayout)` (bars docked, the clock `dock:
   none`, console and desktop both `fill`), whose hand-written half delegates `layout`/`mounted`/`children_changed`
   to its base and keeps its own fill.
+- Groups (Python's `ecd4ddc53`): a directory under `widgets/` holding no file of its own name is a **group** of
+  components, and its `mod.rs` declares them and re-exports none. navml has two: `layout/` and `dialog/` (the Colors
+  dialog's *Dialogs* group -- every control a dialog is made of, beside `Modal`, and `Dialog` itself at
+  `dialog/dialog/`); `desktop`, `spacer`, `timer` and `window` stay at the top. `navml::widgets::X` re-exports every
+  component wherever it sits. Tests find a shipped file by the component's name at any depth (`component_directory`:
+  the directory of that name holding a file of that name, as Python's `rglob`), and the directory tests recurse into a
+  group. **`generate_directory` prunes its `out`**: Python's halves are checked in and moved with their markup, while
+  `OUT_DIR` outlives a move, so a call removes every `*_nml.rs` under its `out` that starts with
+  `generator::MARKER` and that it did not write this time, and the directories that leaves empty; never a foreign
+  file, and never inside a nested directory another call marked as its own `out` (`build::OUT_MARKER`,
+  `.navml-out`: navml generates its fixtures into `out/tests`).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -394,8 +405,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `bbf6e48d4` "Layouts". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
-root, and `cargo test` always runs a package's tests from that package's directory.) Next: `ecd4ddc53` "Widget gruoping".
+Last ported Python commit: `ecd4ddc53` "Widget gruoping". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
+root, and `cargo test` always runs a package's tests from that package's directory.) Next: `026ab9eac` ":not() and :hover styles".
 
 ## Commands
 

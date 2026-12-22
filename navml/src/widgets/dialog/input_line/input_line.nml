@@ -1,4 +1,4 @@
-use crate::widgets::control::Control;
+use crate::widgets::dialog::control::Control;
 
 #: One line of editable text, with a caret.
 #:

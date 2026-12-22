@@ -10,13 +10,13 @@ use std::path::PathBuf;
 use navml_build::source::{FieldKind, SourceFile};
 
 /// One file of a shipped component, `button.rs` being
-/// `navml/src/widgets/button/button.rs`: a component is a directory whose
+/// `navml/src/widgets/dialog/button/button.rs`: a component is a directory whose
 /// files repeat its name.
 fn widget(name: &str) -> PathBuf {
     let stem = name.split('.').next().unwrap();
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../navml/src/widgets")
-        .join(stem)
+    let widgets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../navml/src/widgets");
+    component_directory(&widgets, stem)
+        .unwrap_or_else(|| panic!("no component {stem}"))
         .join(name)
 }
 
@@ -176,4 +176,32 @@ fn a_broken_file_is_refused_with_its_line() {
     std::fs::write(&path, "struct A {\n    x: \"unterminated\n").unwrap();
     let error = SourceFile::read(&path).unwrap_err();
     assert_eq!(error.to_string(), "widget.rs:2: a string that never closes");
+}
+
+/// The directory of the component named `stem` under `widgets`, at any depth:
+/// a component may sit in a group directory (`dialog/button`), so it is found
+/// by name rather than by a fixed depth -- the directory of that name holding
+/// a file of that name, since `dialog/` is a group and `dialog/dialog/` the
+/// component.
+fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::path::PathBuf> {
+    let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(widgets)
+        .ok()?
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    entries.sort();
+    entries
+        .iter()
+        .find(|path| {
+            path.ends_with(stem)
+                && [".rs", ".nml"]
+                    .iter()
+                    .any(|suffix| path.join(format!("{stem}{suffix}")).exists())
+        })
+        .cloned()
+        .or_else(|| {
+            entries
+                .iter()
+                .find_map(|path| component_directory(path, stem))
+        })
 }

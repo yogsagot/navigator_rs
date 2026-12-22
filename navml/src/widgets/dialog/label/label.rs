@@ -17,13 +17,16 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::component::Component;
-use crate::widgets::control::{ActivateEvent, Control, parse_shortcut};
-use crate::widgets::static_text::draw_caption;
+use crate::widgets::dialog::control::{ActivateEvent, Control, parse_shortcut};
+use crate::widgets::dialog::static_text::draw_caption;
 
 /// The markup half, generated from `label.nml`, in its own module; see
 /// `button.rs`.
 mod label_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/label/label_nml.rs"));
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/dialog/label/label_nml.rs"
+    ));
 }
 
 pub use label_nml::LabelMarkup;

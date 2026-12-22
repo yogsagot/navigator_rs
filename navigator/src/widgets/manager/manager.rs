@@ -11,7 +11,7 @@ use navkit::events::{DoubleClickEvent, MouseClickEvent};
 use navkit::reactive::Computed;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
-use navml::widgets::dialog::Dialog;
+use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::window::Window;
 
 use crate::widgets::mkdir_dialog::MkdirDialog;

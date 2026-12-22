@@ -1,5 +1,5 @@
-use navml::widgets::label::Label;
-use navml::widgets::static_text::StaticText;
+use navml::widgets::dialog::label::Label;
+use navml::widgets::dialog::static_text::StaticText;
 
 #: Every kind of declaration a root block can make, generated and run.
 Panel:

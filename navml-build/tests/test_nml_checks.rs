@@ -16,7 +16,8 @@ use navml_build::checks::check;
 use navml_build::parser::parse_file;
 use navml_build::resolve::{Resolved, Resolver, Root};
 
-const PRELUDE: &str = "use navml::widgets::button::Button;\nuse navml::widgets::label::Label;\n\n";
+const PRELUDE: &str =
+    "use navml::widgets::dialog::button::Button;\nuse navml::widgets::dialog::label::Label;\n\n";
 
 /// A crate directory to write documents into.
 struct Crate {

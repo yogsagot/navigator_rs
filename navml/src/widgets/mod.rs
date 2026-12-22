@@ -2,14 +2,18 @@
 //!
 //! Every directory in here is a component, in one of the three shapes the
 //! crate documentation describes -- its files sit inside it and its `mod.rs`
-//! re-exports the type.  The re-exports below are the ordinary way in --
-//! `navml::widgets::Button` -- and they also mean the shape a component
-//! happens to be written in never reaches the call site.
+//! re-exports the type -- or a **group** of them: `dialog/` (the Colors
+//! dialog's *Dialogs* group: every control a dialog is made of, beside
+//! `Modal` and `Dialog` themselves) and `layout/`.  A group's `mod.rs`
+//! declares its components and re-exports none of them.  The re-exports below
+//! are the ordinary way in -- `navml::widgets::Button` -- and they also mean
+//! the shape a component happens to be written in, and the group it sits in,
+//! never reach the call site.
 //!
 //! **A component is a directory**: `button/` holds `button.nml`, `button.rs`
 //! and a `mod.rs` that re-exports `Button` (and anything it declares beside it,
-//! `ClickEvent` and `ButtonMarkup`), so a `use crate::widgets::button::Button`
-//! line is unchanged and the files that make one component sit together.  The
+//! `ClickEvent` and `ButtonMarkup`), so a `use crate::widgets::dialog::button::Button`
+//! line names the directory and the files that make one component sit together.  The
 //! files repeat the directory's name, because everything navml prints is a
 //! bare filename (`button.nml:3: ...`), and every component gets a directory,
 //! Rust-only ones included, so gaining a markup half adds files rather than
@@ -18,46 +22,34 @@
 //! since the repetition is the rule.  The flat shape stays legal -- navml-build
 //! requires no directory, and its own tests build flat crates on purpose.
 
-pub mod button;
-pub mod check_boxes;
-pub mod cluster;
-pub mod control;
 pub mod desktop;
 pub mod dialog;
-pub mod field;
-pub mod input_line;
-pub mod label;
 pub mod layout;
-pub mod list_viewer;
-pub mod modal;
-pub mod radio_buttons;
-pub mod scroll_bar;
 pub mod spacer;
-pub mod static_text;
 pub mod timer;
 pub mod window;
 
-pub use button::Button;
-pub use check_boxes::CheckBoxes;
-pub use cluster::Cluster;
-pub use control::Control;
 pub use desktop::Desktop;
-pub use dialog::Dialog;
-pub use field::Field;
-pub use input_line::InputLine;
-pub use label::Label;
+pub use dialog::button::Button;
+pub use dialog::check_boxes::CheckBoxes;
+pub use dialog::cluster::Cluster;
+pub use dialog::control::Control;
+pub use dialog::dialog::Dialog;
+pub use dialog::field::Field;
+pub use dialog::input_line::InputLine;
+pub use dialog::label::Label;
+pub use dialog::list_viewer::ListViewer;
+pub use dialog::modal::Modal;
+pub use dialog::radio_buttons::RadioButtons;
+pub use dialog::scroll_bar::ScrollBar;
+pub use dialog::static_text::StaticText;
 pub use layout::dock_layout::DockLayout;
 pub use layout::grid_layout::GridLayout;
 pub use layout::horizontal_layout::HorizontalLayout;
 pub use layout::layout::Layout;
 pub use layout::stack_layout::StackLayout;
 pub use layout::vertical_layout::VerticalLayout;
-pub use list_viewer::ListViewer;
-pub use modal::Modal;
-pub use radio_buttons::RadioButtons;
-pub use scroll_bar::ScrollBar;
 pub use spacer::Spacer;
-pub use static_text::StaticText;
 pub use timer::Timer;
 pub use window::Window;
 
@@ -74,9 +66,9 @@ pub use window::Window;
 /// here.  `border` and `caret`, which a window and an input line re-declare
 /// with other defaults, are navkit's and registered from the start.
 pub fn register_properties() {
-    cluster::LOOK.register();
+    dialog::cluster::LOOK.register();
     layout::BASIS.register();
     layout::GROW.register();
     layout::dock_layout::DOCK.register();
-    scroll_bar::CHARS.register();
+    dialog::scroll_bar::CHARS.register();
 }

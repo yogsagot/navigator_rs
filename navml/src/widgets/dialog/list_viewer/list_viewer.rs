@@ -36,13 +36,13 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
 use crate::component::Component;
-use crate::widgets::control::{ActivateEvent, Control};
-use crate::widgets::scroll_bar::ScrollEvent;
+use crate::widgets::dialog::control::{ActivateEvent, Control};
+use crate::widgets::dialog::scroll_bar::ScrollEvent;
 
 mod list_viewer_nml {
     include!(concat!(
         env!("OUT_DIR"),
-        "/widgets/list_viewer/list_viewer_nml.rs"
+        "/widgets/dialog/list_viewer/list_viewer_nml.rs"
     ));
 }
 

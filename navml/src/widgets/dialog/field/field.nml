@@ -1,11 +1,11 @@
-use crate::widgets::input_line::InputLine;
+use crate::widgets::dialog::input_line::InputLine;
 use crate::widgets::layout::horizontal_layout::HorizontalLayout;
-use crate::widgets::label::Label;
+use crate::widgets::dialog::label::Label;
 
 #: A caption and the line it names, side by side.
 #:
 #: The library's one component written in markup alone: it paints nothing
-#: itself, so it needs no hand-written half, and `navml::widgets::field` is the
+#: itself, so it needs no hand-written half, and `navml::widgets::dialog::field` is the
 #: generated module itself.
 #:
 #: It is also where `alias` and `link` are each worth their existence.

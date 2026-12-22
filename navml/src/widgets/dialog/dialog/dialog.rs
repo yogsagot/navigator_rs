@@ -38,11 +38,14 @@ use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 use tokio::sync::oneshot;
 
 use crate::component::Component;
-use crate::widgets::button::{Button, ClickEvent};
-use crate::widgets::modal::Modal;
+use crate::widgets::dialog::button::{Button, ClickEvent};
+use crate::widgets::dialog::modal::Modal;
 
 mod dialog_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/dialog/dialog_nml.rs"));
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/dialog/dialog/dialog_nml.rs"
+    ));
 }
 
 pub use dialog_nml::{DialogEvents, DialogMarkup};

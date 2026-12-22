@@ -29,10 +29,12 @@ fn navml_source() -> PathBuf {
 /// One file of a shipped component.
 ///
 /// A component is a directory whose files repeat its name, so every path in
-/// here goes through this rather than being spelled out -- the next layout
-/// question then has one place to answer.
+/// here goes through this rather than being spelled out.  A component may sit
+/// in a group directory, so it is found by name rather than by a fixed depth.
 fn shipped(stem: &str, suffix: &str) -> PathBuf {
-    navml_source().join(format!("widgets/{stem}/{stem}{suffix}"))
+    component_directory(&navml_source().join("widgets"), stem)
+        .unwrap_or_else(|| panic!("no component {stem}"))
+        .join(format!("{stem}{suffix}"))
 }
 
 /// Generate one of the documents the repository ships.
@@ -296,7 +298,7 @@ fn a_style_property_is_declared_as_one() {
 #[test]
 fn a_style_property_read_goes_through_the_geometry() {
     let source = generated(
-        "use navml::widgets::label::Label;\n\n\
+        "use navml::widgets::dialog::label::Label;\n\n\
          Panel:\n    style_property icons: auto | none\n\n    Label:\n        text: format!(\"{:?}\", parent.icons)\n",
     );
     assert!(
@@ -308,7 +310,7 @@ fn a_style_property_read_goes_through_the_geometry() {
 #[test]
 fn an_alias_is_the_target_s_cell() {
     let source = generated(
-        "use navml::widgets::label::Label;\n\n\
+        "use navml::widgets::dialog::label::Label;\n\n\
          Panel:\n    alias title: cap.text\n\n    Label:\n        id: cap\n",
     );
     assert!(source.contains("pub title: ::navkit::reactive::Reactive<::std::string::String>,"));
@@ -337,7 +339,7 @@ fn a_style_block_becomes_one_inline_style() {
 #[test]
 fn a_markup_handler_is_one_async_closure_that_consumes() {
     let source = generated(
-        "use navml::widgets::label::Label;\n\n\
+        "use navml::widgets::dialog::label::Label;\n\n\
          Panel:\n    Label:\n        id: cap\n        on_key: self.text = event.key.clone()\n",
     );
     assert!(
@@ -363,7 +365,7 @@ fn a_handler_calling_root_takes_the_component_out_of_the_tree() {
 #[test]
 fn a_compound_assignment_reads_and_writes_the_cell() {
     let source = generated(
-        "use navml::widgets::static_text::StaticText;\n\n\
+        "use navml::widgets::dialog::static_text::StaticText;\n\n\
          Panel:\n    property presses: 0\n\n    StaticText:\n        on_mouse_click: root.presses += 1\n",
     );
     assert!(source.contains("presses.set(presses.get() + (1));"));
@@ -406,4 +408,32 @@ fn the_generator_s_machinery_binds_no_names() {
             assert!(!line.contains("navkit"), "{stem}: {line}");
         }
     }
+}
+
+/// The directory of the component named `stem` under `widgets`, at any depth:
+/// a component may sit in a group directory (`dialog/button`), so it is found
+/// by name rather than by a fixed depth -- the directory of that name holding
+/// a file of that name, since `dialog/` is a group and `dialog/dialog/` the
+/// component.
+fn component_directory(widgets: &std::path::Path, stem: &str) -> Option<std::path::PathBuf> {
+    let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(widgets)
+        .ok()?
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    entries.sort();
+    entries
+        .iter()
+        .find(|path| {
+            path.ends_with(stem)
+                && [".rs", ".nml"]
+                    .iter()
+                    .any(|suffix| path.join(format!("{stem}{suffix}")).exists())
+        })
+        .cloned()
+        .or_else(|| {
+            entries
+                .iter()
+                .find_map(|path| component_directory(path, stem))
+        })
 }

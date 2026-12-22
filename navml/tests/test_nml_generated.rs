@@ -21,7 +21,7 @@ use navkit::stylesheet::{Declarations, Value};
 use navkit::testing::awaited;
 use navkit::{Frame, Tree, WidgetId};
 use navml::component::Component;
-use navml::widgets::button::ClickEvent;
+use navml::widgets::dialog::button::ClickEvent;
 use navml::widgets::{Label, StaticText};
 
 mod panel {

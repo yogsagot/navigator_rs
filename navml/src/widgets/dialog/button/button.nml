@@ -1,5 +1,5 @@
-use crate::widgets::control::Control;
-use crate::widgets::static_text::StaticText;
+use crate::widgets::dialog::control::Control;
+use crate::widgets::dialog::static_text::StaticText;
 
 #: A pressable box with a centred caption.
 #:

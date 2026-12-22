@@ -25,8 +25,8 @@ use navkit::stylesheet::{StyleProperty, Value};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
-use crate::widgets::control::{ActivateEvent, Control, parse_shortcut};
-use crate::widgets::static_text::draw_caption;
+use crate::widgets::dialog::control::{ActivateEvent, Control, parse_shortcut};
+use crate::widgets::dialog::static_text::draw_caption;
 
 /// Which characters the marks are drawn from.
 pub const LOOK: StyleProperty = StyleProperty::keyword("look", DEFAULT_MARKS, &MARK_NAMES);

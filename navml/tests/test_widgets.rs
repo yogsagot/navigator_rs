@@ -22,9 +22,9 @@ use navkit::{
     Application, Container, Frame, Handled, Hooks, KeyEvent, ScreenBuffer, Surface, Tree, Widget,
     WidgetId,
 };
-use navml::widgets::control::parse_shortcut;
-use navml::widgets::dialog::Answer;
-use navml::widgets::static_text::wrapped;
+use navml::widgets::dialog::control::parse_shortcut;
+use navml::widgets::dialog::dialog::Answer;
+use navml::widgets::dialog::static_text::wrapped;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
     Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, HorizontalLayout,
@@ -37,28 +37,28 @@ type Insert = fn(&mut Tree, Frame) -> WidgetId;
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
 const WIDGETS: [(&str, Insert); 23] = [
-    ("button", Button::insert),
-    ("check_boxes", CheckBoxes::insert),
-    ("cluster", Cluster::insert),
-    ("control", Control::insert),
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
-    ("dialog", Dialog::insert),
-    ("field", Field::insert),
-    ("input_line", InputLine::insert),
-    ("label", Label::insert),
+    ("dialog/button", Button::insert),
+    ("dialog/check_boxes", CheckBoxes::insert),
+    ("dialog/cluster", Cluster::insert),
+    ("dialog/control", Control::insert),
+    ("dialog/dialog", Dialog::insert),
+    ("dialog/field", Field::insert),
+    ("dialog/input_line", InputLine::insert),
+    ("dialog/label", Label::insert),
+    ("dialog/list_viewer", ListViewer::insert),
+    ("dialog/modal", Modal::insert),
+    ("dialog/radio_buttons", RadioButtons::insert),
+    ("dialog/scroll_bar", ScrollBar::insert),
+    ("dialog/static_text", StaticText::insert),
     ("layout/dock_layout", DockLayout::insert),
     ("layout/grid_layout", GridLayout::insert),
     ("layout/horizontal_layout", HorizontalLayout::insert),
     ("layout/layout", Layout::insert),
     ("layout/stack_layout", StackLayout::insert),
     ("layout/vertical_layout", VerticalLayout::insert),
-    ("list_viewer", ListViewer::insert),
-    ("modal", Modal::insert),
-    ("radio_buttons", RadioButtons::insert),
-    ("scroll_bar", ScrollBar::insert),
     ("spacer", Spacer::insert),
-    ("static_text", StaticText::insert),
     ("timer", Timer::insert),
     ("window", Window::insert),
 ];

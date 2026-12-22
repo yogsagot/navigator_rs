@@ -202,6 +202,61 @@ fn an_interrupted_build_leaves_nothing_behind() {
     assert!(leftovers.is_empty());
 }
 
+/// A document that moved leaves nothing at its old path: `OUT_DIR` outlives
+/// the move, and a stale half there is found by whatever walks it.  Its
+/// emptied directory goes too.
+#[test]
+fn a_moved_document_leaves_no_generated_half_behind() {
+    let krate = Crate::new();
+    krate.write("widgets/one/one.nml", "One:\n");
+    krate.build().unwrap();
+    assert!(krate.out().join("widgets/one/one_nml.rs").exists());
+    std::fs::remove_dir_all(krate.source().join("widgets/one")).unwrap();
+    krate.write("widgets/group/one/one.nml", "One:\n");
+    krate.build().unwrap();
+    assert!(krate.out().join("widgets/group/one/one_nml.rs").exists());
+    assert!(!krate.out().join("widgets/one").exists());
+}
+
+/// Only what the generator wrote is removed: a file without its marker
+/// stays, whatever its name.
+#[test]
+fn a_file_the_generator_did_not_write_is_kept() {
+    let krate = Crate::new();
+    krate.write("one.nml", "One:\n");
+    std::fs::create_dir_all(krate.out()).unwrap();
+    let foreign = krate.out().join("theirs_nml.rs");
+    std::fs::write(&foreign, "// hand-written\n").unwrap();
+    krate.build().unwrap();
+    assert!(foreign.exists());
+}
+
+/// Two calls may share a tree -- navml generates its test fixtures into
+/// `out/tests`, inside the library's own `out` -- and neither removes what
+/// the other wrote, in either order.
+#[test]
+fn a_nested_build_s_output_is_left_to_it() {
+    let krate = Crate::new();
+    krate.write("one.nml", "One:\n");
+    let fixtures = krate.directory.path().join("fixtures");
+    std::fs::create_dir(&fixtures).unwrap();
+    std::fs::write(fixtures.join("two.nml"), "Two:\n").unwrap();
+    let nested = || {
+        generate_directory(
+            &fixtures,
+            &krate.out().join("tests"),
+            vec![Root::new(&["crate"], &fixtures, "crate")],
+        )
+        .unwrap()
+    };
+    krate.build().unwrap();
+    nested();
+    krate.build().unwrap();
+    assert!(krate.out().join("tests/two_nml.rs").exists());
+    nested();
+    assert!(krate.out().join("one_nml.rs").exists());
+}
+
 /// What a `build.rs` prints and cargo shows: one line, naming the document.
 #[test]
 fn a_broken_document_is_reported_in_one_line() {
@@ -233,15 +288,15 @@ fn the_shipped_components_build() {
     assert_eq!(
         written,
         [
-            "widgets/button/button_nml.rs",
-            "widgets/dialog/dialog_nml.rs",
-            "widgets/field/field_nml.rs",
-            "widgets/input_line/input_line_nml.rs",
-            "widgets/label/label_nml.rs",
-            "widgets/list_viewer/list_viewer_nml.rs",
-            "widgets/modal/modal_nml.rs",
-            "widgets/scroll_bar/scroll_bar_nml.rs",
-            "widgets/static_text/static_text_nml.rs",
+            "widgets/dialog/button/button_nml.rs",
+            "widgets/dialog/dialog/dialog_nml.rs",
+            "widgets/dialog/field/field_nml.rs",
+            "widgets/dialog/input_line/input_line_nml.rs",
+            "widgets/dialog/label/label_nml.rs",
+            "widgets/dialog/list_viewer/list_viewer_nml.rs",
+            "widgets/dialog/modal/modal_nml.rs",
+            "widgets/dialog/scroll_bar/scroll_bar_nml.rs",
+            "widgets/dialog/static_text/static_text_nml.rs",
             "widgets/window/window_nml.rs",
         ]
     );

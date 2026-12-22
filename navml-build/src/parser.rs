@@ -89,8 +89,8 @@ pub struct Import {
     pub names: Vec<String>,
     pub modules: Vec<String>,
     /// Each name the line binds, with the full path it is taken from:
-    /// `use crate::widgets::label::Label as Caption;` binds `Caption` to
-    /// `crate::widgets::label::Label`.  What the generator follows to the
+    /// `use crate::widgets::dialog::label::Label as Caption;` binds `Caption` to
+    /// `crate::widgets::dialog::label::Label`.  What the generator follows to the
     /// component's own files.
     pub paths: Vec<(String, String)>,
 }

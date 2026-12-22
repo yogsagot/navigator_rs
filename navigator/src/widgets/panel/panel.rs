@@ -25,7 +25,7 @@ use navkit::style::Style;
 use navkit::stylesheet::{StyleProperty, Value};
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
-use navml::widgets::list_viewer::{Item, ListKey, ListPainter, ListViewer};
+use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer};
 
 use crate::icons;
 use crate::widgets::char_count;

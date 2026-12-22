@@ -1,5 +1,5 @@
-use crate::widgets::control::Control;
-use crate::widgets::scroll_bar::ScrollBar;
+use crate::widgets::dialog::control::Control;
+use crate::widgets::dialog::scroll_bar::ScrollBar;
 
 #: A framed list with a cursor, a title and a footer.
 #:
@@ -16,7 +16,7 @@ use crate::widgets::scroll_bar::ScrollBar;
 ListViewer(Control):
     #: What is listed.  Replaced rather than mutated, because the reactive
     #: layer counts a change only when a value is replaced.
-    property items: Vec<crate::widgets::list_viewer::Item> = Vec::new()
+    property items: Vec<crate::widgets::dialog::list_viewer::Item> = Vec::new()
 
     #: Which row the cursor is on.
     property cursor: 0

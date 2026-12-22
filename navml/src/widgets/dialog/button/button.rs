@@ -12,13 +12,16 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::component::Component;
-use crate::widgets::control::{ActivateEvent, Control};
+use crate::widgets::dialog::control::{ActivateEvent, Control};
 
 /// The markup half, generated from `button.nml`.  Its own module, as Python's
 /// `button_nml.py` is, so the document's `use` lines -- copied into it verbatim
 /// -- cannot collide with this file's.
 mod button_nml {
-    include!(concat!(env!("OUT_DIR"), "/widgets/button/button_nml.rs"));
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/dialog/button/button_nml.rs"
+    ));
 }
 
 pub use button_nml::ButtonMarkup;

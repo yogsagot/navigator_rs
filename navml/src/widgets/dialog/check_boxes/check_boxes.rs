@@ -13,8 +13,8 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
-use crate::widgets::cluster::{Cluster, ClusterKind};
-use crate::widgets::control::parse_shortcut;
+use crate::widgets::dialog::cluster::{Cluster, ClusterKind};
+use crate::widgets::dialog::control::parse_shortcut;
 
 /// A column of independent on/off boxes.
 ///

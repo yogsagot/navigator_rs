@@ -12,9 +12,9 @@
 //! let roots = vec![Root::new(&["crate", "navml"], &source, "crate")];
 //! navml_build::build::generate_directory(&source, Path::new(&env::var("OUT_DIR")?), roots)?;
 //!
-//! // src/widgets/button/button.rs
+//! // src/widgets/dialog/button/button.rs
 //! mod button_nml {
-//!     include!(concat!(env!("OUT_DIR"), "/widgets/button/button_nml.rs"));
+//!     include!(concat!(env!("OUT_DIR"), "/widgets/dialog/button/button_nml.rs"));
 //! }
 //! ```
 //!
@@ -28,13 +28,24 @@
 //! A file is replaced only when its content changes, and by a rename, so an
 //! interrupted build never leaves half of one behind and an unchanged one
 //! does not make cargo recompile the crate.
+//!
+//! **What no document generates any more is removed.**  Python's generated
+//! halves are checked in beside their markup, so moving a component moves
+//! them; here they live in `OUT_DIR`, which outlives a move, and a half left
+//! at the old path would be read by anything that walks the directory.  So
+//! [`generate_directory`] deletes every `*_nml.rs` under its `out` that
+//! starts with the generator's marker and that it did not write this time --
+//! never a file the generator did not write, and never one in a directory
+//! another call owns: each call marks its `out` with a `.navml-out` file, and
+//! the walk stays out of a nested one (navml writes its test fixtures into
+//! `out/tests`, inside the library's `out`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::checks::check;
 use crate::errors::MarkupError;
-use crate::generator::generate;
+use crate::generator::{MARKER, generate};
 use crate::parser::{imports_of, parse_file};
 use crate::resolve::{Resolver, Root};
 
@@ -144,7 +155,36 @@ pub fn generate_directory(
             .map_err(|error| MarkupError::new(error.to_string(), 0, &file_name(&target)))?;
         written.push(target);
     }
+    let failed = |error: std::io::Error| MarkupError::new(error.to_string(), 0, OUT_MARKER);
+    write_if_changed(&out.join(OUT_MARKER), "").map_err(failed)?;
+    prune(out, &written, true).map_err(failed)?;
     Ok(written)
+}
+
+/// The file that says a directory is one [`generate_directory`] call's `out`.
+pub const OUT_MARKER: &str = ".navml-out";
+
+/// Remove what the generator wrote under `directory` and did not write this
+/// time (see the module documentation), and any directory that leaves empty.
+fn prune(directory: &Path, written: &[PathBuf], is_own: bool) -> std::io::Result<()> {
+    if !is_own && directory.join(OUT_MARKER).exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            prune(&path, written, false)?;
+            if std::fs::read_dir(&path)?.next().is_none() {
+                std::fs::remove_dir(&path)?;
+            }
+        } else if path.to_string_lossy().ends_with("_nml.rs")
+            && !written.contains(&path)
+            && std::fs::read_to_string(&path).is_ok_and(|text| text.starts_with(MARKER))
+        {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Replace `path` with `content`, by a rename, unless it holds it already.

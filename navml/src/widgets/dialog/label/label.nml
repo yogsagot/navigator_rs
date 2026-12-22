@@ -1,4 +1,4 @@
-use crate::widgets::control::Control;
+use crate::widgets::dialog::control::Control;
 
 #: A caption that belongs to the control beside it.
 #:
