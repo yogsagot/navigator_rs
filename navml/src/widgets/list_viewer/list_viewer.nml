@@ -1,4 +1,5 @@
 use crate::widgets::control::Control;
+use crate::widgets::scroll_bar::ScrollBar;
 
 #: A framed list with a cursor, a title and a footer.
 #:
@@ -26,3 +27,30 @@ ListViewer(Control):
     #: A line under the top frame, or 0 for none.  `Panel` uses it for the
     #: column headings the original draws there.
     property header: 0
+
+    #: A message shown instead of the rows -- a directory that would not
+    #: open, a search that found nothing.  Declared here, where Python's
+    #: hand-written class holds it, because the scrollbar's `visible` line
+    #: reads it and the markup half is built first.
+    property error: Option<String> = None
+
+    #: How many listing lines fit between the frames and the header.  Bound
+    #: here for the same reason; Python's is a computed on the class.
+    property rows: 0
+    rows: (self.height - 2 - self.header).max(0)
+
+    #: Turbo Vision's `vScrollBar`, on the right frame and only while the
+    #: list is longer than the rows it has.  Its value is the **cursor**, not
+    #: the first row shown, because that is what `TListViewer` gives its bar:
+    #: a click on the bar moves the cursor and the scroll follows it, so the
+    #: bar and the follow-cursor effect never pull against each other.
+    ScrollBar:
+        id: bar
+        x: parent.width - 1
+        y: 1
+        width: 1
+        height: (parent.height - 2).max(0)
+        value: parent.cursor
+        maximum: (parent.items.len() as i32 - 1).max(0)
+        page: (parent.rows - 1).max(1)
+        visible: parent.error.is_none() && parent.items.len() as i32 > parent.rows

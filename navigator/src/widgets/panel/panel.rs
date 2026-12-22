@@ -376,6 +376,12 @@ impl Widget for Panel {
         Some(&mut self.base)
     }
 
+    /// `ListViewer`'s, as Python's `Panel` inherits it: the size alone, so
+    /// the scrollbar the list's markup placed keeps its own width.
+    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
+        self.base.layout(id, tree, width, height);
+    }
+
     /// The rescan before `ListViewer`'s two, because a rescan replaces the
     /// very list they are about to clamp a cursor onto.
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {

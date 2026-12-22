@@ -354,6 +354,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   monkeypatches its module's `now`. Python's test at `f8b88db47` still asserts the old 1000 ms interval; ours
   asserts 500. On the pty, the clock's five cells and a hidden cursor's position (the last cell written, often the
   clock's) differ by timing, so a comparison masks both.
+- Scrollbar (Python's `84d32c8b4`): `list_viewer.nml` places a `ScrollBar` child (`id: bar`) on the right frame,
+  visible only while the list overflows, its value the **cursor** (Turbo Vision's rule); `ListViewer` implements
+  the generated `ListViewerEvents::on_bar_scroll`. The bar's lines read `error` and `rows`, which Python keeps on the
+  hand-written class; the markup half is built first, so both are **markup properties** here (`error:
+  Option<String>`, and `rows` bound in the root block to `(self.height - 2 - self.header).max(0)`), no longer the
+  hand-written `Reactive`/`Computed`. `Panel::layout` now delegates to its `ListViewer` (Python's inherited
+  size-only component layout): navkit's default layout would have handed the bar the panel's width.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -365,9 +372,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `f8b88db47` "Clock" (ported together with `4b537c9a4`, same subject; the second only
-halves the blink interval). (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
-root, and `cargo test` always runs a package's tests from that package's directory.) Next: `84d32c8b4` "Scrollbar".
+Last ported Python commit: `84d32c8b4` "Scrollbar". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
+root, and `cargo test` always runs a package's tests from that package's directory.) Next: `bbf6e48d4` "Layouts".
 
 ## Commands
 

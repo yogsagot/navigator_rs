@@ -24,6 +24,7 @@ use navkit::{
     Widget, WidgetId,
 };
 use navml::widgets::input_line::InputLine;
+use navml::widgets::scroll_bar::ScrollBar;
 use navml::widgets::timer::{Timer, TimerEvent};
 use tempfile::TempDir;
 
@@ -2208,11 +2209,8 @@ fn the_clock_shows_24_hour_time_and_blinks_its_colon() {
     assert_eq!(clock.text(), "17 05");
 }
 
-/// On for half a second and off for the other half (Python's second
-/// `f8b88db47` "Clock" halved the interval and left its test asserting the
-/// old one).
 #[test]
-fn the_clock_blinks_once_a_second() {
+fn the_clock_blinks_every_half_second() {
     let (_directory, root) = fixture();
     let mut app = navigator(&root);
     let clock = shell(&app).clock;
@@ -2241,4 +2239,76 @@ fn the_clock_blinks_once_a_second() {
         seen.push(blink.get());
     }
     assert_eq!(seen, [true, false, true]);
+}
+
+// -- the panel's scrollbar ---------------------------------------------------
+
+fn bar(panel: &Mounted) -> (Frame, &ScrollBar) {
+    let bar = panel.bar;
+    (
+        panel.tree.frame(bar),
+        panel.tree.get::<ScrollBar>(bar).unwrap(),
+    )
+}
+
+#[test]
+fn a_panel_that_fits_shows_no_scrollbar() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    assert!(panel.items.with(Vec::len) as i32 <= panel.rows.get());
+    assert!(!bar(&panel).0.visible);
+}
+
+#[test]
+fn a_long_listing_shows_the_scrollbar_on_the_right_frame() {
+    let (_directory, root) = many_files(60);
+    let (panel, _) = panel(&root);
+    let (frame, scroll_bar) = bar(&panel);
+    assert!(frame.visible);
+    assert_eq!(
+        (frame.x, frame.y, frame.width, frame.height),
+        (39, 1, 1, 18)
+    );
+    // Turbo Vision's rule: the bar's value is the cursor, not the scroll.
+    let count = panel.items.with(Vec::len) as i32;
+    assert_eq!(
+        (scroll_bar.value.get(), scroll_bar.maximum.get()),
+        (0, count - 1)
+    );
+    panel.cursor.set(45);
+    settle();
+    assert_eq!(bar(&panel).1.value.get(), 45);
+
+    let mut buffer = ScreenBuffer::new(40, 20, DEFAULT_STYLE);
+    panel.tree.render_tree(panel.id, &mut buffer);
+    let column: Vec<String> = (1..19)
+        .map(|y| buffer.get(39, y).text.to_string())
+        .collect();
+    assert_eq!((column[0].as_str(), column[17].as_str()), ("▲", "▼"));
+}
+
+#[test]
+fn working_the_scrollbar_moves_the_cursor_and_the_scroll_follows() {
+    let (_directory, root) = many_files(60);
+    let (mut panel, _) = panel(&root);
+    let id = panel.id;
+    // A click on the bottom arrow asks for one more; on the track below the
+    // thumb, a page more.  In the panel's coordinates: the bar is column 39
+    // from row 1.
+    awaited(
+        panel
+            .tree
+            .dispatch_mouse(id, &press(39, 1 + 17, MouseButton::Left)),
+    );
+    settle();
+    assert_eq!(panel.cursor.get(), 1);
+    awaited(
+        panel
+            .tree
+            .dispatch_mouse(id, &press(39, 1 + 10, MouseButton::Left)),
+    );
+    settle();
+    assert_eq!(panel.cursor.get(), 1 + panel.page());
+    let (scroll, cursor, rows) = (panel.scroll.get(), panel.cursor.get(), panel.rows.get());
+    assert!(scroll <= cursor && cursor < scroll + rows);
 }

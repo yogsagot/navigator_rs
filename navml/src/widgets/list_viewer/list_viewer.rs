@@ -29,7 +29,7 @@ use std::rc::Rc;
 use navkit::events::{
     CustomEvent, DoubleClickEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent,
 };
-use navkit::reactive::{Computed, Reactive};
+use navkit::reactive::Computed;
 use navkit::screen::Surface;
 use navkit::style::Style;
 use navkit::widget::Geometry;
@@ -37,6 +37,7 @@ use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
 use crate::component::Component;
 use crate::widgets::control::{ActivateEvent, Control};
+use crate::widgets::scroll_bar::ScrollEvent;
 
 mod list_viewer_nml {
     include!(concat!(
@@ -45,7 +46,7 @@ mod list_viewer_nml {
     ));
 }
 
-pub use list_viewer_nml::ListViewerMarkup;
+pub use list_viewer_nml::{ListViewerEvents, ListViewerMarkup};
 
 /// How many rows one wheel notch moves.
 pub const WHEEL_ROWS: i32 = 3;
@@ -157,12 +158,6 @@ impl ListPainter for Plain {}
 /// A framed list with a cursor, a title and a footer.
 pub struct ListViewer {
     pub markup: ListViewerMarkup,
-    /// A message shown instead of the rows -- a directory that would not
-    /// open, a search that found nothing.  Not markup's, because a derived
-    /// list sets it from something it caught.
-    pub error: Reactive<Option<String>>,
-    /// How many listing lines fit between the frames and the header.
-    pub rows: Computed<i32>,
     /// The item the cursor is on, if the list has one.
     pub selected: Computed<Option<Item>>,
 }
@@ -183,9 +178,7 @@ impl ListViewer {
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> ListViewer {
         let base = Control::build(tree, id, geometry);
         let markup = ListViewerMarkup::build(tree, id, base);
-        let (header, items, cursor) = (markup.header, markup.items, markup.cursor);
-        let rows = Computed::new(move || (geometry.height.get() - 2 - header.get()).max(0))
-            .named("ListViewer.rows");
+        let (items, cursor) = (markup.items, markup.cursor);
         let selected = Computed::new(move || {
             let cursor = cursor.get();
             items.with(|items| {
@@ -195,12 +188,7 @@ impl ListViewer {
             })
         })
         .named("ListViewer.selected");
-        ListViewer {
-            markup,
-            error: Reactive::new(None).named("ListViewer.error"),
-            rows,
-            selected,
-        }
+        ListViewer { markup, selected }
     }
 
     /// The base every control shares: `disabled`, the shortcut.
@@ -421,6 +409,22 @@ impl ListViewer {
             self.geometry.part_style(part, &[], &[]),
             None,
         );
+    }
+}
+
+impl ListViewerEvents for ListViewer {
+    /// The user worked the scrollbar: move the cursor where it asked.
+    ///
+    /// Named by the generator's `on_<id>_<event>` convention.  The bar's
+    /// value is the cursor, so this is the whole of it -- the scroll follows.
+    async fn on_bar_scroll(
+        &mut self,
+        _id: WidgetId,
+        _tree: &mut Tree,
+        event: &ScrollEvent,
+    ) -> bool {
+        self.cursor.set(event.value);
+        true
     }
 }
 
