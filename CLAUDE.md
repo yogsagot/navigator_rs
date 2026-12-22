@@ -505,6 +505,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   the tree and `Dialog`'s own row is hidden, so `Dialog::focus_order` already gives Python's order. MkDir over
   it is a spawned task that reaches the tree back through `Waker::call`; the manager's error dialog is the shared
   `manager::cannot_make_directory`.
+- Change directory window (Python's `69b811c2d`): `commands::OpenTreeWindow` (Disk > Directory tree) and markup+Rust
+  **`TreeWindow(Window)`** (`widgets/tree_window/`; `insert_at(tree, frame, start)`, a frameless `DirectoryTree`
+  child `id: directory_tree` sized one column into the frame, so its bar stands on the frame's right edge; `keys:`
+  Escape closes, Ctrl+R/Alt+R `Rescan`, which it handles; `mounted` focuses the tree). Its generated
+  `on_directory_tree_chosen` stub declines, so `ChosenEvent` walks up to the **`Shell`**, which handles
+  `OpenTreeWindow` (`Shell::open_tree_window`, on the active panel's directory while the manager is mounted) and
+  claims a `ChosenEvent` nobody nearer did by sending the manager's active panel there. `DirectoryTree`'s rows and
+  info band read `inset`/`inner_width`, and a frameless `ListViewer` fills only its rows' columns. A test emits the
+  command with `Tree::emit_soon(tree.origin(), ..)`, where Python spawns `run_command`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -516,9 +525,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `382783769` "Change directory dialog". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `69b811c2d` "Change directory window". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`69b811c2d` "Change directory window".
+`6b15605a6` "New Manager menu".
 
 ## Commands
 

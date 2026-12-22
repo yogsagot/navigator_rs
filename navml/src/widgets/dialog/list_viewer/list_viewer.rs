@@ -356,7 +356,10 @@ impl ListViewer {
                 "footer",
             );
         } else {
-            surface.fill(0, 0, frame.width, frame.height, ' ', frame.style);
+            // The rows' columns only: the scroll bar paints its own, and
+            // below its end the cells are whatever the list stands on -- a
+            // window's frame, when the bar sits on it.
+            surface.fill(0, 0, self.inner_width.get(), frame.height, ' ', frame.style);
         }
         painter.render_header(self, frame, surface);
         let header = self.header.get();

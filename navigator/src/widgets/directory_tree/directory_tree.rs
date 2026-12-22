@@ -182,9 +182,10 @@ impl DirectoryTree {
         let view = TreeView::build(tree, id, geometry);
         view.root.set(Some(directory_root()));
         // The listing rows, less the two the info band takes.
-        let header = view.list.header;
+        let (header, inset) = (view.list.header, view.list.inset);
         view.list.rows.bind(move || {
-            (geometry.height.get() - 2 - header.get() - DirectoryTree::INFO_ROWS).max(0)
+            (geometry.height.get() - 2 * inset.get() - header.get() - DirectoryTree::INFO_ROWS)
+                .max(0)
         });
         let selected_node = view.selected_node;
         let selected_path =
@@ -252,7 +253,8 @@ impl Widget for DirectoryTree {
         let Some(path) = self.selected_path.get() else {
             return;
         };
-        if frame.height < 2 + DirectoryTree::INFO_ROWS {
+        let inset = self.view.list.inset.get();
+        if frame.height < 2 * inset + DirectoryTree::INFO_ROWS {
             return;
         }
         let (files, size) = *self
@@ -266,8 +268,8 @@ impl Widget for DirectoryTree {
             .control()
             .geometry
             .part_style("info", &[], &[]);
-        let inner = (frame.width - 2).max(0);
-        let top = frame.height - 1 - DirectoryTree::INFO_ROWS;
+        let inner = self.view.list.inner_width.get();
+        let top = frame.height - inset - DirectoryTree::INFO_ROWS;
         let mut text = path.display().to_string();
         let length = char_count(&text);
         if length > inner - 1 {
@@ -279,10 +281,11 @@ impl Widget for DirectoryTree {
                 text.chars().take(inner.max(0) as usize).collect()
             };
         }
+        // `TTreeInfoView.Draw` starts its text one column in: `B[1]`.
         for (offset, line) in [text, files_line(files, size)].iter().enumerate() {
             let y = top + offset as i32;
-            surface.fill(1, y, inner, 1, ' ', style);
-            surface.draw_text(2, y, line, style, Some((inner - 1).max(0)));
+            surface.fill(inset, y, inner, 1, ' ', style);
+            surface.draw_text(inset + 1, y, line, style, Some((inner - 1).max(0)));
         }
     }
 

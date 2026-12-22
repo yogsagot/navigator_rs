@@ -33,6 +33,7 @@ use std::any::Any;
 use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
+use crate::commands::OpenTreeWindow;
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
@@ -46,9 +47,11 @@ use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
 use crate::widgets::shell::ShellMarkup;
+use crate::widgets::tree_window::TreeWindow;
 use crate::widgets::{Manager, Panel, Shell};
 use navml::commands::OpenMenu;
 use navml::widgets::Field;
+use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::history::HistoryList;
@@ -3356,4 +3359,164 @@ fn the_change_directory_menu_entry_is_alt_t_and_is_enabled() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [("Alt-T".to_string(), true)]);
+}
+
+// -- the Directory Tree window (Disk > Directory tree) ------------------------
+//
+// Python's `tests/test_tree.py`, its last part.  The window's tree is
+// `directory_tree`, Python's `tree`.
+
+/// The desktop's active window.
+fn active_window(tree: &Tree) -> Option<WidgetId> {
+    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+    tree.get::<Desktop>(shell.desktop)
+        .unwrap()
+        .active_window
+        .get()
+}
+
+/// `navigator` on `places`, the tree window opened, then `actions`.
+///
+/// Python spawns `run_command(OpenTreeWindow)`; the command is emitted from
+/// its origin, which `emit_soon` does once the call returns.
+fn tree_window_run(places: &Path, actions: Vec<Action>) -> Application<Navigator> {
+    let mut app = navigator(places);
+    let mut all = vec![
+        Action::call(|context| {
+            let tree = &mut context.tree;
+            let origin = tree.origin().unwrap();
+            tree.emit_soon(origin, OpenTreeWindow);
+        }),
+        Action::call(|_| {}),
+    ];
+    all.extend(actions);
+    all.push(Action::call(|_| {}));
+    run_app(&mut app, all).unwrap();
+    app
+}
+
+#[test]
+fn the_window_opens_on_the_active_panel_s_directory_with_the_keys() {
+    let (_directory, root) = places();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    tree_window_run(
+        &root,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let id = active_window(tree).unwrap();
+            let window = tree.get::<TreeWindow>(id).unwrap();
+            let view = tree.get::<DirectoryTree>(window.directory_tree).unwrap();
+            let (outer, inner) = (tree.frame(id), tree.frame(window.directory_tree));
+            let bar = tree.frame(view.bar);
+            probe.lock().unwrap().push((
+                window.markup.base.title.get(),
+                view.selected_path.get(),
+                tree.focused() == Some(window.directory_tree),
+                (
+                    view.framed.get(),
+                    inner.x,
+                    inner.y,
+                    inner.width,
+                    inner.height,
+                ) == (false, 1, 1, outer.width - 1, outer.height - 2),
+                inner.x + bar.x == outer.width - 1,
+            ));
+        })],
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(
+            "Directory Tree".to_string(),
+            Some(root.clone()),
+            true,
+            true,
+            true
+        )]
+    );
+}
+
+#[test]
+fn enter_sends_the_file_manager_s_panel_and_keeps_the_keyboard() {
+    let (_directory, root) = places();
+    let app = tree_window_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),
+            key("enter").into(),
+        ],
+    );
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+    let tree = &app.context.tree;
+    let window = tree
+        .get::<TreeWindow>(active_window(tree).unwrap())
+        .unwrap();
+    assert_eq!(tree.focused(), Some(window.directory_tree));
+}
+
+#[test]
+fn escape_closes_the_window() {
+    let (_directory, root) = places();
+    let app = tree_window_run(&root, vec![key("escape").into()]);
+    assert_eq!(active_window(&app.context.tree), Some(shell(&app).manager));
+}
+
+#[test]
+fn ctrl_r_rereads_the_window_s_tree() {
+    let (_directory, root) = places();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    let fresh = root.join("alpha").join("fresh");
+    tree_window_run(
+        &root,
+        vec![
+            letter_key('+').into(),
+            key("down").into(),
+            Action::call(move |_| fs::create_dir(&fresh).unwrap()),
+            ctrl("r").into(),
+            letter_key('+').into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let window = tree
+                    .get::<TreeWindow>(active_window(tree).unwrap())
+                    .unwrap();
+                let view = tree.get::<DirectoryTree>(window.directory_tree).unwrap();
+                let names: Vec<String> = view
+                    .selected_node
+                    .get()
+                    .unwrap()
+                    .children()
+                    .iter()
+                    .map(|child| child.name().to_string())
+                    .collect();
+                probe.lock().unwrap().push(names);
+            }),
+        ],
+    );
+    assert_eq!(*seen.lock().unwrap(), [["fresh", "inner"]]);
+}
+
+#[test]
+fn the_disk_menu_entry_is_enabled() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Disk", "Directory tree"]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe
+                .lock()
+                .unwrap()
+                .push(tree.command_enabled_from(command, Some(left)));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true]);
 }

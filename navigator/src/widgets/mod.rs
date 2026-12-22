@@ -21,6 +21,7 @@ pub mod manager;
 pub mod mkdir_dialog;
 pub mod panel;
 pub mod shell;
+pub mod tree_window;
 
 pub use manager::Manager;
 #[cfg_attr(not(test), allow(unused_imports))]

@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use navml::widgets::dialog::tree_view::ChosenEvent;
+
 use navkit::events::{CustomEvent, EventType, KeyEvent};
 use navkit::reactive::Reactive;
 use navkit::stylesheet::Stylesheet;
@@ -15,9 +17,12 @@ use navml::widgets::desktop::{Desktop, EmptiedEvent};
 use navml::widgets::layout::dock_layout::DockLayout;
 use navml::widgets::menu::menu_bar::MenuBar;
 
+use crate::commands::OpenTreeWindow;
 use crate::scheme::default_scheme;
 use crate::widgets::console::Console;
 use crate::widgets::manager::Manager;
+use crate::widgets::panel::Panel;
+use crate::widgets::tree_window::TreeWindow;
 
 /// The markup half, generated from `shell.nml` into `OUT_DIR`, in its own
 /// module so the document's `use` lines cannot collide with this file's.
@@ -126,6 +131,53 @@ impl Shell {
         }
     }
 
+    // -- the directory tree window ------------------------------------------
+
+    /// Disk > Directory tree: a tree window, opened on the active panel's
+    /// directory -- or the working directory, with the file manager closed.
+    pub fn open_tree_window(&self, tree: &mut Tree) {
+        let manager = self.manager;
+        let start = if tree.is_mounted(manager) {
+            let panel = tree
+                .get::<Manager>(manager)
+                .expect("a Manager")
+                .active_panel
+                .get();
+            Some(tree.get::<Panel>(panel).expect("a Panel").path.get())
+        } else {
+            None
+        };
+        let start =
+            start.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+        let window = TreeWindow::insert_at(tree, Frame::default(), &start);
+        let desktop = self.desktop;
+        Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+    }
+
+    /// Enter in a tree nobody nearer claimed: the file manager's panel goes
+    /// there.
+    ///
+    /// The tree window's, in practice -- the manager's own tree and a
+    /// dialog's both answer their tree themselves -- and this screen is the
+    /// one thing that knows where the file manager is.  The keyboard stays in
+    /// the tree, as `SendLocated` left it.
+    fn on_chosen(&self, tree: &mut Tree, event: &ChosenEvent) -> bool {
+        let manager = self.manager;
+        if !tree.is_mounted(manager) {
+            return false;
+        }
+        let Some(path) = event.node.data::<PathBuf>() else {
+            return false;
+        };
+        let panel = tree
+            .get::<Manager>(manager)
+            .expect("a Manager")
+            .active_panel
+            .get();
+        tree.get::<Panel>(panel).expect("a Panel").path.set(path);
+        true
+    }
+
     /// Show the console if it is not showing already.
     pub fn show_console(&self, tree: &mut Tree) {
         show_console(tree, self.console_visible, self.console);
@@ -194,7 +246,10 @@ impl Widget for Shell {
     }
 
     fn handles(&self) -> Vec<EventType> {
-        vec![EventType::of::<OpenMenu>()]
+        vec![
+            EventType::of::<OpenMenu>(),
+            EventType::of::<OpenTreeWindow>(),
+        ]
     }
 
     /// F10: the menu bar is this screen's, so the command stops here.
@@ -208,11 +263,18 @@ impl Widget for Shell {
         tree: &'a mut Tree,
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
-        if event.downcast_ref::<OpenMenu>().is_none() {
-            return handled(false);
+        if event.downcast_ref::<OpenMenu>().is_some() {
+            MenuBar::open(tree, self.menu, 0, false);
+            return handled(true);
         }
-        MenuBar::open(tree, self.menu, 0, false);
-        handled(true)
+        if event.downcast_ref::<OpenTreeWindow>().is_some() {
+            self.open_tree_window(tree);
+            return handled(true);
+        }
+        if let Some(chosen) = event.downcast_ref::<ChosenEvent>() {
+            return handled(self.on_chosen(tree, chosen));
+        }
+        handled(false)
     }
 
     /// Alt+letter drops the menu whose caption carries that letter.

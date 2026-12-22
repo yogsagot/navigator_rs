@@ -52,6 +52,11 @@ commands! {
     ///
     /// DOS Navigator's `cmChangeDir`, Panel > Change directory.
     ChangeDirectory => "ChDir";
+    /// Disk > Directory tree: a *Directory Tree* window on the desktop.
+    ///
+    /// DOS Navigator's `cmCreateTree` -- here opening the `TTreeWindow` that
+    /// 1.51 defined and never used.
+    OpenTreeWindow => "Tree";
     /// Ctrl+T: the passive panel becomes a directory tree, or a panel again.
     ///
     /// DOS Navigator's `cmDirTree`, Manager > Directory tree.
