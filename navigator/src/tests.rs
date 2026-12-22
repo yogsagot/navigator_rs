@@ -58,12 +58,15 @@ use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::history::HistoryList;
+use navml::widgets::dialog::label::Label;
 use navml::widgets::dialog::tree_view::TreeView;
 use navml::widgets::menu::menu_bar::{MenuBar, MenuSession, SHADOW};
 use navml::widgets::menu::menu_box::{MenuBox, key_caption};
 use navml::widgets::menu::menu_item::MenuCommand;
 use navml::widgets::menu::menu_item::MenuItem;
 use navml::widgets::menu::sub_menu::{self, Anchor, Place, SubMenu};
+use navml::widgets::window_list::WindowList;
+use navml::widgets::window_manager::WindowManagerDialog;
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -3895,4 +3898,351 @@ fn the_new_entry_is_ctrl_f3_and_is_enabled() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [("Ctrl-F3".to_string(), true)]);
+}
+
+// -- Window > List: Windows Manager (Python's test_window_manager.py) -------------
+
+fn alt_0() -> KeyEvent {
+    KeyEvent {
+        char: Some('0'),
+        alt: true,
+        ..key("0")
+    }
+}
+
+fn wait() -> Action {
+    Action::call(|_| {})
+}
+
+/// The Windows Manager on top, if one is.
+fn window_manager_of(tree: &Tree) -> Option<&WindowManagerDialog> {
+    tree.modal()
+        .and_then(|modal| tree.get::<WindowManagerDialog>(modal))
+}
+
+/// The rows of the open Windows Manager, as painted.
+fn window_rows(tree: &Tree) -> Vec<String> {
+    let dialog = window_manager_of(tree).expect("the Windows Manager is up");
+    let list = tree.get::<WindowList>(dialog.windows).unwrap();
+    (0..list.windows().len())
+        .map(|index| list.row_text(index).unwrap())
+        .collect()
+}
+
+fn listing(app: &mut Application<Navigator>, actions: Vec<Action>) {
+    let mut actions = actions;
+    actions.push(wait());
+    run_app(app, actions).unwrap();
+}
+
+#[test]
+fn the_dialog_is_laid_out_as_dlgwindowmanager_lays_it_out() {
+    let mut tree = Tree::new();
+    let id = WindowManagerDialog::insert(&mut tree, Frame::default());
+    settle();
+    let dialog = tree.get::<WindowManagerDialog>(id).unwrap();
+    let modal = dialog.markup.base.modal();
+    assert_eq!(
+        (
+            modal.modal_width.get(),
+            modal.modal_height.get(),
+            modal.title.get()
+        ),
+        (70, 14, "Windows Manager".to_string())
+    );
+    let caption = tree.frame(dialog.caption);
+    assert_eq!(
+        (
+            tree.get::<Label>(dialog.caption).unwrap().text.get(),
+            caption.x,
+            caption.y
+        ),
+        ("~W~indows".to_string(), 2, 2)
+    );
+    let windows = tree.frame(dialog.windows);
+    assert_eq!(
+        (
+            tree.get::<WindowList>(dialog.windows).unwrap().framed.get(),
+            windows.x,
+            windows.y,
+            windows.width,
+            windows.height
+        ),
+        (false, 2, 3, 56, 9)
+    );
+    let buttons = dialog.buttons_row();
+    let captions: Vec<String> = buttons
+        .iter()
+        .map(|&button| parse_shortcut(&tree.get::<Button>(button).unwrap().text.get()).0)
+        .collect();
+    assert_eq!(captions, ["OK", "Close", "Cancel", "Help"]);
+    let places: Vec<(i32, i32, i32)> = buttons
+        .iter()
+        .map(|&button| {
+            let frame = tree.frame(button);
+            (frame.x, frame.y, frame.width)
+        })
+        .collect();
+    assert_eq!(places, [3, 5, 7, 11].map(|y| (58, y, 10)));
+    assert!(tree.get::<Button>(dialog.pick).unwrap().default.get());
+    assert!(tree.geometry(dialog.helper).disabled.get());
+    assert!(!tree.geometry(dialog.markup.base.row).visible.get());
+}
+
+#[test]
+fn alt_0_lists_the_windows_top_first_on_the_active_one() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    listing(
+        &mut app,
+        vec![
+            // The first into alpha.
+            key("down").into(),
+            key("enter").into(),
+            ctrl("f3").into(),
+            wait(),
+            alt_0().into(),
+            wait(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = window_manager_of(tree).expect("the Windows Manager is up");
+                let list = tree.get::<WindowList>(dialog.windows).unwrap();
+                probe.lock().unwrap().push((
+                    list.windows(),
+                    dialog.accept(),
+                    tree.focused() == Some(dialog.windows),
+                    window_rows(tree),
+                ));
+            }),
+        ],
+    );
+    let [first, second] = managers(&app.context.tree)[..] else {
+        panic!("two file managers");
+    };
+    let alpha = format!(" {}", root.join("alpha").display());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(
+            vec![second, first],
+            Some(second),
+            true,
+            vec![alpha.clone(), alpha]
+        )]
+    );
+}
+
+/// The first manager's right panel had the keyboard, and its left one is
+/// somewhere else: the list has to say where the right one is, although the
+/// focus is in the dialog and the first manager is behind the second.
+#[test]
+fn a_background_manager_is_named_after_the_panel_it_had() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    listing(
+        &mut app,
+        vec![
+            // Right into alpha.
+            key("tab").into(),
+            key("down").into(),
+            key("enter").into(),
+            // Both of its panels in alpha.
+            ctrl("f3").into(),
+            wait(),
+            // Its left back up, on `..`.
+            key("enter").into(),
+            wait(),
+            alt_0().into(),
+            wait(),
+            Action::call(move |context| probe.lock().unwrap().push(window_rows(&context.tree))),
+        ],
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [vec![
+            format!(" {}", root.display()),
+            format!(" {}", root.join("alpha").display())
+        ]]
+    );
+}
+
+#[test]
+fn enter_switches_to_the_window_under_the_cursor() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    listing(
+        &mut app,
+        vec![
+            ctrl("f3").into(),
+            wait(),
+            alt_0().into(),
+            wait(),
+            key("down").into(),
+            key("enter").into(),
+            wait(),
+        ],
+    );
+    let tree = &app.context.tree;
+    let first = shell(&app).manager;
+    assert!(tree.modal().is_none());
+    // Brought forward, so now last.
+    assert_eq!(active_window(tree), Some(first));
+    assert_eq!(managers(tree).last(), Some(&first));
+    assert!(tree.holds(first, tree.focused()));
+}
+
+#[test]
+fn ok_switches_and_escape_changes_nothing() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    listing(
+        &mut app,
+        vec![
+            ctrl("f3").into(),
+            wait(),
+            alt_0().into(),
+            wait(),
+            key("down").into(),
+            alt_letter('k').into(),
+            wait(),
+        ],
+    );
+    assert_eq!(active_window(&app.context.tree), Some(shell(&app).manager));
+
+    let mut app = navigator(&root);
+    listing(
+        &mut app,
+        vec![
+            ctrl("f3").into(),
+            wait(),
+            alt_0().into(),
+            wait(),
+            key("down").into(),
+            key("escape").into(),
+            wait(),
+        ],
+    );
+    let tree = &app.context.tree;
+    let [_first, second] = managers(tree)[..] else {
+        panic!("two file managers");
+    };
+    assert!(tree.modal().is_none());
+    assert_eq!(active_window(tree), Some(second));
+    assert!(tree.holds(second, tree.focused()));
+}
+
+#[test]
+fn close_takes_the_window_off_and_stays_up() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    listing(
+        &mut app,
+        vec![
+            ctrl("f3").into(),
+            wait(),
+            alt_0().into(),
+            wait(),
+            key("down").into(),
+            alt_letter('l').into(),
+            wait(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = window_manager_of(tree).expect("still up");
+                let list = tree.get::<WindowList>(dialog.windows).unwrap();
+                probe
+                    .lock()
+                    .unwrap()
+                    .push((list.windows(), list.cursor.get()));
+            }),
+        ],
+    );
+    let tree = &app.context.tree;
+    let [only] = managers(tree)[..] else {
+        panic!("one file manager");
+    };
+    assert_eq!(tree.parent(shell(&app).manager), None);
+    assert_eq!(*seen.lock().unwrap(), [(vec![only], 0)]);
+}
+
+#[test]
+fn closing_the_last_window_ends_the_dialog() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    listing(
+        &mut app,
+        vec![alt_0().into(), wait(), alt_letter('l').into(), wait()],
+    );
+    let tree = &app.context.tree;
+    assert!(tree.modal().is_none());
+    assert!(managers(tree).is_empty());
+    assert!(shell(&app).console_visible.get());
+}
+
+#[test]
+fn a_window_with_no_name_is_not_listed() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    listing(
+        &mut app,
+        vec![
+            Action::call(|context| {
+                let tree = &mut context.tree;
+                let desktop = tree.get::<Shell>(tree.root().unwrap()).unwrap().desktop;
+                let window = Window::insert(tree, Frame::default());
+                Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+            }),
+            wait(),
+            alt_0().into(),
+            wait(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = window_manager_of(tree).expect("the Windows Manager is up");
+                let list = tree.get::<WindowList>(dialog.windows).unwrap();
+                probe.lock().unwrap().push(list.windows());
+            }),
+        ],
+    );
+    assert_eq!(*seen.lock().unwrap(), [vec![shell(&app).manager]]);
+}
+
+#[test]
+fn the_list_entry_is_alt_0_and_is_enabled() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Window", "List..."]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe.lock().unwrap().push((
+                key_caption(tree, item, Some(left)),
+                tree.command_enabled_from(command, Some(left)),
+            ));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("Alt-0".to_string(), true)]);
+}
+
+#[test]
+fn alt_0_behind_the_console_is_left_for_the_child() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    listing(
+        &mut app,
+        vec![ctrl("o").into(), wait(), alt_0().into(), wait()],
+    );
+    assert!(app.context.tree.modal().is_none());
 }

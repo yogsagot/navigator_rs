@@ -29,6 +29,8 @@ pub mod menu;
 pub mod spacer;
 pub mod timer;
 pub mod window;
+pub mod window_list;
+pub mod window_manager;
 
 pub use desktop::Desktop;
 pub use dialog::button::Button;
@@ -60,6 +62,8 @@ pub use menu::sub_menu::SubMenu;
 pub use spacer::Spacer;
 pub use timer::Timer;
 pub use window::Window;
+pub use window_list::WindowList;
+pub use window_manager::WindowManagerDialog;
 
 /// Register every style property the library declares.
 ///

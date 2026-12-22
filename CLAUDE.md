@@ -561,6 +561,22 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (`Shell::hide_console`, `toggle_console`'s hiding half, since the shell is lifted), and `new_manager` no longer
   does it itself, so Disk > Directory tree from the console shows its window too. On the pty a window opened with no
   file manager to follow lists the working directory, which the harness makes differ.
+- Windows list (Python's `289337f3d`): Window > List (**Alt+0**, the desktop's key; `navml::commands::WindowManager`
+  "List") is DOS Navigator's *Windows Manager*: navml's Rust-only **`WindowList`** (`widgets/window_list/`, a
+  `ListViewer` embedder `Deref`ing to it; rows are `WindowRow { window, name, closable }`, names read once per window;
+  Enter emits the tree's `ChosenEvent`, its node carrying the window as data) and markup+Rust
+  **`WindowManagerDialog(Dialog)`** (`widgets/window_manager/`; `insert_for(tree, frame, desktop)`, `listed`,
+  `refresh`, `buttons_row`, `close_selected`; OK answers `Answer::of(WidgetId)`; Close greyed by a mounted effect on
+  the row's `closable`). The desktop spawns `window_manager(waker, desktop)`, which first asks through `Waker::call`
+  whether any window would be listed (Python builds the dialog and checks; `Dialog::execute` shows what it builds).
+  Python's overridable `Window.list_name()` is **`Window::list_name(tree, id)`** -- the title unless
+  `Window::set_list_name` gave a closure, as `Dialog::set_accept` stands for `accept` -- and nav's `Manager` names
+  itself after the panel the desktop will give back (`Desktop::saved_focus`). **A window with nothing focusable holds
+  the keyboard** (`Window::take_keyboard(tree, id, holding)`, its `is_holding_keyboard` cell, which `Desktop::open`
+  keeps a copy of, since a press activates a window while it is lifted); its guard is "under the root", not
+  `is_mounted`, because a desktop's own `mounted` runs before its windows are flagged. **Known difference**: crossterm
+  reads every `CSI n;m R` as a cursor-position report and drops it, so a legacy xterm's modified F3 (`ESC[1;5R`,
+  Ctrl+F3) never arrives; the pty drivers send `ESC[13;5~`. Under the kitty protocol F3 is `CSI 13;..~` and works.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -572,11 +588,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `322cebb68` "Window open event shows desktop". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `289337f3d` "Windows list". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
-`1e6a8fdcd` "readme" touch only docs.) Next: `289337f3d` "Windows list".
+`1e6a8fdcd` "readme" touch only docs.) Next: `1da32abfb` "Screenshot" (a tool, `tools/screenshot.py`, beside its docs).
 
 ## Commands
 

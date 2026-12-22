@@ -298,6 +298,7 @@ fn the_shipped_components_build() {
             "widgets/dialog/scroll_bar/scroll_bar_nml.rs",
             "widgets/dialog/static_text/static_text_nml.rs",
             "widgets/window/window_nml.rs",
+            "widgets/window_manager/window_manager_nml.rs",
         ]
     );
 }

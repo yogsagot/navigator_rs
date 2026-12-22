@@ -217,7 +217,7 @@ fn the_markup_s_tree_is_what_paints() {
 
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 10] = [
+const MARKUP_HALVES: [&str; 11] = [
     "field",
     "static_text",
     "label",
@@ -228,6 +228,7 @@ const MARKUP_HALVES: [&str; 10] = [
     "input_line",
     "list_viewer",
     "scroll_bar",
+    "window_manager",
 ];
 
 /// One file of a shipped component: `src/widgets/<stem>/<stem><suffix>`, or

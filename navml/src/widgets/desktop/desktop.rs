@@ -29,14 +29,19 @@
 use std::any::Any;
 use std::collections::HashMap;
 
+use navkit::application::Waker;
 use navkit::commands::{Binding, Command, binding};
 use navkit::events::{CustomEvent, EventType};
 use navkit::reactive::Reactive;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
-use crate::commands::{CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, ZoomWindow};
+use crate::commands::{
+    CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, WindowManager, ZoomWindow,
+};
+use crate::widgets::dialog::dialog::Dialog;
 use crate::widgets::window::Window;
+use crate::widgets::window_manager::WindowManagerDialog;
 
 /// A window was opened on a desktop.
 ///
@@ -62,6 +67,10 @@ pub struct Desktop {
     /// What had the keyboard in each window when it last stopped being the
     /// active one.
     saved_focus: HashMap<WidgetId, WidgetId>,
+    /// Each opened window's [`Window::is_holding_keyboard`], read while that
+    /// window is out of the tree -- as it is while a press on it activates
+    /// it.
+    holding: HashMap<WidgetId, Reactive<bool>>,
 }
 
 impl Desktop {
@@ -74,7 +83,23 @@ impl Desktop {
             geometry,
             active_window: Reactive::new(None).named("Desktop.active_window"),
             saved_focus: HashMap::new(),
+            holding: HashMap::new(),
         }
+    }
+
+    /// What had the keyboard in `window` when it last stopped being the
+    /// active one -- what it will get back.
+    pub fn saved_focus(&self, window: WidgetId) -> Option<WidgetId> {
+        self.saved_focus.get(&window).copied()
+    }
+
+    /// `window`'s [`Window::is_holding_keyboard`]: the copy kept when it was
+    /// opened, else the window's own, if it is in the tree.
+    fn holding(&self, tree: &Tree, window: WidgetId) -> Option<Reactive<bool>> {
+        self.holding.get(&window).copied().or_else(|| {
+            tree.find::<Window>(window)
+                .map(|window| window.is_holding_keyboard)
+        })
     }
 
     /// Run `call` with desktop `id` taken out of the tree; None if it is
@@ -117,6 +142,7 @@ impl Desktop {
     pub fn open(&mut self, id: WidgetId, tree: &mut Tree, window: WidgetId) -> WidgetId {
         if let Some(on) = tree.find::<Window>(window) {
             on.desktop.set(Some(self.active_window));
+            self.holding.insert(window, on.is_holding_keyboard);
         }
         tree.add(id, window);
         if tree.is_mounted(id) {
@@ -149,7 +175,13 @@ impl Desktop {
             // A modal is up: the window comes forward, the keyboard stays.
             return;
         }
-        if let Some(&saved) = self.saved_focus.get(&window)
+        let holding = self.holding(tree, window);
+        let mut saved = self.saved_focus.get(&window).copied();
+        if saved == Some(window) && holding.is_some_and(|cell| cell.get_untracked()) {
+            // Held only for want of anything else: ask again, in case there is.
+            saved = None;
+        }
+        if let Some(saved) = saved
             && tree.contains(saved)
             && tree.is_mounted(saved)
             && tree.holds(window, Some(saved))
@@ -160,11 +192,16 @@ impl Desktop {
         if tree.holds(window, tree.focused()) {
             return;
         }
-        match tree.focusable(window).first() {
-            Some(&first) => {
-                tree.focus(first);
-            }
-            None => tree.set_focused(None),
+        match holding {
+            Some(holding) => Window::take_keyboard(tree, window, holding),
+            // Not a `Window` at all: the first thing in it that will take
+            // the keyboard, else nothing.
+            None => match tree.focusable(window).first() {
+                Some(&first) => {
+                    tree.focus(first);
+                }
+                None => tree.set_focused(None),
+            },
         }
     }
 
@@ -175,6 +212,8 @@ impl Desktop {
         }
         let was_active = self.active_window.get_untracked() == Some(window);
         tree.remove(id, window);
+        self.holding.remove(&window);
+        self.saved_focus.remove(&window);
         if !was_active {
             return;
         }
@@ -221,6 +260,12 @@ impl Desktop {
             self.next_window(id, tree);
         } else if event.is::<PreviousWindow>() {
             self.previous_window(id, tree);
+        } else if event.is::<WindowManager>() {
+            // Started, not awaited: a handler that waits for a dialog holds
+            // the loop that would paint it.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(window_manager(waker, id));
+            }
         } else if event.is::<CloseWindow>() {
             // What `Window::close` does on a desktop; this desktop is the one
             // running, so it is asked directly.
@@ -245,9 +290,10 @@ impl Widget for Desktop {
     /// which a terminal cannot deliver -- the window manager takes the one,
     /// and the other arrives as a plain Tab -- so they take the keys its
     /// status lines bind `cmNext` and `cmPrev` to everywhere, F9 and
-    /// Shift-F9.  That leaves Ctrl-F6 for DOS Navigator's Calculator.
-    /// Consulted after the active window's own children, because this desktop
-    /// is further from the focus than they are.
+    /// Shift-F9.  That leaves Ctrl-F6 for DOS Navigator's Calculator.  Alt-0
+    /// is the same menu's *List*, `cmWindowManager`.  Consulted after the
+    /// active window's own children, because this desktop is further from
+    /// the focus than they are.
     fn keys(&self) -> Vec<(&'static str, Binding)> {
         vec![
             ("ctrl+f5", binding(SizeMoveWindow)),
@@ -255,6 +301,7 @@ impl Widget for Desktop {
             ("f9", binding(NextWindow)),
             ("shift+f9", binding(PreviousWindow)),
             ("ctrl+f4", binding(CloseWindow)),
+            ("alt+0", binding(WindowManager)),
         ]
     }
 
@@ -265,6 +312,7 @@ impl Widget for Desktop {
             EventType::of::<NextWindow>(),
             EventType::of::<PreviousWindow>(),
             EventType::of::<CloseWindow>(),
+            EventType::of::<WindowManager>(),
         ]
     }
 
@@ -302,4 +350,37 @@ impl Widget for Desktop {
             EventType::of::<EmptiedEvent>(),
         ]
     }
+}
+
+/// Alt+0: *Windows Manager* over `desktop`, and the window chosen in it comes
+/// forward.
+///
+/// Activated only once the dialog is down, so the keyboard goes to the
+/// window rather than staying with the modal.  With no window worth listing
+/// nothing opens, as in `COLORS.PAS` -- asked first, since
+/// [`Dialog::execute`] shows whatever it builds.
+async fn window_manager(waker: Waker, desktop: WidgetId) {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    waker.call(move |context| {
+        let _ = sender.send(!WindowManagerDialog::listed(&context.tree, desktop).is_empty());
+    });
+    if receiver.await != Ok(true) {
+        return;
+    }
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        WindowManagerDialog::insert_for(tree, Frame::default(), desktop)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(&chosen) = answer.get::<WidgetId>() else {
+        return;
+    };
+    waker.call(move |context| {
+        let tree = &mut context.tree;
+        if tree.contains(desktop) && Desktop::windows(tree, desktop).contains(&chosen) {
+            Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, chosen));
+        }
+    });
 }

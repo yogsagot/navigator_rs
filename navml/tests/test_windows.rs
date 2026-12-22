@@ -574,6 +574,93 @@ fn keyboard_move_mode_moves_resizes_and_escape_undoes() {
     assert_eq!(app.context.tree.focused(), Some(win.inner));
 }
 
+/// A window with nothing inside, opened on `desktop`.
+fn open_bare(app: &mut Application<Plain>, desktop: WidgetId, frame: Frame) -> WidgetId {
+    let tree = &mut app.context.tree;
+    let bare = Window::insert(tree, frame);
+    Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, bare));
+    bare
+}
+
+/// With no focus at all a key reaches no widget, so the desktop's window
+/// keys would be dead while such a window is on top.
+#[test]
+fn a_window_with_nothing_to_focus_holds_the_keyboard_itself() {
+    let (mut app, desktop) = desk();
+    let first = open_new(&mut app, desktop, (0, 0, 30, 10));
+    let bare = open_bare(&mut app, desktop, at(10, 5, 30, 10));
+    assert_eq!(app.context.tree.focused(), Some(bare));
+    // Next window still works from it ...
+    handle(&mut app, [Event::Key(key("f9"))]);
+    assert_eq!(active_window(&app, desktop), Some(first.id));
+    assert_eq!(app.context.tree.focused(), Some(first.inner));
+    // ... and it gets the keyboard back,
+    handle(&mut app, [Event::Key(key("f9"))]);
+    assert_eq!(app.context.tree.focused(), Some(bare));
+    // as does Close.
+    handle(&mut app, [with("f4", |key| key.ctrl = true)]);
+    assert_eq!(app.context.tree.parent(bare), None);
+    assert_eq!(app.context.tree.focused(), Some(first.inner));
+}
+
+#[test]
+fn a_bare_window_keeps_the_keyboard_through_move_mode() {
+    let (mut app, desktop) = desk();
+    let bare = open_bare(&mut app, desktop, at(10, 5, 30, 10));
+    handle(
+        &mut app,
+        [
+            with("f5", |key| key.ctrl = true),
+            Event::Key(key("right")),
+            Event::Key(key("enter")),
+        ],
+    );
+    let tree = &app.context.tree;
+    assert_eq!(rect(&app, bare).0, 11);
+    assert!(!tree.get::<Window>(bare).unwrap().moving());
+    assert_eq!(tree.focused(), Some(bare));
+    assert!(tree.geometry(bare).can_focus.get());
+    handle(
+        &mut app,
+        [with("f5", |key| key.ctrl = true), Event::Key(key("escape"))],
+    );
+    assert_eq!(app.context.tree.focused(), Some(bare));
+}
+
+#[test]
+fn a_window_that_gains_a_control_hands_it_the_keyboard() {
+    let (mut app, desktop) = desk();
+    let first = open_new(&mut app, desktop, (0, 0, 30, 10));
+    let bare = open_bare(&mut app, desktop, at(10, 5, 30, 10));
+    let tree = &mut app.context.tree;
+    let inner = focusable(tree, at(1, 1, 5, 1));
+    tree.add(bare, inner);
+    Desktop::with(tree, desktop, |on, tree| {
+        on.activate(desktop, tree, first.id)
+    });
+    Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, bare));
+    assert_eq!(tree.focused(), Some(inner));
+    assert!(!tree.geometry(bare).can_focus.get());
+}
+
+/// Python's `list_name()`: the title, unless the window was told better.
+#[test]
+fn a_window_is_listed_by_its_title_unless_told_otherwise() {
+    let (mut app, desktop) = desk();
+    let win = open_new(&mut app, desktop, (0, 0, 30, 10));
+    let tree = &mut app.context.tree;
+    assert_eq!(Window::list_name(tree, win.id), "");
+    tree.get::<Window>(win.id)
+        .unwrap()
+        .title
+        .set("Editor".to_string());
+    assert_eq!(Window::list_name(tree, win.id), "Editor");
+    tree.get_mut::<Window>(win.id)
+        .unwrap()
+        .set_list_name(|_, _| "elsewhere".to_string());
+    assert_eq!(Window::list_name(tree, win.id), "elsewhere");
+}
+
 // -- Modal -------------------------------------------------------------------
 
 #[test]

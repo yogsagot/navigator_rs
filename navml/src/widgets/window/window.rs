@@ -45,7 +45,12 @@ use navkit::stylesheet::StyleProperty;
 use navkit::widget::{BORDER, Geometry, find_mut};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
+use std::rc::Rc;
+
 use crate::widgets::desktop::Desktop;
+
+/// What a window list calls a window; see [`Window::set_list_name`].
+pub type ListName = Rc<dyn Fn(&Tree, WidgetId) -> String>;
 
 mod window_nml {
     include!(concat!(env!("OUT_DIR"), "/widgets/window/window_nml.rs"));
@@ -191,6 +196,13 @@ pub struct Window {
     /// What had the keyboard, and the rectangle, when keyboard move/size mode
     /// began -- the first to give back, the second for Escape.
     key_move: Option<(Option<WidgetId>, Rect)>,
+    /// Whether `can_focus` is on only because nothing inside can take the
+    /// keyboard -- see [`Window::take_keyboard`].  A cell, so the desktop
+    /// can read it while this window is out of the tree running a handler.
+    pub is_holding_keyboard: Reactive<bool>,
+    /// What a window list calls this window, when it knows better than its
+    /// title; see [`Window::list_name`].
+    list_name: Option<ListName>,
 }
 
 impl std::ops::Deref for Window {
@@ -225,7 +237,66 @@ impl Window {
             restore: None,
             drag: None,
             key_move: None,
+            is_holding_keyboard: Reactive::new(false).named("Window.is_holding_keyboard"),
+            list_name: None,
         }
+    }
+
+    // -- the keyboard -------------------------------------------------------
+
+    /// Give the keyboard to the first control inside window `id`, or hold it
+    /// there.
+    ///
+    /// **A window with nothing focusable holds the keyboard itself**, as a
+    /// Turbo Vision `TWindow` was the selected view when it had nothing else
+    /// to select.  Left with no focus at all, a key would reach no widget --
+    /// not this window's own key table, not the desktop's window keys -- and
+    /// the only ways out would be the mouse and the application's table.
+    /// Decided again on every activation, so a window that has since gained
+    /// a control hands it the keyboard instead.  `holding` is the window's
+    /// [`Window::is_holding_keyboard`], passed in because the window may be
+    /// out of the tree.
+    pub fn take_keyboard(tree: &mut Tree, id: WidgetId, holding: Reactive<bool>) {
+        // Under the root, as Python's `self.application` answers by walking
+        // up -- not the mount flag, which a desktop's own `mounted` runs
+        // before its windows get.
+        if !tree.root().is_some_and(|root| tree.holds(root, Some(id))) {
+            return;
+        }
+        let geometry = tree.geometry(id);
+        if holding.get_untracked() {
+            holding.set(false);
+            geometry.can_focus.set(false);
+        }
+        if let Some(&first) = tree.focusable(id).first() {
+            tree.focus(first);
+            return;
+        }
+        holding.set(true);
+        geometry.can_focus.set(true);
+        tree.focus(id);
+    }
+
+    /// What the window list calls window `id`: DOS Navigator's `cmGetName`.
+    ///
+    /// The title, unless the window was told better with
+    /// [`Window::set_list_name`] -- Python's overridable `list_name()`.  An
+    /// empty name keeps a window out of the list altogether, as it did in the
+    /// original.  Asked of the tree, so the window must not be lifted.
+    pub fn list_name(tree: &Tree, id: WidgetId) -> String {
+        let Some(window) = tree.find::<Window>(id) else {
+            return String::new();
+        };
+        match &window.list_name {
+            Some(name) => name(tree, id),
+            None => window.title.get(),
+        }
+    }
+
+    /// Name this window for the window list otherwise than by its title: a
+    /// derived window's `list_name`, as `Dialog::set_accept` is its `accept`.
+    pub fn set_list_name(&mut self, name: impl Fn(&Tree, WidgetId) -> String + 'static) {
+        self.list_name = Some(Rc::new(name));
     }
 
     /// Run `call` with the window `id` is, or embeds, taken out of the tree;
@@ -497,22 +568,19 @@ impl Window {
         if !keep {
             self.shape().set_rect(rect);
         }
-        match previous.filter(|&widget| {
-            tree.contains(widget) && tree.is_mounted(widget) && tree.holds(id, Some(widget))
+        let holding = self.is_holding_keyboard;
+        if let Some(widget) = previous.filter(|&widget| {
+            widget != id
+                && tree.contains(widget)
+                && tree.is_mounted(widget)
+                && tree.holds(id, Some(widget))
         }) {
-            Some(widget) => {
-                tree.focus(widget);
-            }
-            None => {
-                if let Some(&first) = tree.focusable(id).iter().find(|&&widget| widget != id) {
-                    tree.focus(first);
-                }
-            }
+            tree.focus(widget);
+            self.geometry.can_focus.set(holding.get_untracked());
+            return;
         }
-        self.geometry.can_focus.set(false);
-        if tree.focused() == Some(id) {
-            tree.set_focused(None);
-        }
+        self.geometry.can_focus.set(holding.get_untracked());
+        Window::take_keyboard(tree, id, holding);
     }
 
     /// The window's own keys, which are the move/size mode's alone.  A

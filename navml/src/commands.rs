@@ -50,6 +50,10 @@ commands! {
     NextWindow => "";
     /// Bring the previous window forward.
     PreviousWindow => "";
+    /// List the windows on the desktop, to switch to one or close one.
+    ///
+    /// DOS Navigator's `cmWindowManager`, Window > List (Alt-0).
+    WindowManager => "List";
     /// Dismiss a dialog without an answer.
     Cancel => "Cancel";
     /// Press a dialog's default button, wherever the focus is.

@@ -16,6 +16,7 @@ use navkit::reactive::{Computed, Reactive, untracked};
 use navkit::timers::Repeat;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
+use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
@@ -116,12 +117,50 @@ impl Manager {
         })
         .named("Manager.active_panel");
         tree.geometry(markup.directory_tree).visible.set(false);
+        let mut markup = markup;
+        markup.base.set_list_name(move |tree, id| {
+            Manager::list_name(tree, id, left, right, tree_replaces, active_panel)
+        });
         Manager {
             markup,
             active_panel,
             tree_replaces,
             locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
         }
+    }
+
+    /// The active panel's directory: what the window list shows for the
+    /// manager `id`.
+    ///
+    /// DOS Navigator's double window passed `cmGetName` on to its panel.  A
+    /// window in the background has lost the keyboard, so which panel was
+    /// active is read off what it will get back -- the desktop's saved focus
+    /// -- not off the focus.
+    fn list_name(
+        tree: &Tree,
+        id: WidgetId,
+        left: WidgetId,
+        right: WidgetId,
+        tree_replaces: Reactive<Option<WidgetId>>,
+        active_panel: Computed<WidgetId>,
+    ) -> String {
+        let saved = Window::desktop_of(tree, id)
+            .and_then(|desktop| tree.get::<Desktop>(desktop))
+            .and_then(|desktop| desktop.saved_focus(id));
+        let panel = match saved {
+            Some(saved)
+                if tree_replaces.get_untracked().is_none()
+                    && !tree.holds(id, tree.focused())
+                    && (saved == left || saved == right) =>
+            {
+                saved
+            }
+            _ => active_panel.get_untracked(),
+        };
+        Manager::path_of(tree, panel)
+            .get_untracked()
+            .display()
+            .to_string()
     }
 
     /// The path cell of panel `panel`.

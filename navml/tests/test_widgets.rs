@@ -30,14 +30,14 @@ use navml::widgets::{
     Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, History,
     HorizontalLayout, InputLine, Label, Layout, ListViewer, MenuBar, MenuBox, MenuItem, MenuLine,
     Modal, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, Timer, TreeView,
-    VerticalLayout, Window,
+    VerticalLayout, Window, WindowList, WindowManagerDialog,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 30] = [
+const WIDGETS: [(&str, Insert); 32] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
@@ -69,6 +69,8 @@ const WIDGETS: [(&str, Insert); 30] = [
     ("spacer", Spacer::insert),
     ("timer", Timer::insert),
     ("window", Window::insert),
+    ("window_list", WindowList::insert),
+    ("window_manager", WindowManagerDialog::insert),
 ];
 
 /// Sizes every widget has to survive.  The degenerate ones are the point:
