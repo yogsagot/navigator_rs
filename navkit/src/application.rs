@@ -228,6 +228,7 @@ impl Waker {
 pub struct AppContext {
     pub tree: Tree,
     running: bool,
+    is_tty: bool,
     size: (i32, i32),
     sender: UnboundedSender<Message>,
 }
@@ -236,6 +237,13 @@ impl AppContext {
     /// True between the first frame and [`AppContext::exit`].
     pub fn is_running(&self) -> bool {
         self.running
+    }
+
+    /// Whether the terminal is a real one, with somebody looking at it --
+    /// Python's `self.terminal.is_tty`, for a hook, which reaches only the
+    /// context.  Known from the start of the run.
+    pub fn is_tty(&self) -> bool {
+        self.is_tty
     }
 
     /// The screen's `(width, height)`.
@@ -427,6 +435,7 @@ impl<H: Hooks> Application<H> {
             context: AppContext {
                 tree,
                 running: false,
+                is_tty: false,
                 size: (width, height),
                 sender,
             },
@@ -592,6 +601,7 @@ impl<H: Hooks> Application<H> {
     /// restored and the panic carries on.
     pub async fn run_async(&mut self) -> io::Result<()> {
         self.context.running = true;
+        self.context.is_tty = self.terminal.is_tty();
         self.terminal.start();
         if let Some(title) = self.title.clone() {
             self.terminal.set_title(&title);

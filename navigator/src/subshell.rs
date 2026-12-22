@@ -88,6 +88,22 @@ pub struct Report {
     pub fed: bool,
     /// A command the command line sent is done.
     pub finished: Option<CommandFinished>,
+    /// The shell printed a prompt: its bytes, held back as they are, and the
+    /// directory it was printed in.  Python's `on_prompt` callback.
+    pub prompt: Option<(Vec<u8>, Option<PathBuf>)>,
+}
+
+impl Report {
+    /// This report and `later` together: a later finish or prompt wins.
+    pub fn merge(&mut self, later: Report) {
+        self.fed |= later.fed;
+        if later.finished.is_some() {
+            self.finished = later.finished;
+        }
+        if later.prompt.is_some() {
+            self.prompt = later.prompt;
+        }
+    }
 }
 
 /// A handler the pty reaches the loop with.
@@ -99,23 +115,7 @@ pub struct Connection {
     pub waker: Waker,
     pub on_output: Handler<Vec<u8>>,
     pub on_exit: Handler<i32>,
-    /// The shell has said nothing for [`LINE_EDITOR_WAIT`] since a prompt:
-    /// the owner hands the number back to [`Subshell::on_quiet`].
-    pub on_quiet: Handler<u64>,
 }
-
-/// How long a command waits after the prompt for the line editor to say
-/// whether it takes bracketed paste.
-///
-/// **Not in Python**, which sends at the prompt's end and decides on brackets
-/// from the read the mark came in.  zsh's line editor turns bracketed paste
-/// on *after* the prompt it printed, so whether the two share a read is
-/// timing: when they do not, a tab in the command is a completion request.
-/// Here a command waits until bracketed paste is turned on, or until the
-/// shell has said nothing for this long -- each read starts the wait again,
-/// since zsh writes its line editor's start in several (`dash` has no line
-/// editor to start, and says nothing).
-pub const LINE_EDITOR_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// bash: its own rc files, then a `PROMPT_COMMAND` hook.  `NONCE` and `{MARK}`
 /// are filled in by [`filled`].
@@ -126,7 +126,13 @@ __nav_prompt() {
     p=${p//\$/\\\$}
     p=${p//\`/\\\`}
     printf '\033]{MARK};NONCE;D;%s;%s\007' "$__nav_status" "$PWD"
-    PS1="\[\033]{MARK};NONCE;A\007\]$p>\[\033]{MARK};NONCE;B\007\]"
+    # The user's own prompt, bracketed rather than replaced: whatever set it
+    # -- the rc, or a prompt command that rebuilds it every time -- left
+    # something other than what we set last, and that is the one to keep.
+    [[ $PS1 != "$__nav_wrapped" ]] && __nav_ps1=$PS1
+    local own=${__nav_ps1:-$p>}
+    __nav_wrapped="\[\033]{MARK};NONCE;A\007\]$own\[\033]{MARK};NONCE;B\007\]"
+    PS1=$__nav_wrapped
     PS2=''
 }
 if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
@@ -154,7 +160,9 @@ unset NAV_USER_ZDOTDIR __nav_zdotdir
 __nav_status() { __nav_s=$? }
 __nav_prompt() {
     printf '\e]{MARK};NONCE;D;%s;%s\a' "$__nav_s" "$PWD"
-    PS1=$'%{\e]{MARK};NONCE;A\a%}%/>%{\e]{MARK};NONCE;B\a%}'
+    [[ $PS1 != "$__nav_wrapped" ]] && __nav_ps1=$PS1
+    __nav_wrapped=$'%{\e]{MARK};NONCE;A\a%}'"${__nav_ps1:-%/>}"$'%{\e]{MARK};NONCE;B\a%}'
+    PS1=$__nav_wrapped
     PS2='' RPS1='' RPROMPT=''
 }
 precmd_functions=(__nav_status $precmd_functions __nav_prompt)
@@ -199,10 +207,13 @@ fn which(name: &str) -> Option<PathBuf> {
 /// The rc files are written into `directory`.  bash and zsh are integrated in
 /// their own terms; anything else -- fish, tcsh -- has no hook written for
 /// it, so bash stands in if it is installed and a POSIX `sh` otherwise.
+/// `user_zdotdir` is the user's own `$ZDOTDIR`, which zsh is pointed away
+/// from and then back to.
 pub fn shell_argv(
     shell: &str,
     directory: &Path,
     nonce: &str,
+    user_zdotdir: Option<String>,
 ) -> std::io::Result<(Vec<String>, Environment)> {
     let file_name = |shell: &str| {
         Path::new(shell)
@@ -234,7 +245,7 @@ pub fn shell_argv(
             "ZDOTDIR".to_string(),
             directory.to_string_lossy().into_owned(),
         )];
-        if let Ok(user) = std::env::var("ZDOTDIR") {
+        if let Some(user) = user_zdotdir {
             environment.push(("NAV_USER_ZDOTDIR".to_string(), user));
         }
         return Ok((vec![shell, "-i".to_string()], environment));
@@ -379,14 +390,14 @@ pub struct Subshell {
     /// What to send once the shell is ready: `(text, silent)`.
     queue: VecDeque<(String, bool)>,
     paste: bool,
-    /// A prompt ended with bracketed paste off: the next command waits for
-    /// it to come on, or for [`LINE_EDITOR_WAIT`] of quiet (see there).
-    is_waiting: bool,
-    /// Which wait the last timer was started for: an older one's quiet is
-    /// not quiet any more.
-    wait: u64,
-    /// The started shell's connection, for the wait's timer.
-    connection: Option<Connection>,
+    /// The line editor is zsh's, which reads a bracketed paste whenever.
+    is_zle: bool,
+    /// Where [`Subshell::sync`] last asked the shell to be, until it is sent.
+    wanted: Option<PathBuf>,
+    /// Variables set (`Some`) or removed (`None`) in the shell's environment
+    /// on top of Navigator's own -- what a test gives a `HOME` of its own
+    /// with, where Python's monkeypatches the process's.
+    pub environment: Vec<(String, Option<String>)>,
 }
 
 impl Subshell {
@@ -410,9 +421,9 @@ impl Subshell {
             silent: false,
             queue: VecDeque::new(),
             paste: false,
-            is_waiting: false,
-            wait: 0,
-            connection: None,
+            is_zle: false,
+            wanted: None,
+            environment: Vec::new(),
         }
     }
 
@@ -459,13 +470,29 @@ impl Subshell {
             return;
         }
         self.directory = Some(directory.clone());
-        let Ok((argv, extra)) = shell_argv(&self.shell, &directory, &self.nonce) else {
+        let user_zdotdir = match self.environment.iter().find(|(name, _)| name == "ZDOTDIR") {
+            Some((_, value)) => value.clone(),
+            None => std::env::var("ZDOTDIR").ok(),
+        };
+        let Ok((argv, extra)) = shell_argv(&self.shell, &directory, &self.nonce, user_zdotdir)
+        else {
             self.cleanup();
             return;
         };
+        self.is_zle = Path::new(&argv[0]).file_name() == Some(OsStr::new("zsh"));
+        let changed = |name: &str| {
+            extra.iter().any(|(added, _)| added == name)
+                || self.environment.iter().any(|(set, _)| set == name)
+        };
         let mut environment: Vec<(String, String)> = std::env::vars()
-            .filter(|(name, _)| !extra.iter().any(|(added, _)| added == name))
+            .filter(|(name, _)| !changed(name))
             .collect();
+        environment.extend(
+            self.environment
+                .iter()
+                .filter(|(name, _)| !extra.iter().any(|(added, _)| added == name))
+                .filter_map(|(name, value)| Some((name.clone(), value.clone()?))),
+        );
         environment.extend(extra);
         self.tail.clear();
         self.prompt.clear();
@@ -473,8 +500,6 @@ impl Subshell {
         self.ready = false;
         self.silent = false;
         self.paste = false;
-        self.is_waiting = false;
-        self.connection = Some(connection.clone());
         self.busy.set(false);
         let (on_output, on_exit) = (connection.on_output.clone(), connection.on_exit.clone());
         let mut process = PtyProcess::new(&argv)
@@ -546,11 +571,11 @@ impl Subshell {
             self.start(cwd, clamp_u16(columns), clamp_u16(lines), connection);
             if !self.is_running() {
                 return Report {
-                    fed: false,
                     finished: Some(CommandFinished {
                         status: 127,
                         cwd: self.cwd.clone(),
                     }),
+                    ..Report::default()
                 };
             }
         } else if let Some(cwd) = cwd
@@ -564,27 +589,41 @@ impl Subshell {
         self.send_next()
     }
 
-    /// The timer for wait number `wait` ran out: if the shell has said
-    /// nothing since, its line editor has had its chance.
-    pub fn on_quiet(&mut self, wait: u64) -> Report {
-        if wait != self.wait {
-            return Report::default();
-        }
-        self.flush()
+    /// Send the shell to `cwd` silently, so its next prompt is printed there.
+    ///
+    /// At once if it is idle, and otherwise at its next prompt: a running
+    /// command owns the shell, and one that has not started yet has no
+    /// prompt to print.  The prompt that follows is what [`Report::prompt`]
+    /// carries.
+    pub fn sync(&mut self, cwd: &Path) -> Report {
+        self.wanted = Some(cwd.to_path_buf());
+        self.follow()
     }
 
-    /// Stop waiting for the line editor and send what waits.
-    fn flush(&mut self) -> Report {
-        if !self.is_waiting {
+    fn follow(&mut self) -> Report {
+        if self.wanted.is_none()
+            || !self.is_running()
+            || self.busy.get_untracked()
+            || !self.queue.is_empty()
+        {
             return Report::default();
         }
-        self.is_waiting = false;
+        // Asked for once: a directory the cd cannot reach would otherwise be
+        // asked for again at every prompt the failed cd prints.
+        let Some(wanted) = self.wanted.take() else {
+            return Report::default();
+        };
+        if Some(wanted.as_path()) == self.cwd.as_deref() {
+            return Report::default();
+        }
+        let quoted = shell_quote(&wanted.to_string_lossy());
+        self.queue.push_back((format!(" cd -- {quoted}"), true));
         self.send_next()
     }
 
     fn send_next(&mut self) -> Report {
         let mut report = Report::default();
-        if !self.ready || self.is_waiting || self.process.borrow().is_none() {
+        if !self.ready || self.process.borrow().is_none() {
             return report;
         }
         let Some((text, silent)) = self.queue.pop_front() else {
@@ -600,7 +639,13 @@ impl Subshell {
             self.prompt = prompt;
         }
         let mut data = text.into_bytes();
-        if self.paste && !silent {
+        // zsh turns bracketed paste on in a write of its own *after* the
+        // prompt, so at the B mark it has usually not been seen yet -- and a
+        // command sent unbracketed then has its tabs taken for completion.
+        // ZLE binds the paste sequence whether or not it has announced it, so
+        // a line for zsh is always bracketed.  bash announces it before the
+        // prompt, and is taken at its word.
+        if (self.paste || self.is_zle) && !silent {
             // A tab is a completion request and a newline an Enter to a line
             // editor; pasted, the line is taken as written.
             data = [b"\x1b[200~".as_slice(), &data, b"\x1b[201~"].concat();
@@ -620,16 +665,7 @@ impl Subshell {
             let off = rfind(data, PASTE_OFF).map_or(-1, |at| at as isize);
             self.paste = on > off;
         }
-        // Waiting for the line editor: it has turned bracketed paste on, or
-        // it is still talking and the quiet starts again.
         let mut report = Report::default();
-        if self.is_waiting {
-            if self.paste {
-                report = self.flush();
-            } else {
-                self.start_timer();
-            }
-        }
         let mut data = [std::mem::take(&mut self.tail).as_slice(), data].concat();
         // A mark cut off by the end of the read is kept for the next one.
         if !self.nonce.is_empty()
@@ -647,10 +683,7 @@ impl Subshell {
                 report.fed |= self.text(&data[position..mark.start]);
                 position = mark.end;
                 let step = self.mark(mark.kind, mark.data.as_deref());
-                report.fed |= step.fed;
-                if step.finished.is_some() {
-                    report.finished = step.finished;
-                }
+                report.merge(step);
             }
         }
         report.fed |= self.text(&data[position..]);
@@ -709,11 +742,11 @@ impl Subshell {
                 } else if self.busy.get_untracked() && self.queue.is_empty() {
                     self.busy.set(false);
                     return Report {
-                        fed: false,
                         finished: Some(CommandFinished {
                             status: self.status,
                             cwd: self.cwd.clone(),
                         }),
+                        ..Report::default()
                     };
                 }
                 Report::default()
@@ -726,34 +759,15 @@ impl Subshell {
             _ => {
                 self.in_prompt = false;
                 self.ready = true;
-                if !self.paste && !self.queue.is_empty() {
-                    self.wait_for_line_editor();
-                }
-                self.send_next()
+                let mut report = Report {
+                    prompt: Some((self.prompt.clone(), self.cwd.clone())),
+                    ..Report::default()
+                };
+                report.merge(self.send_next());
+                report.merge(self.follow());
+                report
             }
         }
-    }
-
-    fn wait_for_line_editor(&mut self) {
-        if self.connection.is_some() {
-            self.is_waiting = true;
-            self.start_timer();
-        }
-    }
-
-    fn start_timer(&mut self) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        self.wait += 1;
-        let wait = self.wait;
-        std::thread::spawn(move || {
-            std::thread::sleep(LINE_EDITOR_WAIT);
-            let on_quiet = connection.on_quiet.clone();
-            connection
-                .waker
-                .call(move |context| on_quiet(context, wait));
-        });
     }
 
     /// The shell itself went: the next command starts another.  A command it
@@ -768,18 +782,16 @@ impl Subshell {
         *process = None;
         drop(process);
         self.ready = false;
-        self.is_waiting = false;
-        self.connection = None;
         self.queue.clear();
         self.cleanup();
         let was_busy = self.busy.get_untracked();
         self.busy.set(false);
         Report {
-            fed: false,
             finished: was_busy.then(|| CommandFinished {
                 status,
                 cwd: self.cwd.clone(),
             }),
+            ..Report::default()
         }
     }
 }
@@ -815,6 +827,8 @@ mod tests {
     use navkit::Application;
     use navkit::testing::{FakeTerminal, NoHooks};
 
+    use crate::widgets::console::console::prompt_cells;
+
     const SHELLS: [&str; 3] = ["bash", "zsh", "sh"];
 
     fn text(screen: &ConsoleScreen) -> Vec<String> {
@@ -829,6 +843,9 @@ mod tests {
     /// A finished command: its status and directory.
     type Finished = (i32, Option<PathBuf>);
 
+    /// A prompt the shell printed: its bytes and directory.
+    type Prompt = (Vec<u8>, Option<PathBuf>);
+
     /// The running session: the handlers reach it here, since they are handed
     /// only the application's context.
     struct Session {
@@ -836,23 +853,37 @@ mod tests {
         connection: Option<Connection>,
         commands: VecDeque<(String, Option<PathBuf>)>,
         finished: Vec<Finished>,
+        prompts: Vec<Prompt>,
+        /// Stop at the first prompt printed here, rather than after the last
+        /// command.
+        until: Option<PathBuf>,
+        /// Whether the shell was still running when the session ended.
+        running: bool,
     }
 
     thread_local! {
         static SESSION: Cell_<Option<Session>> = const { Cell_::new(None) };
     }
 
-    /// Act on `report`: record a finished command and send the next, or stop.
+    /// Act on `report`: record a prompt, and a finished command, then send
+    /// the next command or stop.
     fn advance(context: &mut AppContext, report: Report) {
-        let Some(finished) = report.finished else {
-            return;
-        };
-        let more = SESSION.with_borrow_mut(|session| {
+        let stop = SESSION.with_borrow_mut(|session| {
             let session = session.as_mut().unwrap();
+            if let Some(prompt) = report.prompt {
+                let arrived = session.until.is_some() && prompt.1 == session.until;
+                session.prompts.push(prompt);
+                if arrived {
+                    return true;
+                }
+            }
+            let Some(finished) = report.finished else {
+                return false;
+            };
             session.finished.push((finished.status, finished.cwd));
-            next(session)
+            !next(session)
         });
-        if !more {
+        if stop {
             context.exit();
         }
     }
@@ -870,9 +901,30 @@ mod tests {
         true
     }
 
-    /// Run `commands` one after another in `shell`; the screen's text, what
-    /// finished, and whether the shell is still running.
-    fn session(shell: &str, commands: &[(&str, &Path)]) -> (Vec<String>, Vec<Finished>, bool) {
+    /// A home of our own, whose rc files set the prompt DOS Navigator drew.
+    ///
+    /// The hook keeps whatever prompt the user's rc sets, so without this
+    /// every expectation below would be the prompt of whoever runs the suite.
+    fn home(bash: &str, zsh: &str) -> tempfile::TempDir {
+        let home = tempfile::TempDir::new().unwrap();
+        // Debian's /etc/bash.bashrc prints a sudo hint to a home without it.
+        std::fs::write(home.path().join(".sudo_as_admin_successful"), "").unwrap();
+        std::fs::write(home.path().join(".bashrc"), format!("{bash}\n")).unwrap();
+        std::fs::write(home.path().join(".zshrc"), format!("{zsh}\n")).unwrap();
+        home
+    }
+
+    fn plain_home() -> tempfile::TempDir {
+        home("PS1='$PWD>'", "PS1='%/>'")
+    }
+
+    /// `shell` in `home`, driven by `prepare` -- which queues commands, or
+    /// starts it -- until it is done; the session once the shell is stopped.
+    fn drive(
+        shell: &str,
+        home: &Path,
+        prepare: impl FnOnce(&mut Session) + Send + 'static,
+    ) -> Session {
         let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(80, 24));
         let connection = Connection {
             waker: app.waker(),
@@ -886,25 +938,27 @@ mod tests {
                     .with_borrow_mut(|session| session.as_mut().unwrap().subshell.on_exit(status));
                 advance(context, report);
             }),
-            on_quiet: Arc::new(|context, wait| {
-                let report = SESSION
-                    .with_borrow_mut(|session| session.as_mut().unwrap().subshell.on_quiet(wait));
-                advance(context, report);
-            }),
         };
         let mut subshell = Subshell::new(Rc::new(RefCell::new(ConsoleScreen::new(80, 24))));
         subshell.shell = which(shell).unwrap().to_string_lossy().into_owned();
+        subshell.environment = vec![
+            (
+                "HOME".to_string(),
+                Some(home.to_string_lossy().into_owned()),
+            ),
+            ("ZDOTDIR".to_string(), None),
+        ];
         SESSION.set(Some(Session {
             subshell,
             connection: Some(connection),
-            commands: commands
-                .iter()
-                .map(|(command, cwd)| (command.to_string(), Some(cwd.to_path_buf())))
-                .collect(),
+            commands: VecDeque::new(),
             finished: Vec::new(),
+            prompts: Vec::new(),
+            until: None,
+            running: false,
         }));
-        app.waker().call(|_| {
-            SESSION.with_borrow_mut(|session| next(session.as_mut().unwrap()));
+        app.waker().call(move |_| {
+            SESSION.with_borrow_mut(|session| prepare(session.as_mut().unwrap()));
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -917,10 +971,35 @@ mod tests {
             .expect("the shell never finished")
             .unwrap();
         let mut session = SESSION.take().unwrap();
-        let running = session.subshell.is_running();
+        session.running = session.subshell.is_running();
         session.subshell.stop();
+        session
+    }
+
+    /// Run `commands` one after another in `shell`, in `home`; the screen's
+    /// text, what finished, whether the shell is still running, and every
+    /// prompt it printed.
+    fn session_in(
+        shell: &str,
+        home: &Path,
+        commands: &[(&str, &Path)],
+    ) -> (Vec<String>, Vec<Finished>, bool, Vec<Prompt>) {
+        let commands: VecDeque<_> = commands
+            .iter()
+            .map(|(command, cwd)| (command.to_string(), Some(cwd.to_path_buf())))
+            .collect();
+        let session = drive(shell, home, move |session| {
+            session.commands = commands;
+            next(session);
+        });
         let screen = text(&session.subshell.screen.borrow());
-        (screen, session.finished, running)
+        (screen, session.finished, session.running, session.prompts)
+    }
+
+    fn session(shell: &str, commands: &[(&str, &Path)]) -> (Vec<String>, Vec<Finished>, bool) {
+        let home = plain_home();
+        let (screen, finished, running, _) = session_in(shell, home.path(), commands);
+        (screen, finished, running)
     }
 
     fn installed() -> Vec<&'static str> {
@@ -1017,6 +1096,125 @@ mod tests {
         assert_eq!(finished, [(3 << 8, Some(root.clone()))]);
         assert!(!running);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The shells with a hook that brackets the user's own prompt.
+    fn hooked() -> Vec<&'static str> {
+        installed()
+            .into_iter()
+            .filter(|&shell| shell != "sh")
+            .collect()
+    }
+
+    fn shown(data: &[u8]) -> String {
+        prompt_cells(data)
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_prompt_is_the_user_s_own() {
+        let home = home(r"PS1='[\w] \$ '", "PS1='[%~] %# '");
+        for shell in hooked() {
+            let root = directory();
+            let (screen, _, _, prompts) = session_in(shell, home.path(), &[("echo hi", &root)]);
+            let sign = if shell == "bash" { "$" } else { "%" };
+            let last = prompts
+                .last()
+                .unwrap_or_else(|| panic!("{shell}: no prompt"));
+            assert_eq!(last.1.as_ref(), Some(&root), "{shell}");
+            assert_eq!(
+                shown(&last.0),
+                format!("[{}] {sign} ", root.display()),
+                "{shell}"
+            );
+            // The same prompt is what the console log shows before the command.
+            assert_eq!(
+                screen[0],
+                format!("[{}] {sign} echo hi", root.display()),
+                "{shell}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_prompt_keeps_its_colours() {
+        let home = home(
+            r"PS1='\[\e[32m\]ok\[\e[0m\]> '",
+            r"PS1=$'%{\e[32m%}ok%{\e[0m%}> '",
+        );
+        for shell in hooked() {
+            let root = directory();
+            let (_, _, _, prompts) = session_in(shell, home.path(), &[("true", &root)]);
+            let cells = prompt_cells(&prompts.last().unwrap().0);
+            let text: String = cells.iter().map(|cell| cell.text.as_str()).collect();
+            assert_eq!(text, "ok> ", "{shell}");
+            let colours: Vec<_> = cells.iter().map(|cell| cell.style.fg).collect();
+            let green = Some(navkit::style::Color::Indexed(2));
+            assert_eq!(colours, [green, green, None, None], "{shell}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_prompt_a_prompt_command_rebuilds_is_followed() {
+        if which("bash").is_none() {
+            return;
+        }
+        let home = home(r#"n=0; PROMPT_COMMAND='n=$((n+1)); PS1="p$n> "'"#, "");
+        let root = directory();
+        let (screen, _, _, prompts) =
+            session_in("bash", home.path(), &[("true", &root), ("true", &root)]);
+        let shown: Vec<_> = prompts.iter().map(|(data, _)| shown(data)).collect();
+        // The prompt after the last command may still be on its way when the
+        // session stops: a command finishes at the D mark, before the prompt.
+        assert_eq!(shown[..2], ["p1> ", "p2> "]);
+        assert_eq!(screen, ["p1> true", "p2> true"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_last_line_of_a_multi_line_prompt_is_the_one_typed_on() {
+        let cells = prompt_cells(b"\x1b[34mfirst line\r\nsecond> ");
+        let text: String = cells.iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(text, "second> ");
+        // Colour set on the line above is still in force.
+        assert_eq!(cells[0].style.fg, Some(navkit::style::Color::Indexed(4)));
+    }
+
+    #[test]
+    fn sync_moves_an_idle_shell_and_reprompts_there() {
+        for shell in installed() {
+            let root = directory();
+            let b = root.join("b");
+            std::fs::create_dir(&b).unwrap();
+            let home = plain_home();
+            let (wanted, start) = (b.clone(), root.clone());
+            let session = drive(shell, home.path(), move |session| {
+                session.until = Some(wanted.clone());
+                // Asked before the shell is up: it is sent at the first prompt.
+                let report = session.subshell.sync(&wanted);
+                assert!(report.prompt.is_none());
+                let connection = session.connection.clone();
+                session
+                    .subshell
+                    .start(Some(&start), 80, 24, connection.as_ref());
+            });
+            assert_eq!(
+                session.prompts.last().unwrap().1.as_ref(),
+                Some(&b),
+                "{shell}"
+            );
+            // The silent cd left no trace.
+            let screen = text(&session.subshell.screen.borrow());
+            assert!(
+                !screen.iter().any(|line| line.contains("cd --")),
+                "{shell}: {screen:?}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     /// A subshell that never forks, listening for marks with the nonce `n`.

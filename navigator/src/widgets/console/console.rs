@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use navkit::console::{ConsoleScreen, seed_from_host};
 use navkit::reactive::{Reactive, effect};
+use navkit::screen::Cell as ScreenCell;
 use navkit::terminal::{encode_key_with, encode_mouse};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, MouseClickEvent, Surface, Tree, Widget, WidgetId, handled};
@@ -56,6 +57,33 @@ pub struct Console {
     /// When set, what [`Console::run`] would have run is kept here instead,
     /// and nothing finishes -- a test says when, as Python's replaces `run`.
     pub ran: RefCell<Option<Vec<Ran>>>,
+    /// When set, where [`Console::sync`] would have sent the shell is kept
+    /// here instead (Python's tests replace `Subshell.sync`).
+    pub synced: RefCell<Option<Vec<PathBuf>>>,
+    /// The shell's last prompt, as [`prompt_cells`] decodes it, and the
+    /// directory it was printed in.  Empty and `None` until the shell prints
+    /// one.
+    pub prompt: Reactive<Vec<ScreenCell>>,
+    pub prompt_cwd: Reactive<Option<PathBuf>>,
+}
+
+/// Wider than any row a prompt is typed on; a longer one wraps, and the row
+/// it wraps onto is the one the typing happens on.
+pub const PROMPT_COLUMNS: i32 = 256;
+
+/// The row a prompt leaves the cursor on, as cells: what the user types after.
+///
+/// Decoded by the same emulator the console is, on a screen one row tall, so
+/// every line break scrolls the one before it away and a multi-line prompt --
+/// starship's, say -- leaves its last line, with whatever colour the lines
+/// above it set still in force.  Cut at the cursor rather than at the last
+/// character, which keeps the space most prompts end in.
+pub fn prompt_cells(data: &[u8]) -> Vec<ScreenCell> {
+    let mut screen = ConsoleScreen::with_history(PROMPT_COLUMNS, 1, 1);
+    screen.feed(data);
+    let (column, _, _) = screen.cursor();
+    let surface = screen.surface();
+    (0..column).map(|x| surface.get(x, 0).clone()).collect()
 }
 
 impl Console {
@@ -90,6 +118,9 @@ impl Console {
             is_quiet: Cell::new(false),
             typed: RefCell::new(None),
             ran: RefCell::new(None),
+            synced: RefCell::new(None),
+            prompt: Reactive::new(Vec::new()).named("Console.prompt"),
+            prompt_cwd: Reactive::new(None).named("Console.prompt_cwd"),
         }
     }
 
@@ -128,37 +159,50 @@ impl Console {
                     return;
                 };
                 let report = console.subshell.borrow_mut().on_output(&data);
-                let revision = console.revision;
-                Console::report(revision, id, &mut context.tree, report);
+                if let Some(finished) = console.apply(report) {
+                    context.tree.emit_soon(id, finished);
+                }
             }),
             on_exit: Arc::new(move |context, status| {
                 let Some(console) = context.tree.get::<Console>(id) else {
                     return;
                 };
                 let report = console.subshell.borrow_mut().on_exit(status);
-                let revision = console.revision;
-                Console::report(revision, id, &mut context.tree, report);
-            }),
-            on_quiet: Arc::new(move |context, wait| {
-                let Some(console) = context.tree.get::<Console>(id) else {
-                    return;
-                };
-                let report = console.subshell.borrow_mut().on_quiet(wait);
-                let revision = console.revision;
-                Console::report(revision, id, &mut context.tree, report);
+                if let Some(finished) = console.apply(report) {
+                    context.tree.emit_soon(id, finished);
+                }
             }),
         })
     }
 
-    /// Act on what the shell did: repaint, and raise a finished command from
-    /// console `id`, to be heard after the call returns.
-    fn report(revision: Reactive<u64>, id: WidgetId, tree: &mut Tree, report: Report) {
+    /// Act on what the shell did: repaint, keep a prompt it printed, and
+    /// answer a finished command for the caller to raise.
+    fn apply(&self, report: Report) -> Option<CommandFinished> {
         if report.fed {
-            revision.update(|revision| revision + 1);
+            self.revision.update(|revision| revision + 1);
         }
-        if let Some(finished) = report.finished {
-            tree.emit_soon(id, finished);
+        if let Some((data, cwd)) = report.prompt {
+            self.prompted(&data, cwd);
         }
+        report.finished
+    }
+
+    /// The shell printed `data` as its prompt, in `cwd`.
+    pub fn prompted(&self, data: &[u8], cwd: Option<PathBuf>) {
+        self.prompt.set(prompt_cells(data));
+        self.prompt_cwd.set(cwd);
+    }
+
+    /// Send the idle shell to `cwd`, so its next prompt names it; recorded
+    /// instead when [`Console::synced`] is kept.
+    pub fn sync(&self, cwd: &Path) {
+        if let Some(synced) = self.synced.borrow_mut().as_mut() {
+            synced.push(cwd.to_path_buf());
+            return;
+        }
+        let report = self.subshell.borrow_mut().sync(cwd);
+        // Nothing finishes here: a silent cd is no command.
+        let _ = self.apply(report);
     }
 
     fn seed(&self) {
@@ -212,10 +256,7 @@ impl Console {
             .subshell
             .borrow_mut()
             .run(command, cwd, connection.as_ref());
-        if report.fed {
-            self.revision.update(|revision| revision + 1);
-        }
-        report.finished
+        self.apply(report)
     }
 
     pub fn is_running(&self) -> bool {

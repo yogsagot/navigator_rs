@@ -90,6 +90,18 @@ impl Navigator {
 }
 
 impl Hooks for Navigator {
+    /// Started now rather than on the first command, because its prompt is
+    /// what the command line shows -- to somebody looking at a terminal.
+    /// Headless, nobody is, and the first command starts it as before.
+    async fn on_start(&mut self, context: &mut AppContext) {
+        if context.is_tty() {
+            let console = self.shell(&context.tree).console;
+            if let Some(on) = context.tree.get::<Console>(console) {
+                on.start(console, &context.tree);
+            }
+        }
+    }
+
     async fn on_stop(&mut self, context: &mut AppContext) {
         // The shell would otherwise outlive the terminal it was talking to.
         let console = self.shell(&context.tree).console;

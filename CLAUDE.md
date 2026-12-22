@@ -609,11 +609,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   silent ` cd -- dir` is queued when the panel's directory differs; marks are matched by hand, a cut-off one kept
   as a tail. Python's callbacks are a **`Report`** (`fed`, `finished: Option<CommandFinished>`) each step returns,
   and the pty's handlers come in a `Connection` the `Console` builds (they look the console up by id).
-  `CommandFinished` is a `CustomEvent` the console raises with `emit_soon`; the `Shell` claims it. **Known
-  difference**: zsh turns bracketed paste on in reads *after* the prompt's B mark, so Python (which decides from the
-  mark's read) sends a tab unbracketed when they land apart; here a command waits until paste comes on or the shell
-  is quiet for `LINE_EDITOR_WAIT` (50 ms, restarted by each read, a thread posting `on_quiet(wait)` through the
-  waker). `Console` owns `subshell: RefCell<Subshell>` (its `process` an `Rc` shared with the size effect) and its
+  `CommandFinished` is a `CustomEvent` the console raises with `emit_soon`; the `Shell` claims it. zsh turns
+  bracketed paste on *after* the prompt's B mark, which Python's next commit answers by always bracketing a line for
+  zsh (see Command line shell prompt; the wait this step had is gone). `Console` owns `subshell: RefCell<Subshell>` (its `process` an `Rc` shared with the size effect) and its
   `busy` cell; `start(id, tree)`, `run(id, tree, command, cwd)` (a quiet console, or a start that fails, answers
   `CommandFinished` 127 at once), keys go to the program only while busy, the caret only while busy; `ran` records
   what `run` would have run (Python's tests replace `console.run`). navml's `InputLine` gained `build_accepting` and
@@ -649,6 +647,24 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   after each feed (the console's seed discards its own). The `Console` sends keys in the program's cursor mode,
   passes the mouse on while `tracks_mouse` (busy and a mode on; `typed` records both), and Navigator's wheel
   scrolling steps aside for it. Python's parser test `a_left_press_still_parses_as_left` is crossterm's.
+- Command line shell prompt (Python's `e3f2da2f1`): **the command line shows the user's own prompt**, colours and
+  all; `<dir>>` (`Shell::command_prompt`) stands in for `sh` and until the shell has printed one in the directory in
+  front. The bash and zsh hooks *bracket* whatever `PS1` the rc or a prompt command left (`__nav_wrapped`). A B mark
+  puts the held-back prompt and the shell's directory in **`Report::prompt`** (Python's `on_prompt` callback);
+  `Report::merge` joins a step's reports. `Console::prompted` decodes it with **`prompt_cells`** (a
+  `PROMPT_COLUMNS`x1 `ConsoleScreen`, cut at the cursor, so a multi-line prompt leaves its last line) into the
+  reactive `prompt`/`prompt_cwd`. `CommandLine`'s `PromptSource` now answers `(String, Vec<Cell>)`; it paints the
+  cells when there are any (`shown_cells` cuts from the left, a halved wide character becoming a space;
+  `prompt_width` is what room, clicks and the caret count; `over` fills what the shell left uncoloured from the
+  line's style), and `Shell::command_prompt_cells` is empty while `prompt_cwd` differs from `front_directory`.
+  **`Subshell::sync(cwd)`** sends the idle shell a silent `cd` (now, or at its next prompt; `wanted` is asked once).
+  Python's `_follow_panel` is an effect; finding the panel in front takes the tree, so the `Shell`'s prompt source
+  calls `Shell::follow_panel` each time the line paints, a captured `followed` cell keeping it to once per move.
+  `Console::synced` records instead (Python's tests replace `Subshell.sync`). **`LINE_EDITOR_WAIT` is gone**:
+  Python now brackets every line for zsh (`is_zle`), which closes the race the wait had worked around. navkit:
+  `AppContext::is_tty`, so `Navigator::on_start` starts the shell at once on a real terminal. The subshell tests run
+  in a `HOME` of their own (`Subshell::environment`, set or removed variables on top of Navigator's; `shell_argv`
+  takes the user's `ZDOTDIR`), where Python monkeypatches the process's.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -660,12 +676,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `a3f50726b` "Terminal input". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `e3f2da2f1` "Command line shell prompt". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `e3f2da2f1` "Command line shell prompt".
+screenshot tool and its docs.) Next: `4a401df79` "Terminal fixes - suggestions, copy, paste, up key".
 
 ## Commands
 

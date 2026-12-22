@@ -4674,6 +4674,88 @@ fn the_prompt_follows_the_active_panel() {
     );
 }
 
+/// Pretend the shell printed `data` as its prompt, in `cwd`.
+fn shell_prompt_with(cwd: PathBuf, data: &'static [u8]) -> Action {
+    on_console(move |console| console.prompted(data, Some(cwd)))
+}
+
+fn shell_prompt(cwd: PathBuf) -> Action {
+    shell_prompt_with(cwd, b"\x1b[32mme\x1b[0m$ ")
+}
+
+/// Move the right panel to `path`, as a navigation would.
+fn right_panel_to(path: PathBuf) -> Action {
+    Action::call(move |context| {
+        let root = context.tree.root().unwrap();
+        let manager = context.tree.get::<Shell>(root).unwrap().manager;
+        let right = context.tree.get::<Manager>(manager).unwrap().right;
+        context.tree.get::<Panel>(right).unwrap().path.set(path);
+    })
+}
+
+#[test]
+fn the_shell_s_own_prompt_is_painted_with_its_colours() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = typed("ls");
+    actions.push(shell_prompt(root.clone()));
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    assert_eq!(row_of(&buffer, 22).trim_end(), "me$ ls");
+    assert_eq!(buffer.get(0, 22).style.fg, Some(navkit::style::GREEN));
+    // What the shell left uncoloured is the line's own colour, not the terminal's.
+    let line = app.context.tree.geometry(shell(&app).command_line);
+    assert_eq!(buffer.get(2, 22).style.fg, line.style.get().fg);
+    assert_eq!(
+        command_line(&app).cursor_position(),
+        Some(("me$ ls".len() as i32, 0))
+    );
+}
+
+#[test]
+fn a_prompt_printed_in_another_directory_is_not_shown() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            shell_prompt(root.clone()),
+            right_panel_to(root.join("alpha")),
+            key("tab").into(),
+        ],
+    )
+    .unwrap();
+    // The shell has not caught up with the panel yet: DOS Navigator's prompt
+    // stands in until it does.
+    let buffer = desktop(&mut app);
+    assert!(command_line(&app).prompt_cells.borrow().is_empty());
+    assert_eq!(
+        *command_line(&app).prompt.borrow(),
+        format!("{}>", root.join("alpha").display())
+    );
+    assert!(row_of(&buffer, 22).starts_with(&command_line(&app).shown_prompt()));
+    console(&app).prompted(b"\x1b[32mme\x1b[0m$ ", Some(root.join("alpha")));
+    settle();
+    assert!(row_of(&desktop(&mut app), 22).starts_with("me$ "));
+}
+
+#[test]
+fn the_idle_shell_follows_the_active_panel() {
+    let (_directory, root) = fixture();
+    let app = quiet_navigator(&root);
+    // Python replaces `Subshell.sync`; the console keeps what it was asked.
+    *console(&app).synced.borrow_mut() = Some(Vec::new());
+    let mut app = app;
+    run_app(
+        &mut app,
+        vec![right_panel_to(root.join("alpha")), key("tab").into()],
+    )
+    .unwrap();
+    let asked = console(&app).synced.borrow().clone().unwrap();
+    assert_eq!(asked.first(), Some(&root));
+    assert_eq!(asked.last(), Some(&root.join("alpha")));
+}
+
 #[test]
 fn printable_keys_on_a_panel_are_typed_on_the_command_line() {
     let (_directory, root) = fixture();

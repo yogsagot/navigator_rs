@@ -100,10 +100,14 @@ impl Shell {
             geometry.set_stylesheet(scheme);
             let (line, console) = (markup.command_line, markup.console);
             let line_widget = tree.get_mut::<CommandLine>(line).expect("a CommandLine");
+            // Where the idle shell was last sent, so it is sent once per move.
+            let followed = std::cell::RefCell::new(None);
             line_widget.set_prompt_source(move |tree| {
-                tree.get::<Shell>(id)
-                    .map(|shell| shell.command_prompt(tree))
-                    .unwrap_or_default()
+                let Some(shell) = tree.get::<Shell>(id) else {
+                    return Default::default();
+                };
+                shell.follow_panel(tree, &followed);
+                (shell.command_prompt(tree), shell.command_prompt_cells(tree))
             });
             let caret = line_widget.caret();
             let busy = tree.get::<Console>(console).expect("a Console").busy;
@@ -166,19 +170,64 @@ impl Shell {
     /// panel's directory here, so the prompt says that one.  With no file
     /// manager open it is where the shell last was.
     pub fn command_prompt(&self, tree: &Tree) -> String {
+        match self
+            .front_directory(tree)
+            .or_else(|| self.shell_directory(tree))
+        {
+            Some(where_) => format!("{}>", where_.display()),
+            None => ">".to_string(),
+        }
+    }
+
+    /// The shell's own prompt, if it was printed where the command would run.
+    ///
+    /// A prompt printed somewhere else names the wrong directory, so it is
+    /// never shown: `<dir>>` stands in while the shell catches up with a
+    /// panel that moved.  With no file manager open, the shell is where the
+    /// command would run, and its prompt is always right.
+    pub fn command_prompt_cells(&self, tree: &Tree) -> Vec<navkit::screen::Cell> {
+        let Some(console) = tree.get::<Console>(self.console) else {
+            return Vec::new();
+        };
+        if let Some(where_) = self.front_directory(tree)
+            && console.prompt_cwd.get().as_ref() != Some(&where_)
+        {
+            return Vec::new();
+        }
+        console.prompt.get()
+    }
+
+    /// The active panel's directory in the file manager in front, if one is
+    /// open.
+    fn front_directory(&self, tree: &Tree) -> Option<PathBuf> {
         let window = tree
             .get::<Desktop>(self.desktop)
             .and_then(|desktop| desktop.active_window.get());
         let manager = window
             .filter(|&window| tree.get::<Manager>(window).is_some())
-            .or_else(|| self.active_manager(tree));
-        if let Some(manager) = manager {
-            return format!("{}>", Shell::active_path(tree, manager).display());
+            .or_else(|| self.active_manager(tree))?;
+        Some(Shell::active_path(tree, manager))
+    }
+
+    /// Keep the idle shell where the panel is, so its prompt names that
+    /// directory.
+    ///
+    /// Python's is an effect registered in `mounted`; finding the panel in
+    /// front takes the tree, which an effect cannot hold, so this is asked
+    /// where the prompt is -- each time the command line paints, which every
+    /// move of a panel causes -- and `followed` keeps it to once per move, as
+    /// an effect re-runs only when what it read changed.
+    fn follow_panel(&self, tree: &Tree, followed: &std::cell::RefCell<Option<PathBuf>>) {
+        let Some(where_) = self.front_directory(tree) else {
+            return;
+        };
+        if followed.borrow().as_ref() == Some(&where_) {
+            return;
         }
-        match self.shell_directory(tree) {
-            Some(where_) => format!("{}>", where_.display()),
-            None => ">".to_string(),
+        if let Some(console) = tree.get::<Console>(self.console) {
+            console.sync(&where_);
         }
+        *followed.borrow_mut() = Some(where_);
     }
 
     /// Where the shell last said it was, else where the console started it.

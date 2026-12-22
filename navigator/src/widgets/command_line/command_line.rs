@@ -11,9 +11,12 @@
 //!   key the panel declined walks up to -- so the caret is drawn by the
 //!   `Shell`'s `cursor_position` rather than by focus, and the line is never
 //!   in anybody's tab order.
-//! * **It paints its prompt**, `<directory>>`, before the text, and scrolls
-//!   the text in the room that is left.  No `◄`/`►` margins: the original
-//!   scrolled silently.
+//! * **It paints its prompt** before the text, and scrolls the text in the
+//!   room that is left.  No `◄`/`►` margins: the original scrolled silently.
+//!   The prompt is the shell's own, colours and all (`prompt_cells`), and DOS
+//!   Navigator's `<directory>>` (`prompt`) only until the shell has printed
+//!   one for the directory in front -- the one place this line is not the
+//!   original's, whose `SetDirShape` ignored `PROMPT`.
 //! * **Esc clears it and Ctrl+E / Ctrl+X walk the command history**, the keys
 //!   `CMDLINE.PAS` answers to while the panel eats Up and Down.
 //!
@@ -32,7 +35,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use navkit::events::{CustomEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
-use navkit::screen::Surface;
+use navkit::screen::{Cell as ScreenCell, Surface};
+use navkit::style::Style;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 use navml::component::Component;
@@ -42,8 +46,10 @@ use navml::widgets::dialog::input_line::{InputLine, InputLineMarkup};
 /// The history list the command line keeps, in [`navml::history::shared`].
 pub const HISTORY_ID: &str = "command";
 
-/// What the prompt says, asked of the tree each time the line paints.
-pub type PromptSource = Rc<dyn Fn(&Tree) -> String>;
+/// What the prompt says, asked of the tree each time the line paints: DOS
+/// Navigator's `<directory>>`, and the shell's own prompt as cells, which is
+/// painted instead whenever it holds any.
+pub type PromptSource = Rc<dyn Fn(&Tree) -> (String, Vec<ScreenCell>)>;
 
 /// A prompt and one line of input, above the key bar.
 pub struct CommandLine {
@@ -53,6 +59,10 @@ pub struct CommandLine {
     /// What is painted before the text -- the active panel's directory and
     /// `>` -- as it was last asked.
     pub prompt: RefCell<String>,
+    /// The shell's prompt as cells, each in the style the shell asked for,
+    /// as it was last asked.  Painted instead of `prompt` whenever it holds
+    /// any.
+    pub prompt_cells: RefCell<Vec<ScreenCell>>,
     /// The first character of the text shown, as the last paint scrolled it.
     /// The line's own, not `InputLine::first`: the room it scrolls in is
     /// what the prompt leaves.
@@ -88,6 +98,7 @@ impl CommandLine {
             base: InputLine::build_accepting(tree, id, geometry, false),
             prompt_source: None,
             prompt: RefCell::new(String::new()),
+            prompt_cells: RefCell::new(Vec::new()),
             first: Cell::new(0),
             recalled: Cell::new(-1),
             caret: Rc::new(Cell::new(None)),
@@ -99,7 +110,10 @@ impl CommandLine {
     }
 
     /// Ask `source` for the prompt each time the line paints.
-    pub fn set_prompt_source(&mut self, source: impl Fn(&Tree) -> String + 'static) {
+    pub fn set_prompt_source(
+        &mut self,
+        source: impl Fn(&Tree) -> (String, Vec<ScreenCell>) + 'static,
+    ) {
         self.prompt_source = Some(Rc::new(source));
     }
 
@@ -109,19 +123,46 @@ impl CommandLine {
         self.caret.clone()
     }
 
+    /// The most a prompt may take: a third of the row stays for text.
+    fn keep(&self) -> usize {
+        let width = self.geometry().width.get_untracked();
+        (width - (width / 3).max(1)).max(0) as usize
+    }
+
     /// The prompt, cut from the left so a third of the row stays for text.
     pub fn shown_prompt(&self) -> String {
-        let width = self.geometry().width.get_untracked();
         let prompt = chars(&self.prompt.borrow());
-        let keep = (width - (width / 3).max(1)).max(0) as usize;
-        let skip = prompt.len().saturating_sub(keep);
+        let skip = prompt.len().saturating_sub(self.keep());
         prompt[skip..].iter().collect()
+    }
+
+    /// The shell's prompt, cut from the left the same way.
+    pub fn shown_cells(&self) -> Vec<ScreenCell> {
+        let cells = self.prompt_cells.borrow();
+        let skip = cells.len().saturating_sub(self.keep());
+        let mut shown = cells[skip..].to_vec();
+        if let Some(first) = shown.first_mut()
+            && first.text.is_empty()
+        {
+            // The cut took the left half of a wide character.
+            first.text = " ".into();
+        }
+        shown
+    }
+
+    /// How many columns the prompt takes, whichever of the two is painted.
+    pub fn prompt_width(&self) -> usize {
+        if self.prompt_cells.borrow().is_empty() {
+            self.shown_prompt().chars().count()
+        } else {
+            self.shown_cells().len()
+        }
     }
 
     /// The row, less the prompt and the column the caret sits in at the end.
     pub fn room(&self) -> usize {
         let width = self.geometry().width.get_untracked();
-        (width - self.shown_prompt().chars().count() as i32 - 1).max(0) as usize
+        (width - self.prompt_width() as i32 - 1).max(0) as usize
     }
 
     pub fn value(&self) -> String {
@@ -255,7 +296,7 @@ impl Widget for CommandLine {
         if event.action != MouseAction::Press || event.button != MouseButton::Left {
             return handled(false);
         }
-        let start = self.shown_prompt().chars().count() as i32;
+        let start = self.prompt_width() as i32;
         if event.x >= start {
             let place = self.first.get() as isize + (event.x - start) as isize;
             self.base.move_to(place, event.shift);
@@ -278,7 +319,9 @@ impl Widget for CommandLine {
 
     fn render_in_tree(&self, _id: WidgetId, tree: &Tree, frame: &Frame, surface: &mut dyn Surface) {
         if let Some(source) = &self.prompt_source {
-            *self.prompt.borrow_mut() = source(tree);
+            let (prompt, cells) = source(tree);
+            *self.prompt.borrow_mut() = prompt;
+            *self.prompt_cells.borrow_mut() = cells;
         }
         self.render(frame, surface);
     }
@@ -291,9 +334,17 @@ impl Widget for CommandLine {
         let geometry = self.geometry();
         let style = frame.style;
         surface.fill(0, 0, frame.width, frame.height, ' ', style);
-        let prompt = self.shown_prompt();
-        surface.draw_text(0, 0, &prompt, geometry.part_style("prompt", &[], &[]), None);
-        let (start, room) = (prompt.chars().count(), self.room());
+        if self.prompt_cells.borrow().is_empty() {
+            let prompt = self.shown_prompt();
+            surface.draw_text(0, 0, &prompt, geometry.part_style("prompt", &[], &[]), None);
+        } else {
+            for (x, cell) in self.shown_cells().iter().enumerate() {
+                if !cell.text.is_empty() {
+                    surface.draw_text(x as i32, 0, &cell.text, over(cell.style, style), None);
+                }
+            }
+        }
+        let (start, room) = (self.prompt_width(), self.room());
         let first = self.follow_cursor(room);
         self.caret.set(Some((
             (start + self.base.cursor.get()) as i32 - first as i32,
@@ -319,5 +370,28 @@ impl Widget for CommandLine {
                 );
             }
         }
+    }
+}
+
+/// A prompt cell's style, with what the shell left unsaid taken from the line.
+///
+/// A cell the shell gave no colour is the terminal's default in a plain
+/// terminal, and the line's own colour is this one's default -- so it takes
+/// that whole, pinned palette included, keeping only the shell's attributes.
+/// A cell with a colour of its own keeps it and fills in the other half.
+fn over(cell: Style, line: Style) -> Style {
+    if cell.fg.is_none() && cell.bg.is_none() {
+        return Style {
+            bold: line.bold || cell.bold,
+            italic: line.italic || cell.italic,
+            underline: line.underline || cell.underline,
+            reverse: line.reverse || cell.reverse,
+            ..line
+        };
+    }
+    Style {
+        fg: cell.fg.or(line.fg),
+        bg: cell.bg.or(line.bg),
+        ..cell
     }
 }
