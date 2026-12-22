@@ -45,14 +45,20 @@ pub use manager_nml::{ManagerEvents, ManagerMarkup};
 /// The file manager: two panels, in a window on the desktop.
 pub struct Manager {
     pub markup: ManagerMarkup,
-    /// Whichever panel currently has the keyboard.
+    /// Whichever panel has the keyboard, or had it last.
     ///
-    /// The right one only when it actually holds the focus, so that a
-    /// window with the focus somewhere else entirely -- in the console, in a
-    /// dialog -- still answers "the left one" rather than guessing.  While
-    /// the tree stands in for one panel, the other is the active one whether
-    /// or not it holds the keyboard: it is the one the tree steers.
+    /// **Last, not "the left one"**, while the focus is somewhere else --
+    /// the console after Ctrl+O, a dialog.  DOS Navigator's active panel
+    /// stayed active while its user screen was up, and a command typed then
+    /// ran in *its* directory; answering "left" whenever neither panel held
+    /// the keyboard sent the shell back to the left panel's directory the
+    /// moment the console was shown.  While the tree stands in for one
+    /// panel, the other is the active one whether or not it holds the
+    /// keyboard: it is the one the tree steers.
     pub active_panel: Computed<WidgetId>,
+    /// The panel that last held the keyboard: what `active_panel` answers
+    /// while neither does.  Kept by an effect registered in `mounted`.
+    last_panel: Reactive<Option<WidgetId>>,
     /// The panel the directory tree stands in for, or `None` while there is
     /// no tree.  Reactive, so `active_panel` and the follow effects move with
     /// it.
@@ -107,13 +113,15 @@ impl Manager {
         base.framed = false;
         let markup = ManagerMarkup::build(tree, id, base);
         let (left, right) = (markup.left, markup.right);
-        let right_geometry = tree.geometry(right);
+        let (left_geometry, right_geometry) = (tree.geometry(left), tree.geometry(right));
         let tree_replaces = Reactive::new(None).named("Manager.tree_replaces");
+        let last_panel = Reactive::new(None).named("Manager.last_panel");
         let active_panel = Computed::new(move || match tree_replaces.get() {
             Some(replaced) if replaced == left => right,
             Some(_) => left,
             None if right_geometry.is_focused() => right,
-            None => left,
+            None if left_geometry.is_focused() => left,
+            None => last_panel.get().unwrap_or(left),
         })
         .named("Manager.active_panel");
         tree.geometry(markup.directory_tree).visible.set(false);
@@ -124,6 +132,7 @@ impl Manager {
         Manager {
             markup,
             active_panel,
+            last_panel,
             tree_replaces,
             locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
         }
@@ -281,6 +290,20 @@ impl Manager {
 
     /// The tree's two follow rules, as effects: Python's `_tree_follows_panel`
     /// and `_panel_follows_tree`.
+    /// Keep [`Manager::last_panel`]: whichever panel takes the keyboard.
+    fn remember_panel(&self, id: WidgetId, tree: &mut Tree) {
+        let (left, right) = (self.left, self.right);
+        let (left_geometry, right_geometry) = (tree.geometry(left), tree.geometry(right));
+        let last_panel = self.last_panel;
+        tree.effect(id, move || {
+            if right_geometry.is_focused() {
+                last_panel.set(Some(right));
+            } else if left_geometry.is_focused() {
+                last_panel.set(Some(left));
+            }
+        });
+    }
+
     fn follow_effects(&self, id: WidgetId, tree: &mut Tree) {
         let (left, directory) = (self.left, self.directory_tree);
         let (left_path, right_path) = (
@@ -443,6 +466,7 @@ impl Widget for Manager {
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         self.markup.base.mounted(id, tree);
+        self.remember_panel(id, tree);
         self.follow_effects(id, tree);
     }
 

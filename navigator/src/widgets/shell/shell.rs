@@ -282,7 +282,7 @@ impl Shell {
         Some(reported.unwrap_or_else(|| console.cwd.clone()))
     }
 
-    fn command_directory(&self, tree: &Tree) -> Option<PathBuf> {
+    pub fn command_directory(&self, tree: &Tree) -> Option<PathBuf> {
         match self.active_manager(tree) {
             Some(manager) => Some(Shell::active_path(tree, manager)),
             None => self.shell_directory(tree),

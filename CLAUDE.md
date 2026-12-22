@@ -702,6 +702,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   through its `items`/`cursor` cells and `Geometry`. Up/Down on the idle, focused console walk the shell's history
   (the command line's own if it cannot be asked), Up and Ctrl+R run atuin where the user's do. Known: Python's
   4096-byte limit on a mark cut across reads is inherited, so a `C` mark longer than that, split, is lost.
+- Active panel cwd fix (Python's `39440ecd0`): `Manager::active_panel` answers the panel that **last** held the
+  keyboard while neither does (the console after Ctrl+O, a dialog), not the left one; a private `last_panel` cell,
+  kept by an effect registered in `Manager::mounted`. `Shell::command_directory` is public, for the test.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -713,12 +716,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4a401df79` "Terminal fixes - suggestions, copy, paste, up key". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `39440ecd0` "Active panel cwd fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `39440ecd0` "Active panel cwd fix".
+screenshot tool and its docs.) Next: `e08390f06` "Enter to run executable".
 
 ## Commands
 

@@ -5575,3 +5575,98 @@ fn what_atuin_chose_goes_on_the_line_or_runs() {
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].0, "make test");
 }
+
+// -- the active panel while the focus is elsewhere ------------------------------
+
+fn quiet_navigator_on_two(left: &Path, right: &Path) -> Application<Navigator> {
+    let app = Navigator::application(left.to_path_buf(), right.to_path_buf(), default_scheme())
+        .unwrap()
+        .with_terminal(FakeTerminal::new(80, 24));
+    console(&app).is_quiet.set(true);
+    app
+}
+
+/// Right panel active, then Ctrl+O: the console has the keyboard now, and a
+/// command still runs where the right panel is -- not back in the left.
+#[test]
+fn the_console_keeps_the_panel_that_was_active() {
+    let (_directory, root) = fixture();
+    let alpha = root.join("alpha");
+    let mut app = quiet_navigator_on_two(&root, &alpha);
+    *console(&app).synced.borrow_mut() = Some(Vec::new());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let focused = Arc::new(Mutex::new(Vec::new()));
+    let (note, note_focus) = (seen.clone(), focused.clone());
+    run_app(
+        &mut app,
+        vec![
+            key("tab").into(),
+            ctrl("o").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let manager = tree.get::<Manager>(shell.manager).unwrap();
+                note.lock().unwrap().push((
+                    shell.command_directory(tree),
+                    shell.command_prompt(tree),
+                    manager.active_panel.get() == manager.right,
+                ));
+            }),
+            ctrl("o").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let manager = tree.get::<Manager>(shell.manager).unwrap();
+                note_focus
+                    .lock()
+                    .unwrap()
+                    .push(tree.focused() == Some(manager.right));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        (Some(alpha.clone()), format!("{}>", alpha.display()), true)
+    );
+    assert_eq!(
+        console(&app).synced.borrow().as_ref().unwrap().last(),
+        Some(&alpha)
+    );
+    // And Ctrl+O again hands the keyboard back to the right panel.
+    assert_eq!(*focused.lock().unwrap(), [true]);
+}
+
+#[test]
+fn a_dialog_does_not_move_the_active_panel() {
+    let (_directory, root) = fixture();
+    let alpha = root.join("alpha");
+    let mut app = quiet_navigator_on_two(&root, &alpha);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("tab").into(),
+            // The focus goes somewhere else entirely.
+            Action::call(|context| {
+                let console = context
+                    .tree
+                    .get::<Shell>(context.tree.root().unwrap())
+                    .unwrap()
+                    .console;
+                context.tree.focus(console);
+            }),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let manager = tree.get::<Manager>(shell.manager).unwrap();
+                note.lock()
+                    .unwrap()
+                    .push(manager.active_panel.get() == manager.right);
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+}
