@@ -533,9 +533,10 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `6b15605a6` "New Manager menu". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+Last ported Python commit: `f3e7d0c55` "nav.sh" (`nav.sh` runs `nav` through `cargo run`, where Python's activates
+the venv; it passes no arguments, as Python's does not). (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
-`f3e7d0c55` "nav.sh".
+`a1ab44011` "Falling blocks game from late Soviet Union".
 
 ## Commands
 
