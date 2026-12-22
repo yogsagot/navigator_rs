@@ -282,7 +282,10 @@ impl ListViewer {
             "pagedown" => self.move_cursor(self.page()),
             "home" => self.move_cursor(-count),
             "end" => self.move_cursor(count),
-            "enter" => return ListKey::Choose,
+            // A bare Enter only: Ctrl+Enter and Alt+Enter are other
+            // commands, and a list that took them as Enter would hide them
+            // from every key table behind it.
+            "enter" if event.matches(&["enter"]) => return ListKey::Choose,
             _ => return ListKey::Declined,
         }
         ListKey::Taken

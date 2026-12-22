@@ -18,6 +18,7 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::list_viewer::Item;
 use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
 
@@ -26,8 +27,8 @@ use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::show_path;
 use crate::widgets::mkdir_dialog::MkdirDialog;
-use crate::widgets::panel::Panel;
 use crate::widgets::panel::panel::error_text;
+use crate::widgets::panel::{DirEntry, Panel};
 
 /// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
 /// module so the document's `use` lines cannot collide with this file's.
@@ -41,6 +42,9 @@ mod manager_nml {
 }
 
 pub use manager_nml::{ManagerEvents, ManagerMarkup};
+
+/// A panel's `path` and `selected`, as `Copy` handles.
+type PanelCells = (Reactive<PathBuf>, Computed<Option<Item>>);
 
 /// The file manager: two panels, in a window on the desktop.
 pub struct Manager {
@@ -56,6 +60,11 @@ pub struct Manager {
     /// panel, the other is the active one whether or not it holds the
     /// keyboard: it is the one the tree steers.
     pub active_panel: Computed<WidgetId>,
+    /// The two panels' `path` cells and `selected` computeds, kept so a
+    /// panel's directory and entry can be read while the panel is out of the
+    /// tree running its own key or click -- Enter on an executable runs it in
+    /// that directory, a Ctrl+double click types the entry's name.
+    panel_cells: [PanelCells; 2],
     /// The panel that last held the keyboard: what `active_panel` answers
     /// while neither does.  Kept by an effect registered in `mounted`.
     last_panel: Reactive<Option<WidgetId>>,
@@ -125,6 +134,11 @@ impl Manager {
         })
         .named("Manager.active_panel");
         tree.geometry(markup.directory_tree).visible.set(false);
+        let cells = |panel: WidgetId| {
+            let panel = tree.get::<Panel>(panel).expect("a Panel");
+            (panel.path, panel.selected)
+        };
+        let panel_cells = [cells(left), cells(right)];
         let mut markup = markup;
         markup.base.set_list_name(move |tree, id| {
             Manager::list_name(tree, id, left, right, tree_replaces, active_panel)
@@ -133,6 +147,7 @@ impl Manager {
             markup,
             active_panel,
             last_panel,
+            panel_cells,
             tree_replaces,
             locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
         }
@@ -173,6 +188,29 @@ impl Manager {
     }
 
     /// The path cell of panel `panel`.
+    /// The directory the active panel shows: read through the panel's cell,
+    /// so it answers while the panel itself is out of the tree.
+    pub fn active_path(&self) -> PathBuf {
+        self.active_cells().0.get()
+    }
+
+    /// The active panel's directory and the entry under its cursor, if any;
+    /// read as [`Manager::active_path`] is.
+    pub fn active_entry(&self) -> Option<(PathBuf, DirEntry)> {
+        let (path, selected) = self.active_cells();
+        let entry = selected.get()?.get::<DirEntry>().cloned()?;
+        Some((path.get(), entry))
+    }
+
+    fn active_cells(&self) -> PanelCells {
+        let [left, right] = self.panel_cells;
+        if self.active_panel.get() == self.left {
+            left
+        } else {
+            right
+        }
+    }
+
     fn path_of(tree: &Tree, panel: WidgetId) -> Reactive<PathBuf> {
         tree.get::<Panel>(panel).expect("a Panel").path
     }

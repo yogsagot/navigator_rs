@@ -26,8 +26,8 @@ use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
 use crate::commands::{
-    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
-    OpenTreeWindow,
+    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, InsertName,
+    InsertPath, NewManager, OpenTreeWindow,
 };
 use crate::scheme::default_scheme;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
@@ -38,7 +38,7 @@ use crate::widgets::completion_list::{CompletionChosen, CompletionList, Completi
 use crate::widgets::console::Console;
 use crate::widgets::console::console::Asked;
 use crate::widgets::manager::Manager;
-use crate::widgets::panel::Panel;
+use crate::widgets::panel::{DirEntry, ExecuteFile, Panel};
 use crate::widgets::tree_window::TreeWindow;
 
 /// The markup half, generated from `shell.nml` into `OUT_DIR`, in its own
@@ -705,6 +705,54 @@ impl Shell {
         self.ask_completions(tree);
     }
 
+    // -- the panel and the command line ----------------------------------------
+
+    /// The active panel's directory and the entry under its cursor, if any.
+    ///
+    /// Asked of the manager, which keeps the panels' cells: a Ctrl+double
+    /// click raises the command from the panel while it is out of the tree.
+    fn panel_entry(&self, tree: &Tree) -> Option<(PathBuf, DirEntry)> {
+        tree.get::<Manager>(self.active_manager(tree)?)?
+            .active_entry()
+    }
+
+    /// `_CtrlEnter`: the entry's name -- or path -- onto the command line.
+    ///
+    /// On `..` it is the directory the panel shows, whole and ending in `/`,
+    /// as DOS Navigator's ended in a backslash.
+    fn insert_entry(&self, tree: &Tree, whole: bool) {
+        let Some((directory, entry)) = self.panel_entry(tree) else {
+            return;
+        };
+        let text = if entry.name == ".." {
+            let directory = directory.to_string_lossy();
+            format!("{}/", escape(directory.trim_end_matches('/')))
+        } else if whole {
+            escape(&directory.join(&entry.name).to_string_lossy())
+        } else {
+            escape(&entry.name)
+        };
+        self.command_line(tree).insert_name(&text);
+    }
+
+    /// Enter on an executable in a panel: run it, as though typed.
+    ///
+    /// `./name` in the panel's directory, which is where a command runs -- so
+    /// the console log shows `prompt$ ./name`, what a user would have typed,
+    /// and the history gets it too.  Not while a program is running: the
+    /// panels are not showing then, and nothing typed would reach them.
+    fn execute_file(&mut self, tree: &mut Tree, event: &ExecuteFile) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let name = event
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.run_command(tree, &format!("./{}", escape(&name)));
+    }
+
     /// Offer `event` to the command line: what a key everything nearer the
     /// keyboard declined is typed on.
     async fn type_on_line(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
@@ -764,12 +812,9 @@ impl Shell {
 
     /// The directory of `manager`'s active panel.
     fn active_path(tree: &Tree, manager: WidgetId) -> PathBuf {
-        let panel = tree
-            .get::<Manager>(manager)
+        tree.get::<Manager>(manager)
             .expect("a Manager")
-            .active_panel
-            .get();
-        tree.get::<Panel>(panel).expect("a Panel").path.get()
+            .active_path()
     }
 
     fn working_directory() -> PathBuf {
@@ -942,6 +987,8 @@ impl Widget for Shell {
             EventType::of::<CommandLineHome>(),
             EventType::of::<CommandLineEnd>(),
             EventType::of::<CompleteCommandLine>(),
+            EventType::of::<InsertName>(),
+            EventType::of::<InsertPath>(),
         ]
     }
 
@@ -958,6 +1005,9 @@ impl Widget for Shell {
             return false;
         }
         let command = command as &dyn std::any::Any;
+        if command.is::<InsertName>() || command.is::<InsertPath>() {
+            return self.panel_entry(tree).is_some();
+        }
         if command.is::<ExecuteCommandLine>()
             || command.is::<CommandLineHome>()
             || command.is::<CommandLineEnd>()
@@ -1044,6 +1094,18 @@ impl Widget for Shell {
         if event.downcast_ref::<ExecuteCommandLine>().is_some() {
             let command = self.command_line(tree).value();
             self.run_command(tree, &command);
+            return handled(true);
+        }
+        if event.downcast_ref::<InsertName>().is_some() {
+            self.insert_entry(tree, false);
+            return handled(true);
+        }
+        if event.downcast_ref::<InsertPath>().is_some() {
+            self.insert_entry(tree, true);
+            return handled(true);
+        }
+        if let Some(execute) = event.downcast_ref::<ExecuteFile>() {
+            self.execute_file(tree, execute);
             return handled(true);
         }
         if event.downcast_ref::<CompleteCommandLine>().is_some() {

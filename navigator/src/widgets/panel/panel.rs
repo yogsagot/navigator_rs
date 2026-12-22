@@ -18,7 +18,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
+use navkit::events::{CustomEvent, EventType, KeyEvent, MouseButton, MouseClickEvent};
 use navkit::glyphs::GLYPHS_NERD;
 use navkit::reactive::{Computed, Reactive};
 use navkit::style::Style;
@@ -27,8 +27,26 @@ use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer};
 
+use crate::commands::{InsertName, InsertPath};
 use crate::icons;
 use crate::widgets::char_count;
+
+/// Enter on an executable: run it.
+///
+/// Raised by the panel, which knows the file and not the shell, and taken by
+/// whoever runs commands -- `Shell`, in Navigator.  DOS Navigator ran an
+/// `.EXE`, `.COM` or `.BAT` the same way, through `cmExecString`; here
+/// "executable" is what the file system says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecuteFile {
+    pub path: PathBuf,
+}
+
+impl CustomEvent for ExecuteFile {}
+
+/// What a re-read of the same directory puts back: the directory, the entry
+/// under the cursor, the cursor and the scroll.
+type Kept = (PathBuf, String, i32, i32);
 
 /// One line in a panel: a name, whether it is a directory, and its size.
 #[derive(Debug, Clone, PartialEq)]
@@ -151,6 +169,9 @@ pub struct Panel {
     /// Set by [`Panel::enter`] for the rescan that is about to happen, so
     /// the cursor can land on the directory we just climbed out of.
     pub return_to: Rc<RefCell<Option<String>>>,
+    /// Set by [`Panel::reload`]: for a re-read of *that* directory to put
+    /// back.  Ignored if the panel has gone somewhere else meanwhile.
+    keep: Rc<RefCell<Option<Kept>>>,
 }
 
 impl std::ops::Deref for Panel {
@@ -196,6 +217,7 @@ impl Panel {
             name_width: Computed::new(move || (geometry.width.get() - 12).max(1))
                 .named("Panel.name_width"),
             return_to: Rc::new(RefCell::new(None)),
+            keep: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -204,11 +226,29 @@ impl Panel {
     /// Re-read the directory, whenever the path or the token changes.
     fn rescan(&self) -> impl Fn() + 'static {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
+        let keep = self.keep.clone();
         let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
         move || {
             reload_token.get(); // read for the dependency; this is what Ctrl+R moves
             let (listing, problem) = path.with(|path| read_directory(path));
             let target = note.borrow_mut().take();
+            let kept = keep.borrow_mut().take();
+            if let Some((directory, name, at, scrolled)) = kept
+                && target.is_none()
+                && path.get_untracked() == directory
+            {
+                // A re-read of the same directory: the cursor stays on its
+                // entry, or where the entry was if it went, and the view does
+                // not jump.
+                let found = listing.iter().position(|item| item.name == name);
+                let last = (listing.len() as i32 - 1).max(0);
+                let index = found.map_or(at.min(last), |found| found as i32);
+                items.set(listing.into_iter().map(Item::new).collect());
+                error.set(problem);
+                cursor.set(index);
+                scroll.set(scrolled);
+                return;
+            }
             let index = target
                 .and_then(|target| listing.iter().position(|item| item.name == target))
                 .unwrap_or(0);
@@ -234,8 +274,25 @@ impl Panel {
         self.selected.get()?.get::<DirEntry>().cloned()
     }
 
-    /// Re-read the directory this panel shows.
+    /// Re-read the directory this panel shows, keeping the cursor on its
+    /// entry.
+    ///
+    /// DOS Navigator's re-read after a command left the cursor where it was;
+    /// this one used to send it back to the top, so the file just run, or
+    /// just renamed by a command, was lost.
     pub fn reload(&self) {
+        let entry = self
+            .selected
+            .get_untracked()
+            .and_then(|item| item.get::<DirEntry>().cloned());
+        if let Some(entry) = entry {
+            *self.keep.borrow_mut() = Some((
+                self.path.get_untracked(),
+                entry.name,
+                self.cursor.get_untracked(),
+                self.scroll.get_untracked(),
+            ));
+        }
         self.reload_token.update(|token| token + 1);
     }
 
@@ -312,12 +369,25 @@ impl Panel {
         }
     }
 
-    /// What Enter and a double click mean here: descend.
-    fn choose(&self, answer: ListKey) -> bool {
+    /// What Enter and a double click mean here: descend, or run.
+    ///
+    /// A directory is descended into.  A file the user may execute is run --
+    /// [`ExecuteFile`], emitted up to whoever runs commands.  Anything else
+    /// is left alone.
+    async fn choose(&self, id: WidgetId, tree: &mut Tree, answer: ListKey) -> bool {
         match answer {
             ListKey::Declined => false,
             ListKey::Taken => true,
             ListKey::Choose => {
+                if let Some(entry) = self.selected_entry()
+                    && !entry.is_dir
+                {
+                    let path = self.path.get_untracked().join(&entry.name);
+                    if path.is_file() && is_executable(&path) {
+                        tree.emit_above(id, ExecuteFile { path }).await;
+                    }
+                    return true;
+                }
                 self.enter();
                 true
             }
@@ -389,13 +459,21 @@ impl Widget for Panel {
         self.base.declare_effects(id, tree);
     }
 
+    /// Enter on an executable, going up to whoever runs commands.
+    fn emits(&self) -> Vec<EventType> {
+        vec![EventType::of::<ExecuteFile>()]
+    }
+
     fn on_key<'a>(
         &'a mut self,
-        _id: WidgetId,
-        _tree: &'a mut Tree,
+        id: WidgetId,
+        tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
-        handled(self.choose(self.base.take_key(event)))
+        Box::pin(async move {
+            let answer = self.base.take_key(event);
+            self.choose(id, tree, answer).await
+        })
     }
 
     fn on_mouse_click<'a>(
@@ -407,13 +485,26 @@ impl Widget for Panel {
         handled(self.base.take_press(id, tree, event))
     }
 
+    /// Ctrl+double click is Ctrl+Enter, as in DOS Navigator; a plain one
+    /// opens.
     fn on_double_click<'a>(
         &'a mut self,
-        _id: WidgetId,
-        _tree: &'a mut Tree,
+        id: WidgetId,
+        tree: &'a mut Tree,
         event: &'a DoubleClickEvent,
     ) -> Handled<'a> {
-        handled(self.choose(self.base.take_double_click(event)))
+        Box::pin(async move {
+            if event.ctrl && event.button == MouseButton::Left && self.row_at(event.y).is_some() {
+                if event.shift {
+                    tree.emit_above(id, InsertPath).await;
+                } else {
+                    tree.emit_above(id, InsertName).await;
+                }
+                return true;
+            }
+            let answer = self.base.take_double_click(event);
+            self.choose(id, tree, answer).await
+        })
     }
 
     fn on_custom_event<'a>(
@@ -434,4 +525,14 @@ impl Widget for Panel {
         names.extend(self.base.type_names());
         names
     }
+}
+
+/// Whether the user may execute `path`: Python's `os.access(path, os.X_OK)`.
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
 }

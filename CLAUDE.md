@@ -705,6 +705,21 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Active panel cwd fix (Python's `39440ecd0`): `Manager::active_panel` answers the panel that **last** held the
   keyboard while neither does (the console after Ctrl+O, a dialog), not the left one; a private `last_panel` cell,
   kept by an effect registered in `Manager::mounted`. `Shell::command_directory` is public, for the test.
+- Enter to run executable (Python's `e08390f06`): Enter (or a double click) on a file the user may execute
+  (`libc::access(X_OK)`, Python's `os.access`) raises nav's **`ExecuteFile { path }`** (`widgets/panel/`, in
+  `Panel::emits`) up to the `Shell`, which runs `./name` (escaped) unless a program is running; any other file is
+  left alone. `commands::InsertName` (Ctrl+Enter, Alt+Enter) and `InsertPath` (Ctrl+Shift+Enter, Alt+Shift+Enter)
+  in Manager's `keys:` block, handled by the `Shell` and enabled while the active panel has an entry: the name, the
+  whole path, or on `..` the directory itself ending in `/`, typed by `CommandLine::insert_name` (a space after
+  unless it ends in `/`, one before after a word: `CMDLINE.PAS`'s `Separators`). A Ctrl+double click on a row is
+  Ctrl+Enter, Shift making it the path. **The panel is out of the tree while its own key or click raises these**, so
+  the `Manager` keeps both panels' `path` and `selected` cells (`Manager::active_path`, `active_entry`) and the
+  `Shell` asks it, where Python reads the panel. `Panel::reload` keeps the cursor on its entry (or where it was if it
+  went) and the scroll, for a re-read of the same directory only. navml's `ListViewer` chooses on a bare Enter
+  only. `keyprobe` also quits on Ctrl+C and counts `q` on the decoded keys. Python's `test_subshell.py` change
+  (clearing the prompt event before asking) has no counterpart: the Rust helper already takes an answer and a
+  prompt arriving in one read. On the pty, Ctrl+Enter is sent as a kitty terminal sends it, with the modifier's
+  press and the releases: a bare `CSI 13;5u` holds Ctrl in Python and not in Rust (legacy input never holds).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -716,12 +731,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `39440ecd0` "Active panel cwd fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `e08390f06` "Enter to run executable". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `e08390f06` "Enter to run executable".
+screenshot tool and its docs.) Next: `71a8cdd81` "View window".
 
 ## Commands
 

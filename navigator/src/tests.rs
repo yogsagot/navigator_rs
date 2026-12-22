@@ -302,14 +302,46 @@ fn the_cursor_is_clamped_however_it_was_moved() {
     assert_eq!(panel.cursor.get(), last_index(&panel));
 }
 
+/// DOS Navigator's RereadDir found the current file again by name, so a
+/// re-read after a command left the cursor where the user had it.
 #[test]
-fn a_rescan_puts_the_cursor_back_at_the_top() {
+fn a_rescan_keeps_the_cursor_on_its_entry() {
     let (_directory, root) = fixture();
     let (panel, _) = panel(&root);
     panel.move_cursor(4);
     settle();
-    fs::create_dir(root.join("gamma")).unwrap();
+    let name = selected(&panel);
+    fs::create_dir(root.join("aaa")).unwrap(); // sorts in above it, moving it down a row
     panel.reload();
+    settle();
+    assert_eq!(selected(&panel), name);
+}
+
+#[test]
+fn a_rescan_stays_in_place_when_the_entry_went() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    let at = names(&panel)
+        .iter()
+        .position(|name| name == "one.txt")
+        .unwrap();
+    panel.cursor.set(at as i32);
+    settle();
+    let place = panel.cursor.get();
+    fs::remove_file(root.join("one.txt")).unwrap();
+    panel.reload();
+    settle();
+    assert_eq!(panel.cursor.get(), place.min(last_index(&panel)));
+}
+
+#[test]
+fn a_rescan_after_a_change_of_directory_starts_at_the_top() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    panel.move_cursor(2);
+    settle();
+    panel.reload();
+    panel.path.set(root.join("alpha"));
     settle();
     assert_eq!(panel.cursor.get(), 0);
 }
@@ -5669,4 +5701,142 @@ fn a_dialog_does_not_move_the_active_panel() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+// -- running a file, and putting its name on the command line -------------------
+
+/// Put the left panel's cursor on `name`, from inside the loop.
+fn on_entry(name: &'static str) -> Action {
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let manager = tree.get::<Manager>(shell.manager).unwrap();
+        let panel = tree.get::<Panel>(manager.left).unwrap();
+        let at = panel
+            .entries()
+            .iter()
+            .position(|entry| entry.name == name)
+            .unwrap();
+        panel.cursor.set(at as i32);
+    })
+}
+
+/// The fixture with an executable script whose name has a blank in it.
+fn runnable() -> (TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (directory, root) = fixture();
+    let script = root.join("run me.sh");
+    fs::write(&script, "#!/bin/sh\necho ran\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    (directory, root)
+}
+
+/// The commands the quiet console was asked to run.
+fn commands_ran(app: &Application<Navigator>) -> Vec<String> {
+    console(app)
+        .ran
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|(command, _)| command.clone())
+        .collect()
+}
+
+#[test]
+fn enter_on_an_executable_runs_it() {
+    let (_directory, root) = runnable();
+    let mut app = quiet_navigator(&root);
+    *console(&app).ran.borrow_mut() = Some(Vec::new());
+    run_app(&mut app, vec![on_entry("run me.sh"), key("enter").into()]).unwrap();
+    assert_eq!(commands_ran(&app), ["./run\\ me.sh"]);
+}
+
+#[test]
+fn enter_on_a_plain_file_runs_nothing() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    *console(&app).ran.borrow_mut() = Some(Vec::new());
+    run_app(&mut app, vec![on_entry("one.txt"), key("enter").into()]).unwrap();
+    assert!(commands_ran(&app).is_empty());
+    assert_eq!(left(&app).path.get(), root);
+}
+
+#[test]
+fn ctrl_enter_puts_the_name_on_the_command_line() {
+    let alt_enter = KeyEvent {
+        alt: true,
+        ..key("enter")
+    };
+    for enter in [ctrl("enter"), alt_enter] {
+        let (_directory, root) = runnable();
+        let mut app = quiet_navigator(&root);
+        let mut actions = typed("cat");
+        actions.extend([
+            on_entry("one.txt"),
+            enter.clone().into(),
+            on_entry("run me.sh"),
+            enter.clone().into(),
+        ]);
+        run_app(&mut app, actions).unwrap();
+        // A space before the first, because the caret was after a word; one
+        // after each, so the next can follow; and the blank in a name escaped.
+        assert_eq!(line_value(&app), "cat one.txt run\\ me.sh ", "{enter:?}");
+    }
+}
+
+#[test]
+fn ctrl_enter_on_dot_dot_is_the_directory_itself() {
+    let (_directory, root) = fixture();
+    let alpha = root.join("alpha");
+    let mut app = quiet_navigator(&alpha);
+    run_app(&mut app, vec![on_entry(".."), ctrl("enter").into()]).unwrap();
+    assert_eq!(line_value(&app), format!("{}/", alpha.display()));
+}
+
+#[test]
+fn ctrl_shift_enter_puts_the_whole_path() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let enter = KeyEvent {
+        shift: true,
+        ..ctrl("enter")
+    };
+    run_app(&mut app, vec![on_entry("one.txt"), enter.into()]).unwrap();
+    assert_eq!(
+        line_value(&app),
+        format!("{} ", root.join("one.txt").display())
+    );
+}
+
+#[test]
+fn a_ctrl_double_click_is_ctrl_enter() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let (x, y) = {
+        let tree = &mut app.context.tree;
+        let shell = tree.root().unwrap();
+        tree.layout(shell, 80, 24);
+        settle();
+        let panel_id = manager_of(tree, shell).left;
+        let panel = tree.get::<Panel>(panel_id).unwrap();
+        let row = names(panel)
+            .iter()
+            .position(|name| name == "one.txt")
+            .unwrap() as i32;
+        let local = row - panel.scroll.get() + panel.inset.get() + panel.header.get();
+        let (dx, dy) = tree.offset(panel_id);
+        let frame = tree.frame(panel_id);
+        (dx + frame.x + 2, dy + frame.y + local)
+    };
+    let click = DoubleClickEvent::of(&MouseClickEvent {
+        ctrl: true,
+        ..press(x, y, MouseButton::Left)
+    });
+    run_app(
+        &mut app,
+        vec![on_entry("one.txt"), Event::DoubleClick(click).into()],
+    )
+    .unwrap();
+    assert_eq!(line_value(&app), "one.txt ");
 }

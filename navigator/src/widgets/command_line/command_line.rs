@@ -46,6 +46,9 @@ use navml::widgets::dialog::input_line::{InputLine, InputLineMarkup};
 /// The history list the command line keeps, in [`navml::history::shared`].
 pub const HISTORY_ID: &str = "command";
 
+/// What ends a word for `cmInsertName`: `CMDLINE.PAS`'s `Separators`.
+const SEPARATORS: &str = ":.,/\\[]+><|; ";
+
 /// What the prompt says, asked of the tree each time the line paints: DOS
 /// Navigator's `<directory>>`, and the shell's own prompt as cells, which is
 /// painted instead whenever it holds any.
@@ -189,6 +192,28 @@ impl CommandLine {
         self.base.value.set(text.to_string());
         self.base.anchor.set(None);
         self.base.cursor.set(text.chars().count());
+    }
+
+    /// Type `name` at the caret as `cmInsertName` did (`CMDLINE.PAS`).
+    ///
+    /// A space goes after it, so the next name or argument can follow -- but
+    /// not after a directory ending in `/`, which the next name continues.
+    /// And a space goes before it if the caret sits right after a word, so a
+    /// name is never glued onto one.
+    pub fn insert_name(&self, name: &str) {
+        let mut text = if name.ends_with('/') {
+            name.to_string()
+        } else {
+            format!("{name} ")
+        };
+        let cursor = self.base.cursor.get_untracked();
+        let before = self.value().chars().take(cursor).last();
+        if before.is_some_and(|c| !SEPARATORS.contains(c)) {
+            text.insert(0, ' ');
+        }
+        self.base.anchor.set(None);
+        self.base.replace_selection(&text);
+        self.recalled.set(-1);
     }
 
     pub fn home(&self) {
