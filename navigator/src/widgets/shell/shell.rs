@@ -14,11 +14,13 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 use navml::commands::OpenMenu;
 use navml::widgets::desktop::{Desktop, EmptiedEvent, OpenedEvent};
+use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::layout::dock_layout::DockLayout;
 use navml::widgets::menu::menu_bar::MenuBar;
 
-use crate::commands::{NewManager, OpenTreeWindow};
+use crate::commands::{About, NewManager, OpenTreeWindow};
 use crate::scheme::default_scheme;
+use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::console::Console;
 use crate::widgets::manager::Manager;
 use crate::widgets::panel::Panel;
@@ -322,6 +324,7 @@ impl Widget for Shell {
             EventType::of::<OpenMenu>(),
             EventType::of::<OpenTreeWindow>(),
             EventType::of::<NewManager>(),
+            EventType::of::<About>(),
         ]
     }
 
@@ -346,6 +349,17 @@ impl Widget for Shell {
         }
         if event.downcast_ref::<OpenTreeWindow>().is_some() {
             self.open_tree_window(tree);
+            return handled(true);
+        }
+        if event.downcast_ref::<About>().is_some() {
+            // Started, not awaited: a handler never waits on a dialog.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(async move {
+                    let _ =
+                        Dialog::execute(&waker, |tree| AboutDialog::insert(tree, Frame::default()))
+                            .await;
+                });
+            }
             return handled(true);
         }
         if let Some(chosen) = event.downcast_ref::<ChosenEvent>() {

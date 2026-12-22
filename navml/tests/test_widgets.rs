@@ -650,3 +650,19 @@ fn changing_the_interval_rearms_the_timer() {
     assert_eq!(*counts.lock().unwrap(), [0]);
     assert!(ticks(&app.context.tree, root) >= 3);
 }
+
+/// `StaticText`'s `links`: Python's `https?://\S+`, matched left to right.
+#[test]
+fn an_address_runs_from_its_scheme_to_the_next_space() {
+    use navml::widgets::dialog::static_text::static_text::urls;
+
+    assert_eq!(
+        urls("see https://a.org/x and http://b.org."),
+        vec![
+            (4, "https://a.org/x".to_string()),
+            (24, "http://b.org.".to_string())
+        ]
+    );
+    assert_eq!(urls("https:// ftp://x httpx://y"), vec![]);
+    assert_eq!(urls("é https://ü"), vec![(2, "https://ü".to_string())]);
+}

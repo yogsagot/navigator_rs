@@ -617,6 +617,7 @@ pub fn render_diff(
     }
 
     let mut style: Option<Style> = None;
+    let mut link: Option<&str> = None;
     let mut cursor: Option<(i32, i32)> = None;
 
     for y in 0..current.height {
@@ -652,6 +653,17 @@ pub fn render_diff(
                     None => out.push_str(&cell.style.sgr()),
                 }
                 style = Some(cell.style);
+                // A link is an attribute the terminal keeps like SGR's, so it
+                // is switched only where it changes; a cursor jump does not
+                // end it, which is why every cell written is compared.
+                let target = cell
+                    .style
+                    .link
+                    .filter(|_| info.is_none_or(|info| info.hyperlinks));
+                if target != link {
+                    out.push_str(&hyperlink(target));
+                    link = target;
+                }
             }
             out.push_str(&cell.text);
             cursor = Some((x + width, y));
@@ -659,8 +671,25 @@ pub fn render_diff(
         }
     }
 
+    if link.is_some() {
+        out.push_str(&hyperlink(None));
+    }
     if !out.is_empty() {
         out.push_str(RESET_SGR);
     }
     out
+}
+
+/// OSC 8: the cells written next link to `url`, or to nothing.
+///
+/// The URL is written as given apart from the control characters, which
+/// would end the sequence early and leave the rest of it on the screen.
+pub fn hyperlink(url: Option<&str>) -> String {
+    match url {
+        None => "\x1b]8;;\x1b\\".to_string(),
+        Some(url) => {
+            let safe: String = url.chars().filter(|c| !c.is_control()).collect();
+            format!("\x1b]8;;{safe}\x1b\\")
+        }
+    }
 }

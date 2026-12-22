@@ -27,6 +27,7 @@ use navkit::{
 };
 use navml::widgets::dialog::input_line::InputLine;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
+use navml::widgets::dialog::static_text::StaticText;
 use navml::widgets::timer::{Timer, TimerEvent};
 use navml::widgets::window::Window;
 use tempfile::TempDir;
@@ -39,6 +40,7 @@ use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
 use crate::commands::OpenTreeWindow;
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
+use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
@@ -4245,4 +4247,160 @@ fn alt_0_behind_the_console_is_left_for_the_child() {
         vec![ctrl("o").into(), wait(), alt_0().into(), wait()],
     );
     assert!(app.context.tree.modal().is_none());
+}
+
+// -- ≡ > About (Python's `test_about.py`) -------------------------------------
+
+/// The workspace `Cargo.toml`'s value for `key` in `[workspace.package]`, read
+/// by hand: the facts the About box shows are that table's, and only that.
+fn workspace_value(key: &str) -> String {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml"))
+            .unwrap();
+    let table = manifest.split("[workspace.package]").nth(1).unwrap();
+    let line = table
+        .lines()
+        .find(|line| line.split('=').next().unwrap().trim() == key)
+        .unwrap_or_else(|| panic!("no {key} in [workspace.package]"));
+    let value = line.split_once('=').unwrap().1.trim();
+    value
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_matches('"')
+        .to_string()
+}
+
+#[test]
+fn the_about_box_reads_the_workspace_package_table() {
+    use crate::about::{project_info, split_author};
+
+    let info = project_info();
+    assert_eq!(info.version, workspace_value("version"));
+    assert_eq!(info.license, workspace_value("license"));
+    assert_eq!(info.homepage, workspace_value("homepage"));
+    let (author, email) = split_author(&workspace_value("authors"));
+    assert_eq!((info.author, info.email), (author, email));
+    // The description is nav's own package's, not the workspace's.
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(&format!("description = \"{}\"", info.summary)));
+}
+
+/// Python reads `"Ada Lovelace" <ada@example.org>` out of an installed copy's
+/// `Author-email`; Cargo's authors are the same form.
+#[test]
+fn an_author_splits_into_a_name_and_an_address() {
+    use crate::about::split_author;
+
+    let pair = |name: &str, email: &str| (name.to_string(), email.to_string());
+    assert_eq!(
+        split_author("Ada Lovelace <ada@example.org>"),
+        pair("Ada Lovelace", "ada@example.org")
+    );
+    assert_eq!(
+        split_author("\"Ada Lovelace\" <ada@example.org>"),
+        pair("Ada Lovelace", "ada@example.org")
+    );
+    assert_eq!(split_author("Ada Lovelace"), pair("Ada Lovelace", ""));
+    assert_eq!(split_author("ada@example.org"), pair("", "ada@example.org"));
+    assert_eq!(split_author(""), pair("", ""));
+}
+
+#[test]
+fn the_text_leaves_out_what_is_missing() {
+    use crate::about::{ProjectInfo, about_text};
+
+    let bare = ProjectInfo {
+        version: "1.0".to_string(),
+        ..ProjectInfo::default()
+    };
+    assert_eq!(about_text(&bare), "Navigator\nVersion 1.0");
+    let some = ProjectInfo {
+        license: "MIT".to_string(),
+        homepage: "https://x".to_string(),
+        ..bare
+    };
+    assert_eq!(
+        about_text(&some),
+        "Navigator\nVersion 1.0\n\nLicense: MIT\n\nhttps://x"
+    );
+}
+
+#[test]
+fn the_about_entry_opens_the_dialog_and_enter_closes_it() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (first, second) = (seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            key("f10").into(),
+            key("enter").into(),    // the ≡ menu
+            letter_key('a').into(), // ~A~bout...
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let seen = tree
+                    .modal()
+                    .and_then(|modal| tree.get::<AboutDialog>(modal))
+                    .map(|dialog| {
+                        let message = tree.get::<StaticText>(dialog.base.message).unwrap();
+                        (message.text.get(), message.align.get(), message.links.get())
+                    });
+                first.lock().unwrap().push(seen);
+            }),
+            key("enter").into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                second
+                    .lock()
+                    .unwrap()
+                    .push(context.tree.modal().map(|_| Default::default()));
+            }),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    let (text, align, links) = seen[0].clone().expect("the About box is the modal");
+    assert!(text.contains(&format!("Version {}", crate::about::project_info().version)));
+    assert_eq!(align, "center");
+    assert!(links);
+    assert_eq!(seen[1], None);
+}
+
+#[test]
+fn the_home_page_is_a_link() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let homepage = crate::about::project_info().homepage;
+    let links = Arc::new(Mutex::new(Vec::new()));
+    let found = links.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f10").into(),
+            key("enter").into(),
+            letter_key('a').into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+                let root = context.tree.root().unwrap();
+                context.tree.render_tree(root, &mut buffer);
+                for y in 0..24 {
+                    let row: std::collections::BTreeSet<String> = (0..80)
+                        .filter_map(|x| buffer.get(x, y).style.link.map(str::to_string))
+                        .collect();
+                    if !row.is_empty() {
+                        found.lock().unwrap().push(row);
+                    }
+                }
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        *links.lock().unwrap(),
+        vec![std::collections::BTreeSet::from([homepage])]
+    );
 }

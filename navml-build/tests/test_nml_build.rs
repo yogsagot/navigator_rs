@@ -326,6 +326,7 @@ fn the_application_s_components_build() {
     assert_eq!(
         written,
         [
+            "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/change_dir_dialog/change_dir_dialog_nml.rs",
             "widgets/clock/clock_nml.rs",
             "widgets/main_menu/main_menu_nml.rs",

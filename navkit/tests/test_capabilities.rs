@@ -674,3 +674,48 @@ fn the_convenience_methods_follow_the_tier() {
 fn everything_on_includes_the_top_glyph_tier() {
     assert_eq!(FULL.glyphs, GLYPHS_NERD);
 }
+
+// -- hyperlinks ---------------------------------------------------------------
+
+#[test]
+fn hyperlinks_are_written_to_any_terminal_but_the_linux_console() {
+    for (environment, is_tty, expected) in [
+        (&[("TERM", "xterm-256color")][..], true, true),
+        (&[("TERM", "linux")][..], true, false),
+        (&[("TERM", "dumb")][..], true, false),
+        (&[("TERM", "xterm")][..], false, false),
+        (
+            &[("TERM", "linux"), ("NAVKIT_HYPERLINKS", "on")][..],
+            true,
+            true,
+        ),
+        (
+            &[("TERM", "xterm"), ("NAVKIT_HYPERLINKS", "off")][..],
+            true,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            detected(environment, is_tty).hyperlinks,
+            expected,
+            "{environment:?} {is_tty}"
+        );
+    }
+}
+
+#[test]
+fn a_terminal_without_hyperlinks_is_sent_none() {
+    let mut buffer = ScreenBuffer::new(4, 1, Style::default());
+    let linked = Style {
+        link: Some("https://example.org"),
+        ..Style::default()
+    };
+    buffer.draw_text(0, 0, "link", linked, None);
+    assert!(render_diff(None, &buffer, Some(&TerminalInfo::default())).contains("\x1b]8;"));
+    let without = TerminalInfo {
+        hyperlinks: false,
+        ..TerminalInfo::default()
+    };
+    assert!(!render_diff(None, &buffer, Some(&without)).contains("\x1b]8;"));
+    assert_eq!(without.adapt_style(linked).link, None);
+}

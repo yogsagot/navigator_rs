@@ -493,3 +493,72 @@ fn blit_from_a_view_reads_the_right_cells() {
     target.blit(&source.view(2, 1, 3, 1), 0, 0, Region::default());
     assert_eq!(row_text(&target, 0), "cde");
 }
+
+// -- hyperlinks ---------------------------------------------------------------
+
+#[test]
+fn a_link_is_opened_before_its_cells_and_closed_after() {
+    use navkit::screen::hyperlink;
+
+    let mut screen = buffer(6, 1);
+    let linked = Style {
+        link: Some("https://example.org"),
+        ..DEFAULT_STYLE
+    };
+    screen.draw_text(0, 0, "ab", DEFAULT_STYLE, None);
+    screen.draw_text(2, 0, "cd", linked, None);
+    screen.draw_text(4, 0, "ef", DEFAULT_STYLE, None);
+    let out = render_diff(None, &screen, None);
+    let opened = out.find(&hyperlink(Some("https://example.org"))).unwrap();
+    let closed = out.find(&hyperlink(None)).unwrap();
+    assert!(out.find("ab").unwrap() < opened);
+    assert!(opened < out.find("cd").unwrap());
+    assert!(out.find("cd").unwrap() < closed);
+    assert!(closed < out.find("ef").unwrap());
+    assert_eq!(out.matches("\x1b]8;").count(), 2);
+}
+
+#[test]
+fn a_link_still_open_at_the_end_of_a_frame_is_closed() {
+    use navkit::screen::hyperlink;
+
+    let mut screen = buffer(4, 1);
+    let linked = Style {
+        link: Some("https://example.org"),
+        ..DEFAULT_STYLE
+    };
+    screen.draw_text(0, 0, "link", linked, None);
+    assert!(render_diff(None, &screen, None).ends_with(&(hyperlink(None) + RESET_SGR)));
+}
+
+#[test]
+fn a_link_sheds_the_control_characters_that_would_end_it() {
+    use navkit::screen::hyperlink;
+
+    assert_eq!(
+        hyperlink(Some("https://x\x1b\\y\x07")),
+        "\x1b]8;;https://x\\y\x1b\\"
+    );
+}
+
+#[test]
+fn the_link_is_no_part_of_the_sgr() {
+    let bold = Style {
+        bold: true,
+        ..DEFAULT_STYLE
+    };
+    let linked = Style {
+        link: Some("https://x"),
+        ..bold
+    };
+    assert_eq!(linked.sgr(), bold.sgr());
+}
+
+#[test]
+fn a_link_is_interned_once() {
+    use navkit::style::link_to;
+
+    let first = link_to(&String::from("https://example.org/once"));
+    let second = link_to(&String::from("https://example.org/once"));
+    assert!(std::ptr::eq(first, second));
+}

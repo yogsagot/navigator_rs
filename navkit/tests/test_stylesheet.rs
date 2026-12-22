@@ -1121,3 +1121,10 @@ fn a_malformed_negation_is_refused() {
 fn a_comma_outside_not_still_separates_selectors() {
     assert_eq!(sheet("Panel:not(.a), Label { fg: red }").rules.len(), 2);
 }
+
+/// Where a cell points is content: a widget sets it while painting.
+#[test]
+fn a_sheet_cannot_declare_a_link() {
+    assert!(!navkit::stylesheet::STYLE_FIELDS.contains(&"link"));
+    assert!(navkit::stylesheet::parse("Panel { link: x }").is_err());
+}

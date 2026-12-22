@@ -6,7 +6,8 @@
 //! it belongs with whatever renders it, and that keeps one parser and two
 //! painters in the whole library.
 
-use navkit::screen::Surface;
+use navkit::screen::{Surface, char_width};
+use navkit::style::link_to;
 use navkit::widget::Geometry;
 use navkit::{Frame, Style, Tree, Widget, WidgetId};
 
@@ -54,6 +55,68 @@ pub fn draw_caption(
     used += surface.draw_text(x + used, y, &marked, shortcut_style, Some(limit - used));
     used += surface.draw_text(x + used, y, &after, style, Some(limit - used));
     used
+}
+
+/// The addresses [`StaticText`]'s `links` treats as such, with the character
+/// offset each starts at: a scheme (`http://` or `https://`) and everything up
+/// to the next whitespace -- Python's `https?://\S+`, matched left to right.
+pub fn urls(line: &str) -> Vec<(usize, String)> {
+    let chars: Vec<char> = line.chars().collect();
+    let starts_with = |at: usize, prefix: &str| {
+        prefix
+            .chars()
+            .enumerate()
+            .all(|(offset, c)| chars.get(at + offset) == Some(&c))
+    };
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let scheme = if starts_with(at, "https://") {
+            8
+        } else if starts_with(at, "http://") {
+            7
+        } else {
+            at += 1;
+            continue;
+        };
+        let mut end = at + scheme;
+        while end < chars.len() && !chars[end].is_whitespace() {
+            end += 1;
+        }
+        if end == at + scheme {
+            // `\S+` needs one character after the scheme.
+            at += 1;
+            continue;
+        }
+        found.push((at, chars[at..end].iter().collect()));
+        at = end;
+    }
+    found
+}
+
+/// Mark every address in `line`, painted at `x`, `y`, as a link to itself.
+///
+/// Done over the cells already drawn, so the `~A~` run and the colours stay as
+/// [`draw_caption`] left them.  An address a wrap has broken is linked a line
+/// at a time, each half to what it holds -- which is what the reader of a
+/// broken address sees too.
+pub fn link_urls(surface: &mut dyn Surface, x: i32, y: i32, line: &str) {
+    for (start, url) in urls(line) {
+        let column = x + line
+            .chars()
+            .take(start)
+            .map(|c| char_width(c).max(1))
+            .sum::<i32>();
+        let link = link_to(&url);
+        for offset in 0..url.chars().count() as i32 {
+            if !(0..surface.width()).contains(&(column + offset)) {
+                continue;
+            }
+            let mut cell = surface.get(column + offset, y);
+            cell.style.link = Some(link);
+            surface.put(column + offset, y, cell);
+        }
+    }
 }
 
 /// `text` broken to `width`, honouring the newlines it already has.
@@ -142,8 +205,10 @@ impl Widget for StaticText {
         } else {
             text.split('\n').map(str::to_string).collect()
         };
+        let links = self.links.get();
         for (row, line) in lines.iter().take(frame.height.max(0) as usize).enumerate() {
-            let length = parse_shortcut(line).0.chars().count() as i32;
+            let plain = parse_shortcut(line).0;
+            let length = plain.chars().count() as i32;
             let x = match self.align.get().as_str() {
                 "right" => (frame.width - length).max(0),
                 "center" => ((frame.width - length) / 2).max(0),
@@ -158,6 +223,9 @@ impl Widget for StaticText {
                 shortcut,
                 Some(frame.width - x),
             );
+            if links {
+                link_urls(surface, x, row as i32, &plain);
+            }
         }
     }
 

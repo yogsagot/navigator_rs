@@ -35,6 +35,8 @@ macro_rules! commands {
 
 commands! {
     Help => "Help";
+    /// ≡ > About: DOS Navigator's `cmAbout`, the name, version and author.
+    About => "About";
     UserMenu => "User";
     View => "View";
     Edit => "Edit";

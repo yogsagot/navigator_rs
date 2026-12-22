@@ -1,0 +1,124 @@
+//! What markup cannot say about the About box: how its text is drawn.
+//!
+//! The text is `Dialog`'s own `message`, a child of the base, and a derived
+//! document has no line that reaches a base's child -- so the centring, which
+//! was the `^C` on every line of DOS Navigator's `dlAbout`, is said here, and
+//! so is making the home page a link the terminal can open.
+
+use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
+use navkit::screen::Surface;
+use navkit::widget::Geometry;
+use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId};
+use navml::component::Component;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::static_text::StaticText;
+
+#[allow(dead_code)]
+mod about_dialog_nml {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/about_dialog/about_dialog_nml.rs"
+    ));
+}
+
+pub use about_dialog_nml::AboutDialogMarkup;
+
+/// ≡ > About: the name, the version, the licence and the author.
+pub struct AboutDialog {
+    pub markup: AboutDialogMarkup,
+}
+
+impl std::ops::Deref for AboutDialog {
+    type Target = AboutDialogMarkup;
+
+    fn deref(&self) -> &AboutDialogMarkup {
+        &self.markup
+    }
+}
+
+impl AboutDialog {
+    pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_building(frame, AboutDialog::build)
+    }
+
+    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> AboutDialog {
+        let base = Dialog::build(tree, id, geometry);
+        let markup = AboutDialogMarkup::build(tree, id, base);
+        let message = tree
+            .get::<StaticText>(markup.base.message)
+            .expect("a StaticText");
+        message.align.set("center".to_string());
+        message.links.set(true);
+        AboutDialog { markup }
+    }
+}
+
+impl Widget for AboutDialog {
+    fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
+        Component::layout(&self.markup, width, height);
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
+    }
+
+    fn focus_order(&self, order: Vec<WidgetId>) -> Vec<WidgetId> {
+        self.markup.base.focus_order(order)
+    }
+
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.mounted(id, tree);
+    }
+
+    fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.unmounting(id, tree);
+    }
+
+    fn on_key<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_key(id, tree, event)
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_mouse_click(id, tree, event)
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_double_click(id, tree, event)
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_custom_event(id, tree, event)
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.markup.base.render(frame, surface);
+    }
+
+    fn type_names(&self) -> Vec<&'static str> {
+        AboutDialogMarkup::TYPE_NAMES.to_vec()
+    }
+}

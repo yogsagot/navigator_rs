@@ -33,7 +33,10 @@ use std::sync::{LazyLock, Mutex};
 use crate::style::{Color, Style};
 
 /// Every declaration key that ends up inside a [`Style`].  Anything else a
-/// sheet declares is a widget property -- see [`StyleProperty`].
+/// sheet declares is a widget property -- see [`StyleProperty`].  `link` is a
+/// `Style` field and not a declaration: where a cell points is content, which
+/// a widget knows and a sheet does not, so it is set while painting and never
+/// cascades.
 pub const STYLE_FIELDS: [&str; 7] = ["fg", "bg", "bold", "dim", "italic", "underline", "reverse"];
 
 /// The `Style` fields that hold a colour; the rest are flags.

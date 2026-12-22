@@ -11,6 +11,7 @@
 //! Python's lazy re-exports have no counterpart: a `pub use` costs nothing at
 //! run time.
 
+pub mod about_dialog;
 pub mod change_dir_dialog;
 pub mod clock;
 pub mod console;

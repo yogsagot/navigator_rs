@@ -577,6 +577,19 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `is_mounted`, because a desktop's own `mounted` runs before its windows are flagged. **Known difference**: crossterm
   reads every `CSI n;m R` as a cursor-position report and drops it, so a legacy xterm's modified F3 (`ESC[1;5R`,
   Ctrl+F3) never arrives; the pty drivers send `ESC[13;5~`. Under the kitty protocol F3 is `CSI 13;..~` and works.
+- About dialog (Python's `8f29de908`): nav's `commands::About` (≡ > About), which the `Shell` handles by spawning
+  `Dialog::execute` of markup+Rust **`AboutDialog(Dialog)`** (`widgets/about_dialog/`: `buttons: "ok"`, `prompt:
+  about_text(&project_info())`; the hand-written half centres `message` and turns its `links` on). **`crate::about`**
+  reads the facts from Cargo's `CARGO_PKG_*` at compile time -- the workspace `[workspace.package]` table and nav's own
+  description -- where Python reads `pyproject.toml` in a checkout or `METADATA` once installed; a binary carries
+  what it was built from, so there is one route (`split_author` reads Cargo's `Name <address>`, as Python's
+  `getaddresses` reads `Author-email`). navkit: **`Style::link`** (`Option<&'static str>`, interned by
+  `style::link_to` so a style stays `Copy`; not in `STYLE_FIELDS`, never declared by a sheet, ignored by `sgr`),
+  written by `render_diff` as OSC 8 (`screen::hyperlink`, switched only where it changes, closed at the end of a
+  frame) when `TerminalInfo::hyperlinks` (`NAVKIT_HYPERLINKS` `on`/`off`, else any interactive terminal but `TERM=linux`;
+  `adapt_style` drops a link it may not send). navml's `StaticText` gained `links` (`static_text::urls`, Python's
+  `https?://\S+` by hand, and `link_urls` over the cells already drawn). Python's `1da32abfb` and `cba790e83`
+  "Screenshot" (`tools/screenshot.py`, writing `docs/screenshot.svg` and a block of the README) are skipped, as docs.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -588,11 +601,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `289337f3d` "Windows list". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `8f29de908` "About dialog". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
-`1e6a8fdcd` "readme" touch only docs.) Next: `1da32abfb` "Screenshot" (a tool, `tools/screenshot.py`, beside its docs).
+`1e6a8fdcd` "readme" touch only docs.) Next: `1eaa5f2b4` "Dim truecolor backgrounds and foregrounds" (`cba790e83` "Screenshot" is skipped, as `1da32abfb`
+was: it changes only the screenshot tool and its docs).
 
 ## Commands
 

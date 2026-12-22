@@ -201,6 +201,11 @@ pub struct TerminalInfo {
     /// it ignores it; `NAVKIT_KEYBOARD=legacy` is the way out if one does
     /// not.
     pub kitty_keyboard: bool,
+    /// Whether a cell's [`Style::link`] is written as an OSC 8 hyperlink.  A
+    /// terminal that does not know OSC 8 swallows it as an unknown OSC, which
+    /// is nearly all of them -- the Linux console is the exception, and
+    /// prints the tail of it as text.
+    pub hyperlinks: bool,
 }
 
 impl Default for TerminalInfo {
@@ -214,6 +219,7 @@ impl Default for TerminalInfo {
             palette: None,
             glyphs: GLYPHS_UNICODE,
             kitty_keyboard: true,
+            hyperlinks: true,
         }
     }
 }
@@ -280,6 +286,7 @@ pub const FULL: TerminalInfo = TerminalInfo {
     palette: None,
     glyphs: GLYPHS_NERD,
     kitty_keyboard: true,
+    hyperlinks: true,
 };
 
 impl TerminalInfo {
@@ -345,6 +352,10 @@ impl TerminalInfo {
     /// `NAVKIT_KEYBOARD` (`kitty`, or `legacy`) says whether to push the
     /// kitty keyboard protocol, which is otherwise pushed on any interactive
     /// terminal.
+    ///
+    /// `NAVKIT_HYPERLINKS` (`on` or `off`) says whether to write OSC 8
+    /// hyperlinks, which are otherwise written on any interactive terminal
+    /// but the Linux console.
     pub fn detect_from(
         environment: impl Fn(&str) -> Option<String>,
         is_tty: bool,
@@ -398,6 +409,12 @@ impl TerminalInfo {
             _ => !is_plain,
         };
 
+        let hyperlinks = match get("NAVKIT_HYPERLINKS").trim().to_lowercase().as_str() {
+            "on" | "yes" | "1" => true,
+            "off" | "no" | "0" | "none" => false,
+            _ => !is_plain && get("TERM") != "linux",
+        };
+
         let palette = match get("NAVKIT_PALETTE").trim().to_lowercase().as_str() {
             "dos" | "vga" => Some(VGA_PALETTE),
             "terminal" | "none" | "off" => None,
@@ -413,6 +430,7 @@ impl TerminalInfo {
             bracketed_paste: !is_plain,
             title: !is_plain,
             kitty_keyboard,
+            hyperlinks,
         }
     }
 
@@ -468,6 +486,7 @@ impl TerminalInfo {
         Style {
             fg: self.adapt(style.fg),
             bg: self.adapt(style.bg),
+            link: style.link.filter(|_| self.hyperlinks),
             ..style
         }
     }

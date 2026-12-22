@@ -71,6 +71,38 @@ pub struct Style {
     pub italic: bool,
     pub underline: bool,
     pub reverse: bool,
+    /// The URL this cell is a hyperlink to (OSC 8), or `None`.  Not an
+    /// appearance -- [`Style::sgr`] ignores it, and no sheet can declare it --
+    /// but it rides here because it is per cell, and a cell is a character
+    /// and a style.  The renderer opens and closes the link as it passes from
+    /// one cell to the next, exactly as it switches SGR, so a link is only as
+    /// wide as the cells that carry it.
+    ///
+    /// A `&'static str`, where Python's is a `str`, so that a style stays
+    /// `Copy`: [`link_to`] interns each address once.
+    pub link: Option<&'static str>,
+}
+
+/// `url` as a [`Style::link`]: the one copy of it this process keeps.
+///
+/// Interned rather than owned, so a style holding a link is still `Copy`.
+/// Each distinct address is kept for the life of the process -- a handful, in
+/// practice: the ones a widget found in its text.
+pub fn link_to(url: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static LINKS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut links = LINKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&known) = links.get(url) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(url.to_owned().into_boxed_str());
+    links.insert(leaked);
+    leaked
 }
 
 impl Style {
@@ -84,6 +116,7 @@ impl Style {
             italic: false,
             underline: false,
             reverse: false,
+            link: None,
         }
     }
 
@@ -127,6 +160,7 @@ pub const DEFAULT_STYLE: Style = Style {
     italic: false,
     underline: false,
     reverse: false,
+    link: None,
 };
 
 pub const RESET_SGR: &str = "\x1b[0m";

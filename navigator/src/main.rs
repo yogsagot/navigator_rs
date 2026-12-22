@@ -434,6 +434,7 @@ fn main() -> ExitCode {
     }
 }
 
+mod about;
 mod commands;
 mod icons;
 mod scheme;
