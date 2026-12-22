@@ -1,7 +1,7 @@
 use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
 use crate::widgets::keybar::KeyBar;
-use crate::widgets::menubar::MenuBar;
+use crate::widgets::main_menu::MainMenu;
 use navml::widgets::desktop::Desktop;
 use navml::widgets::layout::dock_layout::DockLayout;
 
@@ -26,7 +26,7 @@ Shell(DockLayout):
     #: `visible` line reads, which is the whole of Ctrl+O.
     property console_visible: false
 
-    MenuBar:
+    MainMenu:
         id: menu
         style:
             dock: top

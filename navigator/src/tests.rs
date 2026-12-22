@@ -33,16 +33,23 @@ use std::any::Any;
 use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
-use crate::commands::{Help, PullDown, Quit, ToggleConsole};
+use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::clock::Clock;
 use crate::widgets::console::Console;
 use crate::widgets::keybar::KeyBar;
+use crate::widgets::main_menu::MainMenu;
 use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
 use crate::widgets::shell::ShellMarkup;
 use crate::widgets::{Manager, Panel, Shell};
+use navml::commands::OpenMenu;
+use navml::widgets::dialog::control::parse_shortcut;
+use navml::widgets::menu::menu_bar::{MenuBar, MenuSession, SHADOW};
+use navml::widgets::menu::menu_box::{MenuBox, key_caption};
+use navml::widgets::menu::menu_item::MenuCommand;
+use navml::widgets::menu::sub_menu::{self, Anchor, Place, SubMenu};
 
 /// A small directory tree to list, and its resolved path.
 fn fixture() -> (TempDir, PathBuf) {
@@ -682,25 +689,30 @@ fn enter_descends_in_the_active_panel() {
     assert_eq!(left(&app).path.get(), root.join("alpha"));
 }
 
+/// DOS Navigator's F10 is `cmMenu`, not Quit: it highlights the first entry
+/// on the bar, and the keys after it are the menu's.
 #[test]
-fn quit_keys_stop_the_application() {
+fn f10_is_the_menu_and_holds_the_keys_after_it() {
     let (_directory, root) = fixture();
-    let ctrl_q = KeyEvent {
-        ctrl: true,
-        ..key("q")
-    };
-    let alt_x = KeyEvent {
-        alt: true,
-        char: Some('x'),
-        ..key("x")
-    };
-    for quit in [key("f10"), ctrl_q, alt_x] {
-        let mut app = navigator(&root);
-        run_app(&mut app, vec![quit.clone().into(), key("down").into()]).unwrap();
-        assert!(!app.is_running());
-        // The key after the quit was never acted on.
-        assert_eq!(left(&app).cursor.get(), 0, "{}", quit.name());
-    }
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f10").into(),
+            key("down").into(),
+            Action::call(move |context| {
+                let root = context.tree.root().unwrap();
+                let menu = context.tree.get::<Shell>(root).unwrap().menu;
+                let current = context.tree.find::<MenuBar>(menu).unwrap().current.get();
+                probe.lock().unwrap().push((current, context.is_running()));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, true)]);
+    assert_eq!(left(&app).cursor.get(), 0);
 }
 
 #[test]
@@ -1212,7 +1224,7 @@ fn the_menu_bar_and_key_bar_stay_over_the_console() {
     .unwrap();
     let buffer = desktop(&mut app);
     assert!(row_of(&buffer, 0).contains("File")); // the menu bar, still there
-    assert!(row_of(&buffer, 23).contains("Quit")); // the key bar, still there
+    assert!(row_of(&buffer, 23).contains("Menu")); // the key bar, still there
     assert!(row_of(&buffer, 1).contains("previous output")); // and the output behind them
     // The panels really are gone rather than merely covered.
     assert!(!row_of(&buffer, 1).contains('╔'));
@@ -1255,13 +1267,20 @@ fn keys_go_to_the_console_while_it_is_showing() {
     assert_eq!(left(&app).cursor.get(), 0);
 }
 
+/// Alt+X is the child's while the console is over the windows, so the way
+/// out is the one DOS Navigator gave: F10, File, Exit.
 #[test]
 fn quit_still_works_from_the_console() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
     run_app(
         &mut app,
-        vec![ctrl("o").into(), key("f10").into(), key("down").into()],
+        vec![
+            ctrl("o").into(),
+            key("f10").into(),
+            letter_key('f').into(),
+            letter_key('x').into(),
+        ],
     )
     .unwrap();
     assert!(!app.is_running());
@@ -1753,16 +1772,13 @@ fn alt_x_quits_from_the_panels() {
 fn alt_x_quits_once_the_file_manager_is_closed() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
-    let alt_f3 = KeyEvent {
-        alt: true,
-        ..key("f3")
-    };
+    let ctrl_f4 = ctrl("f4");
     let alive = Arc::new(Mutex::new(Vec::new()));
     let seen = alive.clone();
     run_app(
         &mut app,
         vec![
-            alt_f3.into(),
+            ctrl_f4.into(),
             Action::call(|_| {}),
             alt_x().into(),
             Action::call(move |context| seen.lock().unwrap().push(context.is_running())),
@@ -1829,15 +1845,10 @@ fn the_application_keeps_only_what_is_global() {
     let app = quiet_navigator(&root);
     let table = app.context.tree.application_keys();
     let keys: BTreeSet<&str> = table.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        BTreeSet::from(["ctrl+o", "f1", "f9", "f10", "ctrl+q", "alt+x"])
-    );
+    assert_eq!(keys, BTreeSet::from(["ctrl+o", "f1", "f10", "alt+x"]));
     assert!(bound::<ToggleConsole>(&table["ctrl+o"]).is_some());
     assert!(bound::<Help>(&table["f1"]).is_some());
-    assert!(bound::<PullDown>(&table["f9"]).is_some());
-    assert_eq!(bound::<Quit>(&table["f10"]), Some(&Quit::default()));
-    assert_eq!(bound::<Quit>(&table["ctrl+q"]), Some(&Quit::default()));
+    assert!(bound::<OpenMenu>(&table["f10"]).is_some());
     assert_eq!(
         bound::<Quit>(&table["alt+x"]),
         Some(&Quit { desktop: true })
@@ -2123,13 +2134,10 @@ fn ctrl_o_and_f10_wait_while_a_dialog_is_open() {
 fn closing_the_file_manager_leaves_the_console() {
     let (_directory, root) = fixture();
     let mut app = quiet_navigator(&root);
-    let alt_f3 = KeyEvent {
-        alt: true,
-        ..key("f3")
-    };
+    let ctrl_f4 = ctrl("f4");
     run_app(
         &mut app,
-        vec![alt_f3.into(), Action::call(|_| {}), Action::call(|_| {})],
+        vec![ctrl_f4.into(), Action::call(|_| {}), Action::call(|_| {})],
     )
     .unwrap();
     let shell_id = app.hooks.shell;
@@ -2339,45 +2347,46 @@ fn working_the_scrollbar_moves_the_cursor_and_the_scroll_follows() {
 
 // -- the key bar reads the key tables ------------------------------------------
 
-const CAPTIONS: [&str; 10] = [
-    "Help", "Menu", "View", "Edit", "Copy", "RenMov", "Mkdir", "Delete", "PullDn", "Quit",
-];
+/// DOS Navigator's own file-panel status line, `StatusDef hcFilePanel`.
+const STATUS: &str =
+    " F1 Help  F2 User  F3 View  F4 Edit  F5 Copy  F6 Ren  F7 MkDir  F8 Del  F10 Menu";
 
-/// What the key bar shows for each key: a title, or None for a key nothing
-/// binds; and whether its command can run.
-type Captions = Arc<Mutex<Vec<(Option<String>, bool)>>>;
+/// The status line's items, read on the loop: each title, and whether its
+/// command can run.
+type Captions = Arc<Mutex<Vec<(String, bool)>>>;
 
 /// Read [`Captions`] on the loop.
 fn key_bar(seen: Captions) -> Action {
     Action::call(move |context| {
         let tree = &context.tree;
-        *seen.lock().unwrap() = KeyBar::commands(tree)
+        let root = tree.root().unwrap();
+        let width = tree
+            .geometry(tree.get::<Shell>(root).unwrap().keybar)
+            .width
+            .get();
+        *seen.lock().unwrap() = KeyBar::items(tree, width)
             .into_iter()
-            .map(|command| match command {
-                Some(command) => (
-                    Some(command.title().to_string()),
-                    tree.command_enabled(&*command),
-                ),
-                None => (None, false),
+            .map(|item| {
+                (
+                    item.command.title().to_string(),
+                    tree.command_enabled(&*item.command),
+                )
             })
             .collect();
     })
 }
 
+/// The column of `text` in the status line.
+fn status_column(text: &str) -> i32 {
+    STATUS.find(text).unwrap() as i32
+}
+
 #[test]
-fn the_key_bar_captions_are_the_bound_commands_titles() {
+fn the_key_bar_is_dos_navigators_status_line() {
     let (_directory, root) = fixture();
     let mut app = navigator(&root);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
-    let titles: Vec<Option<String>> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(t, _)| t.clone())
-        .collect();
-    let expected: Vec<Option<String>> = CAPTIONS.iter().map(|c| Some(c.to_string())).collect();
-    assert_eq!(titles, expected);
+    run_app(&mut app, vec![]).unwrap();
+    assert_eq!(row_of(&desktop(&mut app), 23).trim_end(), STATUS);
 }
 
 #[test]
@@ -2386,14 +2395,15 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
     let mut app = navigator(&root);
     let seen = Arc::new(Mutex::new(Vec::new()));
     run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
-    // Mkdir and Quit are written; the rest are file operations still to come.
-    let enabled: Vec<&str> = CAPTIONS
+    // MkDir and the menu work; the rest are file operations still to come.
+    let enabled: Vec<String> = seen
+        .lock()
+        .unwrap()
         .iter()
-        .zip(seen.lock().unwrap().iter())
-        .filter(|(_, (_, on))| *on)
-        .map(|(title, _)| *title)
+        .filter(|(_, on)| *on)
+        .map(|(title, _)| title.clone())
         .collect();
-    assert_eq!(enabled, ["Mkdir", "Quit"]);
+    assert_eq!(enabled, ["MkDir", "Menu"]);
 }
 
 #[test]
@@ -2403,29 +2413,28 @@ fn the_key_bar_follows_the_keyboard_into_the_console() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     run_app(&mut app, vec![ctrl("o").into(), key_bar(seen.clone())]).unwrap();
     // The panel keys are the file manager's, and the console has the keyboard.
-    let shown: Vec<Option<String>> = seen
+    let shown: Vec<String> = seen
         .lock()
         .unwrap()
         .iter()
         .map(|(t, _)| t.clone())
         .collect();
-    let mut expected = vec![Some("Help".to_string())];
-    expected.extend(std::iter::repeat_n(None, 7));
-    expected.extend([Some("PullDn".to_string()), Some("Quit".to_string())]);
-    assert_eq!(shown, expected);
+    assert_eq!(shown, ["Help", "Menu"]);
 }
 
 #[test]
-fn a_click_on_a_caption_asks_for_its_command() {
+fn a_click_on_an_item_asks_for_its_command() {
     let (_directory, root) = fixture();
     let mut app = navigator(&root);
-    let slot = 80 / 10;
     run_app(
         &mut app,
-        vec![press(9 * slot + 1, 23, MouseButton::Left).into()],
+        vec![
+            press(status_column("F10"), 23, MouseButton::Left).into(),
+            Action::call(|_| {}),
+        ],
     )
     .unwrap();
-    assert!(!app.is_running());
+    assert_eq!(main_menu(&app).base.current.get(), 0);
 }
 
 #[test]
@@ -2437,7 +2446,7 @@ fn a_click_on_a_greyed_caption_does_nothing_and_goes_nowhere() {
     run_app(
         &mut app,
         vec![
-            press(2 * 8 + 1, 23, MouseButton::Left).into(),
+            press(status_column("F3"), 23, MouseButton::Left).into(),
             Action::call(move |context| {
                 probe
                     .lock()
@@ -2475,4 +2484,239 @@ fn alt_x_is_vetoed_while_the_console_is_over_the_windows() {
     )
     .unwrap();
     assert_eq!(*answers.lock().unwrap(), [true, false, true]);
+}
+
+// -- DOS Navigator's main menu -------------------------------------------------
+
+/// A letter typed: the key and the character it produced.
+fn letter_key(letter: char) -> KeyEvent {
+    KeyEvent {
+        char: Some(letter),
+        ..key(&letter.to_string())
+    }
+}
+
+fn main_menu(app: &Application<Navigator>) -> &MainMenu {
+    app.context.tree.get::<MainMenu>(shell(app).menu).unwrap()
+}
+
+/// The entry reached by following `captions` down the menu tree.
+fn menu_entry(tree: &Tree, menu: WidgetId, captions: &[&str]) -> WidgetId {
+    let mut node = menu;
+    for caption in captions {
+        node = sub_menu::entries(tree, node)
+            .into_iter()
+            .find(|&entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0 == *caption)
+            .unwrap_or_else(|| panic!("no entry {caption}"));
+    }
+    node
+}
+
+#[test]
+fn the_menu_is_dos_navigators_own() {
+    let (_directory, root) = fixture();
+    let app = navigator(&root);
+    let tree = &app.context.tree;
+    let bar: Vec<String> = sub_menu::entries(tree, shell(&app).menu)
+        .into_iter()
+        .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+        .collect();
+    assert_eq!(
+        bar,
+        [
+            "≡",
+            "File",
+            "Disk",
+            "Utilities",
+            "Panel",
+            "Manager",
+            "Options",
+            "Window"
+        ]
+    );
+}
+
+#[test]
+fn the_menu_makes_a_directory_like_f7_does() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f10").into(),
+            letter_key('f').into(),
+            letter_key('m').into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let is_mkdir = tree
+                    .modal()
+                    .is_some_and(|modal| tree.get::<MkdirDialog>(modal).is_some());
+                probe.lock().unwrap().push(is_mkdir);
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+#[test]
+fn alt_letter_drops_its_menu_from_the_panels() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    let alt_d = KeyEvent {
+        alt: true,
+        ..letter_key('d')
+    };
+    run_app(
+        &mut app,
+        vec![
+            alt_d.into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let root = tree.root().unwrap();
+                let menu = tree.get::<Shell>(root).unwrap().menu;
+                let current = tree.find::<MenuBar>(menu).unwrap().current.get();
+                let boxes = MenuSession::boxes(tree, tree.modal().unwrap()).len();
+                probe.lock().unwrap().push((current, boxes));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(2, 1)]); // Disk, dropped
+}
+
+#[test]
+fn a_bound_entry_shows_its_live_key_and_an_unbound_one_dos_navigators() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let manager = tree.get::<Manager>(shell.manager).unwrap();
+            let behind = Some(manager.left);
+            let captions: Vec<String> = [
+                &["File", "Make directory"][..], // bound: F7
+                &["File", "Exit"],               // unbound Quit::default(): the original's
+                &["Panel", "Re-read"],           // bound twice: the first binding
+                &["Window", "Zoom"],             // the desktop's table
+                &["Utilities", "Calculator"],    // no command at all
+            ]
+            .iter()
+            .map(|path| key_caption(tree, menu_entry(tree, shell.menu, path), behind))
+            .collect();
+            *probe.lock().unwrap() = captions;
+        })],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["F7", "Alt-X", "Alt-R", "Alt-Z", "Ctrl-F6"]
+    );
+}
+
+#[test]
+fn only_entries_with_a_handler_behind_them_are_enabled() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let behind = Some(tree.get::<Manager>(shell.manager).unwrap().left);
+            let file = menu_entry(tree, shell.menu, &["File"]);
+            *probe.lock().unwrap() = sub_menu::entries(tree, file)
+                .into_iter()
+                .filter(|&entry| {
+                    sub_menu::kind_of(tree, entry) != Some(sub_menu::Entry::Line)
+                        && MenuBox::enabled(tree, entry, behind)
+                })
+                .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+                .collect::<Vec<_>>();
+        })],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["View", "Edit", "Make directory", "Exit"]
+    );
+}
+
+/// Options > Configuration opens inside the Options box, and its shadow
+/// falls on it -- which it only does if each box is painted over its own
+/// shadow in turn, as Turbo Vision drew them.
+#[test]
+fn a_nested_menu_shades_the_box_it_opened_from() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let alt_o = KeyEvent {
+        alt: true,
+        ..letter_key('o')
+    };
+    run_app(&mut app, vec![alt_o.into(), key("right").into()]).unwrap_or(());
+    let session = app.context.tree.modal().expect("the menu is open");
+    let boxes = MenuSession::boxes(&app.context.tree, session);
+    let (parent, nested) = (
+        app.context.tree.frame(boxes[0]),
+        app.context.tree.frame(boxes[1]),
+    );
+    let buffer = desktop(&mut app);
+    let (x, y) = (nested.x + nested.width, nested.y + 1);
+    assert!(parent.contains(x, y));
+    assert_eq!(buffer.get(x, y).style, SHADOW);
+}
+
+#[test]
+fn every_menu_has_an_id_a_plugin_can_reach_it_by() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let menu = main_menu(&app);
+    let ids = [
+        menu.system,
+        menu.file,
+        menu.file_view,
+        menu.file_edit,
+        menu.disk,
+        menu.utilities,
+        menu.panel,
+        menu.manager,
+        menu.options,
+        menu.options_configuration,
+        menu.options_file_manager,
+        menu.options_archives,
+        menu.window,
+    ];
+    let (file, file_view) = (menu.file, menu.file_view);
+    let tree = &mut app.context.tree;
+    assert!(ids.iter().all(|&id| tree.get::<SubMenu>(id).is_some()));
+    assert_eq!(tree.parent(file_view), Some(file));
+    // And the one-line way in for a plugin.
+    sub_menu::add_item(
+        tree,
+        file,
+        "~Z~ip...",
+        MenuCommand::default(),
+        "Alt-Z",
+        Place::After(Anchor::Caption("Make directory")),
+    )
+    .unwrap();
+    let entries = sub_menu::entries(tree, file);
+    let at = entries
+        .iter()
+        .position(|&entry| {
+            Some(entry) == sub_menu::entry(tree, file, &Anchor::Caption("Make directory"))
+        })
+        .unwrap();
+    assert_eq!(sub_menu::text_of(tree, entries[at + 1]), "~Z~ip...");
 }

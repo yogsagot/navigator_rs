@@ -513,9 +513,15 @@ fn the_window_keys() {
     let second = open_new(&mut app, desktop, (20, 5, 30, 10));
     handle(&mut app, [with("f6", |key| key.ctrl = true)]);
     assert_eq!(active_window(&app, desktop), Some(first.id));
-    handle(&mut app, [with("f5", |key| key.shift = true)]);
+    handle(
+        &mut app,
+        [with("z", |key| {
+            key.char = Some('z');
+            key.alt = true;
+        })],
+    );
     assert!(of(&app, first).zoomed.get());
-    handle(&mut app, [with("f3", |key| key.alt = true)]);
+    handle(&mut app, [with("f4", |key| key.ctrl = true)]);
     assert_eq!(app.context.tree.parent(first.id), None);
     assert_eq!(active_window(&app, desktop), Some(second.id));
 }

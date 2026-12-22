@@ -223,16 +223,20 @@ impl Widget for Desktop {
         }
     }
 
-    /// The window keys, reached after the active window's own children:
-    /// Turbo Vision's F5 and F6 are Copy and Move in the panels, so the zoom
-    /// and next-window keys take a modifier.
+    /// The window keys, checked against DOS Navigator's own *Window* menu
+    /// (`dlgMainMenu` in `DN.DNR`): Size/Move Ctrl-F5, Zoom Alt-Z, Close
+    /// Ctrl-F4.  Its Next and Previous are Alt-Tab and Ctrl-Tab, which a
+    /// terminal cannot deliver -- the window manager takes the one, and the
+    /// other arrives as a plain Tab -- so those two keep Ctrl-F6 and
+    /// Ctrl-Shift-F6.  Consulted after the active window's own children,
+    /// because this desktop is further from the focus than they are.
     fn keys(&self) -> Vec<(&'static str, Binding)> {
         vec![
             ("ctrl+f5", binding(SizeMoveWindow)),
-            ("shift+f5", binding(ZoomWindow)),
+            ("alt+z", binding(ZoomWindow)),
             ("ctrl+f6", binding(NextWindow)),
             ("ctrl+shift+f6", binding(PreviousWindow)),
-            ("alt+f3", binding(CloseWindow)),
+            ("ctrl+f4", binding(CloseWindow)),
         ]
     }
 

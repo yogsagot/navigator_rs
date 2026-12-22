@@ -1,33 +1,44 @@
-//! The function key bar: F1 to F10, and what each one asks for right now.
+//! The status line: DOS Navigator's key hints, and what each one asks for now.
 //!
-//! Python's `navigator/widgets/keybar/keybar.py`.  DOS Navigator's status
-//! line, which is Turbo Vision's `TStatusLine`: a row of key captions that are
-//! also buttons.  **The captions are read off the bindings, not written
-//! here.**  Each of the ten keys shows the title of the command it would run
-//! from where the keyboard is -- the panel keys while a panel has it, the
-//! application's own keys everywhere -- in the status line's *Disabled*
-//! colour when that command cannot run, which today is every file operation
-//! not yet written.  A key nothing binds shows its number alone.
+//! Python's `navigator/widgets/keybar/keybar.py`.  Turbo Vision's
+//! `TStatusLine`, drawn the way `TStatusLine.DrawSelect` draws it: the items
+//! packed from the left edge, each a space, its key in the *Shortcut* colour,
+//! its caption, and a space -- ` F1 Help  F2 User  F3 View `.  **The items
+//! are read off the bindings, not written here.**  Each function key that
+//! asks for a command from where the keyboard is gets an item captioned with
+//! that command's title, and a key nothing binds gets none, so the line
+//! closes up round it the way the original's did round a key its status
+//! definition left out.  An item whose command cannot run is greyed whole,
+//! key included, in the status line's *Disabled* slot.
 //!
-//! The original also swapped the whole row while Alt, Ctrl or Shift was
-//! held.  A terminal reports no key releases, so a held modifier cannot be
-//! seen, and that half is not attempted.
+//! The original also swapped the whole line while Alt, Ctrl or Shift was
+//! held -- the `-`, `+` and `:` items of `StatusDef hcFilePanel`.  A terminal
+//! reports no key releases, so a held modifier cannot be seen, and that half
+//! is not attempted.
 //!
 //! What a key asks for depends on the rest of the tree, which a widget's
-//! `render` cannot see, so the bar paints from
-//! [`Widget::render_in_tree`].
+//! `render` cannot see, so the line paints from [`Widget::render_in_tree`].
 
-use navkit::commands::Binding;
+use navkit::commands::{Binding, key_label};
 use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId};
 
 use crate::widgets::char_count;
 
-/// How many function keys the bar shows.
+/// How many function keys the line looks for.
 pub const KEYS: usize = 10;
 
-/// The F1..F10 hint bar across the bottom of the screen.
+/// One item on the line: its key, its command, where it starts and how wide
+/// it is, the space either side counted.
+pub struct Item {
+    pub key: String,
+    pub command: Binding,
+    pub start: i32,
+    pub width: i32,
+}
+
+/// The status line across the bottom of the screen.
 pub struct KeyBar {
     pub geometry: Geometry,
 }
@@ -37,26 +48,45 @@ impl KeyBar {
         tree.insert_with(frame, |geometry| KeyBar { geometry })
     }
 
-    /// Columns per key: the bar shared evenly, never narrower than three.
-    pub fn slot_width(width: i32) -> i32 {
-        (width / KEYS as i32).max(3)
-    }
-
-    /// What F1 to F10 ask for now, in order; None for an unbound key.
-    pub fn commands(tree: &Tree) -> Vec<Option<Binding>> {
+    /// Each item, left to right, on a line `width` wide.
+    ///
+    /// `width` counts the space either side, as `DrawSelect` advances by it;
+    /// an item is left out unless its text, without those two spaces, ends
+    /// before the right edge -- `I + L < Size.X` there, which lets the last
+    /// item's trailing space fall off the end.
+    pub fn items(tree: &Tree, width: i32) -> Vec<Item> {
         let bound = tree.bindings();
-        (1..=KEYS)
-            .map(|index| bound.get(&format!("f{index}")).cloned())
-            .collect()
+        let mut found = Vec::new();
+        let mut column = 0;
+        for index in 1..=KEYS {
+            let key = format!("f{index}");
+            let Some(command) = bound.get(&key) else {
+                continue;
+            };
+            if command.title().is_empty() {
+                continue;
+            }
+            let wide = char_count(&key_label(&key)) + 1 + char_count(command.title()) + 2;
+            if column + wide - 2 >= width {
+                break;
+            }
+            found.push(Item {
+                key,
+                command: command.clone(),
+                start: column,
+                width: wide,
+            });
+            column += wide;
+        }
+        found
     }
 }
 
 impl Widget for KeyBar {
-    /// The digit in front of each caption, and the caption.  Both take a
-    /// `:disabled` state, because Turbo Vision greys an unavailable item
-    /// whole, its key included.
+    /// An item's key, and its caption.  Both take `:disabled`, because Turbo
+    /// Vision greys an unavailable item whole, its key included.
     fn parts(&self) -> &'static [&'static str] {
-        &["number", "label"]
+        &["key", "label"]
     }
 
     fn render_in_tree(&self, _id: WidgetId, tree: &Tree, frame: &Frame, surface: &mut dyn Surface) {
@@ -65,34 +95,26 @@ impl Widget for KeyBar {
                 .part_style(name, &[], &[("disabled", disabled)])
         };
         surface.fill(0, 0, frame.width, 1, ' ', part("label", false));
-        let slot = KeyBar::slot_width(frame.width);
-        for (index, command) in KeyBar::commands(tree).into_iter().enumerate() {
-            let column = index as i32 * slot;
-            if column >= frame.width {
-                break;
-            }
-            let disabled = command
-                .as_ref()
-                .is_some_and(|command| !tree.command_enabled(&**command));
-            let number = (index + 1).to_string();
-            let title = command.as_ref().map_or("", |command| command.title());
-            let number_width = char_count(&number);
-            surface.draw_text(column, 0, &number, part("number", disabled), None);
-            let title_width = (slot - number_width).max(0) as usize;
+        for item in KeyBar::items(tree, frame.width) {
+            let disabled = !tree.command_enabled(&*item.command);
+            let label = part("label", disabled);
+            let name = key_label(&item.key);
+            surface.draw_text(item.start, 0, " ", label, None);
+            surface.draw_text(item.start + 1, 0, &name, part("key", disabled), None);
             surface.draw_text(
-                column + number_width,
+                item.start + 1 + char_count(&name),
                 0,
-                &format!("{title:<title_width$}"),
-                part("label", disabled),
-                Some(slot - number_width),
+                &format!(" {} ", item.command.title()),
+                label,
+                None,
             );
         }
     }
 
-    /// A press on a caption asks for its command, as the key would.
+    /// A press on an item asks for its command, as the key would.
     ///
-    /// Claimed whether or not it ran anything, so that a click on a greyed
-    /// caption does not fall through to whatever is behind the bar.
+    /// Claimed wherever it lands, so that a click on a greyed item or on the
+    /// empty end of the line does not fall through to what is behind it.
     fn on_mouse_click<'a>(
         &'a mut self,
         _id: WidgetId,
@@ -104,13 +126,11 @@ impl Widget for KeyBar {
             if event.action != MouseAction::Press || event.button != MouseButton::Left {
                 return false;
             }
-            let index = event.x.div_euclid(KeyBar::slot_width(width));
-            let commands = KeyBar::commands(tree);
-            if let Some(Some(command)) = usize::try_from(index)
-                .ok()
-                .and_then(|index| commands.get(index))
-            {
-                tree.run_command(command).await;
+            let chosen = KeyBar::items(tree, width)
+                .into_iter()
+                .find(|item| item.start <= event.x && event.x < item.start + item.width);
+            if let Some(item) = chosen {
+                tree.run_command(&item.command).await;
             }
             true
         })

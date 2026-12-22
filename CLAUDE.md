@@ -275,7 +275,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Dir::State`/`Dir::Cache` and a `file://` source, using a throwaway `GNUPGHOME` -- and the rpm half only in CI.
 - nav's own layout (Python's `navigator/` package after `4f64a7867`): `main.rs` keeps the command line and the
   `Navigator` hooks; `scheme.rs` the sheet (`load_scheme`, `default_scheme` -- parsed once per thread, Python's
-  `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a directory per screen (`panel`, `console`, `menubar`,
+  `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a directory per screen (`panel`, `console`, `main_menu`,
   `keybar`, `manager`) and the screen as markup, `shell/shell.nml` + `shell/shell.rs`. nav's `build.rs` runs navml-build over `src`
   (Python's `python -m navml build navml navigator`) with two roots: `crate`, and `navml` spelled `::navml`, whose
   `src` navml's build script publishes (`links = "navml"`, `cargo::metadata=src=..`, read as `DEP_NAVML_SRC`), so
@@ -434,12 +434,37 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   a widget reference (`self`, `root`, `parent`, an id, an own attribute: "'x' is not imported ..."), and whether the
   value is a command is rustc's, at the cited line; the generator writes `<Name>Markup::keys()` (`Rc::new(..) as
   Binding`, each line cited) and a markup-only component's `Widget::keys`; a hand-written half returns it from its
-  own. nav: `crate::commands`, the application's table (Ctrl+O, F1, F9, F10, Ctrl+Q, Alt+X), Manager's `keys:` block
-  (Tab, Ctrl+R, F2..F8; handles SwitchPanel, Rescan, MakeDirectory), and a **`KeyBar`** that reads `Tree::bindings`
-  and greys what `command_enabled` refuses (`label`/`number` parts with a `disabled` part state). It paints through
+  own. nav: `crate::commands`, the application's table (Ctrl+O, F1, F10, Alt+X since Menus), Manager's `keys:` block
+  (Tab, Alt+R, Ctrl+R, F2..F8; handles SwitchPanel, Rescan, MakeDirectory), and a **`KeyBar`** that reads
+  `Tree::bindings` and greys what `command_enabled` refuses (`key`/`label` parts with a `disabled` part state). It paints through
   **`Widget::render_in_tree(id, tree, frame, surface)`** (default: `render`), navkit's new hook for a widget whose look
   depends on the rest of the tree, where Python's `render` reaches `self.application`. Python's `@computed` probe of
   enablement holds the tree here as an `Rc<RefCell<Tree>>`.
+- Menus (Python's `0b3841d16`): navml's **`widgets/menu/` group** -- `menu_item` (`MenuNode`, the embedded base of
+  every entry: invisible from its constructor, `hidden` reactive, found with `Tree::find::<MenuNode>`; `MenuItem` with
+  `text`, `key` and `command: MenuCommand`, an `Option<Binding>` that a markup `command: MakeDirectory` line converts
+  into, since **a plain field assignment in generated code is now `= ::std::convert::Into::into(expr)`**),
+  `menu_line`, `sub_menu` (`SubMenu`, and Python's `MenuContainer` mixin as free functions over a container id --
+  `entries`/`all_entries`/`entry`/`item_for`/`add_item`/`add_submenu`/`add_line`/`add_entry`/`remove_entry`/
+  `move_entry`/`clear` -- with an `Anchor` (`Entry`, `Caption`, `Kind` via `Anchor::kind::<C>()`, `Command`) and a
+  `Place` (`End`/`Before`/`After`, so Python's "not both" `ValueError` is the type's); a missing anchor is
+  `MenuError` in Python's words), `menu_box` (`MenuBox::with(tree, frame, menu, behind)`, `measure`, `enabled`,
+  `step`, `key_caption`), `menu_bar` (`MenuBar` and `menu_session::MenuSession`, the modal full-screen layer). The
+  bar and its session share a `Copy` **`BarState`** (`bar`, `current`, `session` cells) and the session's logic is
+  `Session` methods taking the tree, since each runs while the other or itself is lifted; `BarState::close` removes
+  the layer at once and `discard`s it through `Tree::waker()` after the dispatch. Everything entries-dependent
+  paints from `render_in_tree`. navkit gained `Widget::render_before_child` (the shadow under each box, so a nested
+  box shades its parent), `Tree::place_child`, the `*_from(start)` forms of `origin`/`chain`/`command_target`/
+  `command_enabled`/`bindings` (Python's `start=`; the application's table shows when no modal is up or a start is
+  given), and `commands::{same_command, key_label, key_for}` (command equality is type plus `Debug` text; `key_for`
+  takes the first binding in the table's key order, where Python takes insertion order). The generator delegates
+  `render_in_tree`/`render_before_child`/`render_after` of a markup-only derived component to its base. navml's
+  `OpenMenu` (cmMenu); the desktop's keys are now Alt+Z (zoom) and Ctrl+F4 (close). nav: markup-only
+  **`MainMenu(MenuBar)`** (`widgets/main_menu/`, DOS Navigator's whole menu, ids `system`, `file`, `file_view`, ...;
+  Rust strings, `Quit::default()`), the `Shell` handles `OpenMenu` and opens Alt+letter from its `on_key`, F10 is the
+  menu (quit is Alt+X, or File > Exit), the commands carry DOS Navigator's status-line titles (`PullDown` gone), the
+  `KeyBar` is a `TStatusLine` (`KeyBar::items(tree, width)`, a click runs the item and is always claimed), and the
+  old `menubar` widget is gone.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -451,14 +476,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `2fe84d300` "Commands". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest from the repository
-root, and `cargo test` always runs a package's tests from that package's directory.) Next: `0b3841d16` "Menus".
+Last ported Python commit: `0b3841d16` "Menus". (`aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
+from the repository root, and `cargo test` always runs a package's tests from that package's directory.) Next:
+`d65654aaf` "History".
 
 ## Commands
 
 - `cargo build --workspace`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`
-- Run: `cargo run -p navigator-fm --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10, Ctrl+Q or Alt+X quits; Shift+F5 zooms,
-  Ctrl+F6 cycles, Alt+F3 closes the window, the mouse drags a title or the grip); `--theme NAME` picks a
+- Run: `cargo run -p navigator-fm --bin nav -- [LEFT_DIR] [RIGHT_DIR]` (F10 opens the menu, Alt+X quits; Alt+Z zooms,
+  Ctrl+F6 cycles, Ctrl+F4 closes the window, the mouse drags a title or the grip); `--theme NAME` picks a
   colour scheme, `--list-themes` names them, `--palette {dos,terminal}` and `--reprogram-palette` decide what a colour name
   paints, `--glyphs {auto,ascii,unicode,nerd}` what the terminal's font is assumed to draw
 - Regenerate the themes from a DOS Navigator distribution: `cargo run -p palconv -- path/to/DN/COLORS --out

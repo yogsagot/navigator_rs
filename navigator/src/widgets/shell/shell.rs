@@ -5,12 +5,15 @@
 
 use std::path::PathBuf;
 
+use navkit::events::{CustomEvent, EventType, KeyEvent};
 use navkit::reactive::Reactive;
 use navkit::stylesheet::Stylesheet;
 use navkit::widget::Geometry;
-use navkit::{Frame, Surface, Tree, Widget, WidgetId};
+use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
+use navml::commands::OpenMenu;
 use navml::widgets::desktop::{Desktop, EmptiedEvent};
 use navml::widgets::layout::dock_layout::DockLayout;
+use navml::widgets::menu::menu_bar::MenuBar;
 
 use crate::scheme::default_scheme;
 use crate::widgets::console::Console;
@@ -188,5 +191,42 @@ impl Widget for Shell {
 
     fn type_names(&self) -> Vec<&'static str> {
         ShellMarkup::TYPE_NAMES.to_vec()
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![EventType::of::<OpenMenu>()]
+    }
+
+    /// F10: the menu bar is this screen's, so the command stops here.
+    ///
+    /// The bar is nowhere near the focus -- it is a sibling of the desktop --
+    /// so the command, which starts from the focus and walks up, reaches it
+    /// only through the screen that holds both.
+    fn on_custom_event<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        if event.downcast_ref::<OpenMenu>().is_none() {
+            return handled(false);
+        }
+        MenuBar::open(tree, self.menu, 0, false);
+        handled(true)
+    }
+
+    /// Alt+letter drops the menu whose caption carries that letter.
+    ///
+    /// Reached only by a key that everything nearer the keyboard declined,
+    /// so a dialog's Alt+letter walk and the console's child both come
+    /// first: the console sends Meta+F to its program, as DOS Navigator's
+    /// user screen would have.
+    fn on_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(MenuBar::open_hotkey(tree, self.menu, event))
     }
 }

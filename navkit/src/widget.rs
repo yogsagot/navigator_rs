@@ -908,6 +908,23 @@ pub trait Widget: Any {
         self.render(frame, surface);
     }
 
+    /// Paint on this widget's surface just before `child` is painted, over
+    /// whatever the children before it left there.
+    ///
+    /// Python overrides `render_tree` for this: a menu layer lays each box's
+    /// shadow down before that box, so a nested box shades the box it opened
+    /// from, which painting every shadow first would bury.  Rust's walk is
+    /// the tree's, so the hook sits inside it instead.  Called only for a
+    /// visible widget, and for every child, visible or not.
+    fn render_before_child(
+        &self,
+        _id: WidgetId,
+        _tree: &Tree,
+        _child: WidgetId,
+        _surface: &mut dyn Surface,
+    ) {
+    }
+
     /// Fit this widget into `width` x `height`.
     ///
     /// Called on the root widget whenever the terminal is resized.  The
@@ -1555,6 +1572,24 @@ impl Tree {
         }
     }
 
+    /// Move `child` to position `index` among `parent`'s children (clamped
+    /// to the end).  A reorder like [`Tree::raise_child`]: no unmount, no
+    /// remount.  Python edits its children list in place; this is that edit,
+    /// for a widget whose children are an ordered list rather than a z-order
+    /// -- a menu's entries.
+    pub fn place_child(&mut self, parent: WidgetId, child: WidgetId, index: usize) {
+        let children = &mut self.nodes[parent].children;
+        if let Some(at) = children.iter().position(|&id| id == child) {
+            children.remove(at);
+            let index = index.min(children.len());
+            children.insert(index, child);
+            if at != index {
+                self.invalidate();
+                self.children_changed(parent);
+            }
+        }
+    }
+
     /// Move `child` to the bottom of `parent`'s z-order.  See
     /// [`Tree::raise_child`].
     pub fn lower_child(&mut self, parent: WidgetId, child: WidgetId) {
@@ -1941,6 +1976,9 @@ impl Tree {
             widget.render_in_tree(id, self, &frame, &mut own);
         }
         for &child in &node.children {
+            if let Some(widget) = &node.behaviour {
+                widget.render_before_child(id, self, child, &mut own);
+            }
             self.render_tree(child, &mut own);
         }
         if let Some(widget) = &node.behaviour {
@@ -2108,6 +2146,20 @@ impl Tree {
     /// key could not have reached.  With nothing holding the keyboard it
     /// starts at the modal or the root itself.
     pub fn origin(&self) -> Option<WidgetId> {
+        self.origin_from(None)
+    }
+
+    /// [`Tree::origin`], or `start` when there is one.
+    ///
+    /// `start` overrides all of that with a widget of the caller's choosing.
+    /// A menu is the case it is for: while one is open it holds the input,
+    /// so the question it asks -- *could Mkdir run?* -- is about the focus
+    /// behind it.  Python's optional `start` argument, here a `_from` twin of
+    /// each query.
+    pub fn origin_from(&self, start: Option<WidgetId>) -> Option<WidgetId> {
+        if start.is_some() {
+            return start;
+        }
         let scope = self.modal().or(self.root)?;
         Some(self.focus_path(scope).first().copied().unwrap_or(scope))
     }
@@ -2115,8 +2167,13 @@ impl Tree {
     /// The origin and its ancestors, innermost first: where a command goes
     /// before it reaches the application.
     pub fn chain(&self) -> Vec<WidgetId> {
+        self.chain_from(None)
+    }
+
+    /// [`Tree::chain`] from `start`; see [`Tree::origin_from`].
+    pub fn chain_from(&self, start: Option<WidgetId>) -> Vec<WidgetId> {
         let mut chain = Vec::new();
-        let mut current = self.origin();
+        let mut current = self.origin_from(start);
         while let Some(id) = current {
             chain.push(id);
             current = self.nodes[id].parent;
@@ -2138,8 +2195,17 @@ impl Tree {
     /// methods, so a derived dialog would otherwise forget that Enter needs
     /// a default button.
     pub fn command_target(&self, command: &dyn Command) -> Option<Target> {
+        self.command_target_from(command, None)
+    }
+
+    /// [`Tree::command_target`] from `start`; see [`Tree::origin_from`].
+    pub fn command_target_from(
+        &self,
+        command: &dyn Command,
+        start: Option<WidgetId>,
+    ) -> Option<Target> {
         let kind = (command as &dyn Any).type_id();
-        for id in self.chain() {
+        for id in self.chain_from(start) {
             let node = &self.nodes[id];
             if node.handlers.contains_key(&kind) || node.handles.contains(&kind) {
                 let enabled = node.behaviour.as_ref().is_none_or(|widget| {
@@ -2166,6 +2232,11 @@ impl Tree {
     /// Whether asking for `command` now would run it.
     pub fn command_enabled(&self, command: &dyn Command) -> bool {
         self.command_target(command).is_some()
+    }
+
+    /// [`Tree::command_enabled`] from `start`; see [`Tree::origin_from`].
+    pub fn command_enabled_from(&self, command: &dyn Command, start: Option<WidgetId>) -> bool {
+        self.command_target_from(command, start).is_some()
     }
 
     /// Ask for `binding`'s command, as if its key had been pressed: what a
@@ -2202,8 +2273,15 @@ impl Tree {
     /// While a modal is up the application's table is not consulted, and is
     /// not shown.
     pub fn bindings(&self) -> KeyTable {
+        self.bindings_from(None)
+    }
+
+    /// [`Tree::bindings`] from `start`, which also shows the application's
+    /// table under a modal: a caller naming the widget to ask from is asking
+    /// about the focus behind the modal rather than inside it.
+    pub fn bindings_from(&self, start: Option<WidgetId>) -> KeyTable {
         let mut found = KeyTable::new();
-        for id in self.chain().into_iter().rev() {
+        for id in self.chain_from(start).into_iter().rev() {
             found.extend(
                 self.nodes[id]
                     .keys
@@ -2211,7 +2289,7 @@ impl Tree {
                     .map(|(key, binding)| (key.clone(), binding.clone())),
             );
         }
-        if self.modal().is_none() {
+        if self.modal().is_none() || start.is_some() {
             found.extend(
                 self.application_commands
                     .keys

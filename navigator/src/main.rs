@@ -21,10 +21,11 @@ use navkit::commands::{Binding, Command, binding};
 use navkit::events::{CustomEvent, EventType};
 use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, WidgetId};
 
-use crate::commands::{Help, PullDown, Quit, ToggleConsole};
+use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::widgets::console::Console;
 use crate::widgets::{Manager, Shell};
+use navml::commands::OpenMenu;
 use navml::widgets::Desktop;
 
 /// The file manager application.
@@ -92,15 +93,17 @@ impl Hooks for Navigator {
     /// what makes it the right place for exactly these and the wrong place
     /// for anything else: whatever is bound here is kept from the console,
     /// from the panels and from every dialog not yet written.  Ctrl+O is the
-    /// way in and out of the console, and F10 and Ctrl+Q are the way out of
-    /// Navigator -- all of which have to work while a child program is
-    /// eating every other keystroke.  F1 and F9 are here because Help and the
-    /// menus are not a panel's; neither has a handler yet, so both are
-    /// disabled, and a disabled command's key is left for whoever is next --
-    /// the console's child gets F1 while Ctrl+O is showing it.
+    /// way in and out of the console and F10 is DOS Navigator's `cmMenu` --
+    /// both of which have to work while a child program is eating every
+    /// other keystroke, and F10 is how File > Exit is reached from the
+    /// console.  F1 is here because Help is not a panel's; it has no handler
+    /// yet, so it is disabled, and a disabled command's key is left for
+    /// whoever is next -- the console's child gets F1 while Ctrl+O is
+    /// showing it.  Ctrl+Q is not here: it is DOS Navigator's Quick view,
+    /// and quitting is Alt+X.
     ///
-    /// **Alt+X is the third way out, and it is here because a window can be
-    /// closed.**  It lived on `Manager` once, and closing the file manager
+    /// **Alt+X is here because a window can be closed.**  It lived on
+    /// `Manager` once, and closing the file manager
     /// took the key with it.  It is still a desktop key rather than a global
     /// one, which is what `Quit { desktop: true }` and [`Hooks::enables`]
     /// say: while Ctrl+O has put the windows away it is Meta+X for the child.
@@ -111,9 +114,7 @@ impl Hooks for Navigator {
         vec![
             ("ctrl+o", binding(ToggleConsole)),
             ("f1", binding(Help)),
-            ("f9", binding(PullDown)),
-            ("f10", binding(Quit::default())),
-            ("ctrl+q", binding(Quit::default())),
+            ("f10", binding(OpenMenu)),
             ("alt+x", binding(Quit { desktop: true })),
         ]
     }

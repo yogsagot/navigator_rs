@@ -216,3 +216,78 @@ pub enum Target {
     /// The application, at the end of the chain.
     Application,
 }
+
+/// Whether two commands are the same request: one type, one value.
+///
+/// Python compares commands with `==`, which a dataclass derives field by
+/// field.  A `dyn Command` has no `PartialEq`, and every command derives
+/// `Debug` (an event must), so two commands are the same when their types
+/// agree and they print alike -- field by field, as the derived `==` would
+/// compare them.
+pub fn same_command(first: &dyn Command, second: &dyn Command) -> bool {
+    (first as &dyn std::any::Any).type_id() == (second as &dyn std::any::Any).type_id()
+        && format!("{first:?}") == format!("{second:?}")
+}
+
+/// How [`key_label`] spells the keys whose names are not their caption.
+const KEY_LABELS: [(&str, &str); 15] = [
+    ("pageup", "PgUp"),
+    ("pagedown", "PgDn"),
+    ("delete", "Del"),
+    ("insert", "Ins"),
+    ("backspace", "BkSp"),
+    ("escape", "Esc"),
+    ("enter", "Enter"),
+    ("tab", "Tab"),
+    ("space", "Space"),
+    ("home", "Home"),
+    ("end", "End"),
+    ("up", "Up"),
+    ("down", "Down"),
+    ("left", "Left"),
+    ("right", "Right"),
+];
+
+/// A key as a menu or a status line shows it: `"ctrl+f5"` is `Ctrl-F5`.
+///
+/// Turbo Vision's spelling, which DOS Navigator's menus use throughout --
+/// modifiers capitalised and joined with a hyphen, function keys and letters
+/// upper case.  Panics on a spec [`parse_key`] refuses, as Python raises.
+pub fn key_label(spec: &str) -> String {
+    let normal = parse_key(spec).unwrap_or_else(|error| panic!("{error}"));
+    let mut parts: Vec<&str> = normal.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    let title = |word: &str| {
+        let mut chars = word.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+            None => String::new(),
+        }
+    };
+    let name = match KEY_LABELS.iter().find(|(name, _)| *name == key) {
+        Some((_, label)) => label.to_string(),
+        None if key.chars().count() <= 3 => key.to_uppercase(),
+        None => title(key),
+    };
+    let mut words: Vec<String> = parts.into_iter().map(title).collect();
+    words.push(name);
+    words.join("-")
+}
+
+/// The key that asks for `command` right now, or `None`: what a menu item
+/// shows beside its caption, read off the same tables a key press is, so the
+/// caption cannot claim a key that does something else.
+///
+/// The first such key in [`Tree::bindings_from`]'s order, which is the
+/// keys' own order where Python's is the tables' insertion order: a command
+/// bound to two keys may show the other one.
+pub fn key_for(
+    tree: &Tree,
+    command: &dyn Command,
+    start: Option<crate::WidgetId>,
+) -> Option<String> {
+    tree.bindings_from(start)
+        .into_iter()
+        .find(|(_, bound)| same_command(&**bound, command))
+        .map(|(key, _)| key)
+}

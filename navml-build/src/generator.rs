@@ -1052,6 +1052,36 @@ impl<'a> Build<'a> {
                 "::navkit::Widget::render(&self.markup.base, frame, surface)",
             );
             coder.add(1, "}");
+            coder.blank();
+            coder.add(
+                1,
+                "fn render_in_tree(&self, id: ::navkit::WidgetId, tree: &::navkit::Tree, frame: &::navkit::Frame, surface: &mut dyn ::navkit::Surface) {",
+            );
+            coder.add(
+                2,
+                "::navkit::Widget::render_in_tree(&self.markup.base, id, tree, frame, surface)",
+            );
+            coder.add(1, "}");
+            coder.blank();
+            coder.add(
+                1,
+                "fn render_before_child(&self, id: ::navkit::WidgetId, tree: &::navkit::Tree, child: ::navkit::WidgetId, surface: &mut dyn ::navkit::Surface) {",
+            );
+            coder.add(
+                2,
+                "::navkit::Widget::render_before_child(&self.markup.base, id, tree, child, surface)",
+            );
+            coder.add(1, "}");
+            coder.blank();
+            coder.add(
+                1,
+                "fn render_after(&self, frame: &::navkit::Frame, surface: &mut dyn ::navkit::Surface) {",
+            );
+            coder.add(
+                2,
+                "::navkit::Widget::render_after(&self.markup.base, frame, surface)",
+            );
+            coder.add(1, "}");
             for (method, event) in [
                 ("on_key", "::navkit::events::KeyEvent"),
                 ("on_mouse_click", "::navkit::events::MouseClickEvent"),
@@ -1115,8 +1145,11 @@ impl<'a> Build<'a> {
                     field,
                 } => {
                     self.uses_tree = true;
+                    // `Into`, so that a field whose type wraps what markup
+                    // can write -- a menu item's command -- takes it as
+                    // written; the identity for every other value.
                     format!(
-                        "tree.get_mut::<{type_name}>({local}).expect(\"{}\").{field} = {};",
+                        "tree.get_mut::<{type_name}>({local}).expect(\"{}\").{field} = ::std::convert::Into::into({});",
                         article(&type_name),
                         compiled.expression
                     )

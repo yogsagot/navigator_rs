@@ -14,8 +14,8 @@
 pub mod clock;
 pub mod console;
 pub mod keybar;
+pub mod main_menu;
 pub mod manager;
-pub mod menubar;
 pub mod mkdir_dialog;
 pub mod panel;
 pub mod shell;

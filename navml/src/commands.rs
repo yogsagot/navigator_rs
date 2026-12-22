@@ -1,7 +1,7 @@
 //! The commands the widget library runs: Turbo Vision's window and dialog set.
 //!
 //! Python's `navml/commands.py`.  Named after `cmClose`, `cmZoom`,
-//! `cmResize`, `cmNext`, `cmPrev`, `cmCancel` and `cmDefault`, with `Window`
+//! `cmResize`, `cmNext`, `cmPrev`, `cmCancel`, `cmDefault` and `cmMenu`, with `Window`
 //! spelled out where the bare word would be a handler name somebody else
 //! already means -- `Resize` would be `on_resize`, which is
 //! [`navkit::events::ResizeEvent`]'s.  Tab and Shift+Tab are commands here
@@ -49,6 +49,10 @@ commands! {
     Cancel => "Cancel";
     /// Press a dialog's default button, wherever the focus is.
     Default => "OK";
+    /// Highlight the menu bar's first entry and give it the keyboard:
+    /// `cmMenu`.  Handled by whoever holds the bar, since a bar is nowhere
+    /// near the focus.
+    OpenMenu => "Menu";
     /// Move the keyboard to the next control.
     SelectNext => "";
     /// Move the keyboard to the previous control.
