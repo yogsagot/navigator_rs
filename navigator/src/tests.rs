@@ -71,6 +71,7 @@ use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::manager::commands::InvertSelection;
 use crate::widgets::manager::manager::ManagerMarkup;
+use crate::widgets::manager::manager::manager::Side;
 use crate::widgets::manager::panel::DirEntry;
 use crate::widgets::manager::panel::panel::hooks as panel_hooks;
 use crate::widgets::manager::panel::panel::{Column, MAX_OWNER_WIDTH, MIN_NAME_WIDTH, ShowMode};
@@ -774,6 +775,349 @@ fn tab_switches_panels() {
     assert_eq!(manager(&app).active_panel.get(), manager(&app).right);
     assert_eq!(right(&app).cursor.get(), 1);
     assert_eq!(left(&app).cursor.get(), 0);
+}
+
+// -- hiding a side (Ctrl+F1, Ctrl+F2, Ctrl+P) ----------------------------------
+
+fn ctrl_key(name: &str) -> Action {
+    KeyEvent {
+        ctrl: true,
+        ..key(name)
+    }
+    .into()
+}
+
+/// The manager's window rectangle and whether it is zoomed.
+fn window_of(app: &Application<Navigator>) -> ((i32, i32, i32, i32), bool) {
+    let window = &manager(app).markup.base;
+    let geometry = window.geometry;
+    (
+        (
+            geometry.x.get(),
+            geometry.y.get(),
+            geometry.width.get(),
+            geometry.height.get(),
+        ),
+        window.zoomed.get(),
+    )
+}
+
+/// The manager of the tree `context` runs.
+fn the_manager(tree: &Tree) -> &Manager {
+    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+    tree.get::<Manager>(shell.manager).unwrap()
+}
+
+fn focused_is(app: &Application<Navigator>, id: WidgetId) -> bool {
+    app.context.tree.focused() == Some(id)
+}
+
+#[test]
+fn ctrl_f1_hides_the_left_side_and_shrinks_the_window_to_the_right() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let before = Arc::new(Mutex::new(None));
+    let remember = before.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| {
+                let manager = the_manager(&context.tree);
+                let window = manager.markup.base.geometry;
+                let right = context.tree.geometry(manager.right);
+                *remember.lock().unwrap() =
+                    Some((window.x.get(), right.x.get(), right.width.get()));
+            }),
+            ctrl_key("f1"),
+        ],
+    )
+    .unwrap();
+    let (window_x, right_x, right_width) = before.lock().unwrap().unwrap();
+    let manager = manager(&app);
+    let tree = &app.context.tree;
+    assert!(!tree.geometry(manager.left).visible.get());
+    assert_eq!(manager.hidden_side.get(), Some(Side::Left));
+    // The window takes the right side's rectangle; the console shows where
+    // the left side stood.
+    let ((x, _, width, _), zoomed) = window_of(&app);
+    assert!(!zoomed);
+    assert_eq!((x, width), (window_x + right_x, right_width));
+    let right = tree.geometry(manager.right);
+    assert_eq!((right.x.get(), right.width.get()), (0, right_width));
+    assert!(focused_is(&app, manager.right));
+    assert_eq!(manager.active_panel.get(), manager.right);
+}
+
+#[test]
+fn ctrl_f1_again_gives_the_window_back_as_it_was() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let before = Arc::new(Mutex::new(None));
+    let remember = before.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| {
+                let manager = the_manager(&context.tree);
+                let window = manager.markup.base.geometry;
+                let left = context.tree.geometry(manager.left);
+                *remember.lock().unwrap() =
+                    Some((window.x.get(), window.width.get(), left.width.get()));
+            }),
+            ctrl_key("f1"),
+            ctrl_key("f1"),
+        ],
+    )
+    .unwrap();
+    let manager = manager(&app);
+    let tree = &app.context.tree;
+    assert!(
+        tree.geometry(manager.left).visible.get() && tree.geometry(manager.right).visible.get()
+    );
+    assert_eq!(manager.hidden_side.get(), None);
+    let ((x, _, width, _), zoomed) = window_of(&app);
+    assert!(zoomed);
+    let left_width = tree.geometry(manager.left).width.get();
+    assert_eq!(Some((x, width, left_width)), *before.lock().unwrap());
+}
+
+#[test]
+fn ctrl_f2_hides_the_right_side_and_keeps_the_left_in_place() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let before = Arc::new(Mutex::new(0));
+    let remember = before.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| {
+                let manager = the_manager(&context.tree);
+                *remember.lock().unwrap() = context.tree.geometry(manager.left).width.get();
+            }),
+            ctrl_key("f2"),
+        ],
+    )
+    .unwrap();
+    let manager = manager(&app);
+    assert!(!app.context.tree.geometry(manager.right).visible.get());
+    let ((x, _, width, _), _) = window_of(&app);
+    assert_eq!((x, width), (0, *before.lock().unwrap()));
+    assert!(focused_is(&app, manager.left));
+}
+
+#[test]
+fn a_moved_window_grows_back_by_the_share_it_lost() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| the_manager(&context.tree).markup.base.locate(10, 2, 60, 12)),
+            ctrl_key("f2"),
+            Action::call(|context| the_manager(&context.tree).markup.base.move_to(5, 2)),
+            ctrl_key("f2"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(manager(&app).hidden_side.get(), None);
+    let ((x, _, width, _), _) = window_of(&app);
+    assert_eq!((x, width), (5, 60));
+}
+
+/// Beyond Python's: the left side grows back leftwards, its right edge
+/// staying where the move put it.
+#[test]
+fn a_moved_window_grows_back_leftwards_for_the_left_side() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| the_manager(&context.tree).markup.base.locate(10, 2, 60, 12)),
+            ctrl_key("f1"),
+            Action::call(|context| the_manager(&context.tree).markup.base.move_to(45, 2)),
+            ctrl_key("f1"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(manager(&app).hidden_side.get(), None);
+    let ((x, _, width, _), _) = window_of(&app);
+    // 30 columns at 45 grow by 30 to the left: 15..75.
+    assert_eq!((x, width), (15, 60));
+}
+
+/// Beyond Python's: from a viewer, Ctrl+F1 is not the console's, so the file
+/// manager does not come forward.
+#[test]
+fn ctrl_f1_from_a_viewer_leaves_the_viewer_in_front() {
+    let (_directory, root) = fixture();
+    fs::write(root.join("note.txt"), "hello\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            key("end").into(),
+            key("f3").into(),
+            Action::call(|_| {}),
+            ctrl_key("f1"),
+        ],
+    )
+    .unwrap();
+    let tree = &app.context.tree;
+    let shell = shell(&app);
+    let active = tree
+        .get::<Desktop>(shell.desktop)
+        .unwrap()
+        .active_window
+        .get();
+    assert!(active.is_some_and(|window| tree.get::<FileWindow>(window).is_some()));
+    assert_eq!(manager(&app).hidden_side.get(), None);
+}
+
+#[test]
+fn tab_has_nowhere_to_go_while_a_side_is_hidden() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let enabled = Arc::new(Mutex::new(None));
+    let seen = enabled.clone();
+    run_app(
+        &mut app,
+        vec![
+            ctrl_key("f1"),
+            key("tab").into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                *seen.lock().unwrap() = Some(tree.command_enabled_from(
+                    &crate::widgets::manager::commands::SwitchPanel,
+                    tree.focused(),
+                ));
+            }),
+        ],
+    )
+    .unwrap();
+    assert!(focused_is(&app, manager(&app).right));
+    // Refused, not merely going nowhere: the key bar greys it.
+    assert_eq!(*enabled.lock().unwrap(), Some(false));
+}
+
+#[test]
+fn hiding_the_only_side_left_shows_the_console() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl_key("f1"), ctrl_key("f2")]).unwrap();
+    assert!(shell(&app).console_visible.get());
+    assert_eq!(manager(&app).hidden_side.get(), Some(Side::Left));
+}
+
+#[test]
+fn the_key_from_the_console_brings_that_side_back_alone() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl_key("o"), ctrl_key("f1")]).unwrap();
+    let manager = manager(&app);
+    let tree = &app.context.tree;
+    assert!(!shell(&app).console_visible.get());
+    assert!(tree.geometry(manager.left).visible.get());
+    assert!(!tree.geometry(manager.right).visible.get());
+    assert_eq!(manager.hidden_side.get(), Some(Side::Right));
+    assert!(focused_is(&app, manager.left));
+}
+
+#[test]
+fn ctrl_t_brings_a_hidden_side_back_first() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![ctrl_key("f2"), ctrl_key("t")]).unwrap();
+    let manager = manager(&app);
+    let tree = &app.context.tree;
+    assert_eq!(manager.hidden_side.get(), None);
+    assert!(tree.geometry(manager.directory_tree).visible.get());
+    assert!(!tree.geometry(manager.right).visible.get());
+    assert!(window_of(&app).1);
+}
+
+#[test]
+fn ctrl_p_hides_the_side_without_the_keyboard_and_shows_it_again() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let look = states.clone();
+    run_app(
+        &mut app,
+        vec![
+            ctrl_key("p"),
+            Action::call(move |context| {
+                let manager = the_manager(&context.tree);
+                look.lock().unwrap().push((
+                    manager.hidden_side.get(),
+                    context.tree.focused() == Some(manager.left),
+                ));
+            }),
+            ctrl_key("p"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*states.lock().unwrap(), [(Some(Side::Right), true)]);
+    assert_eq!(manager(&app).hidden_side.get(), None);
+    assert!(window_of(&app).1);
+}
+
+#[test]
+fn ctrl_p_from_the_right_panel_hides_the_left() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![key("tab").into(), ctrl_key("p")]).unwrap();
+    assert_eq!(manager(&app).hidden_side.get(), Some(Side::Left));
+    assert!(focused_is(&app, manager(&app).right));
+}
+
+#[test]
+fn ctrl_p_shows_a_side_ctrl_f1_hid_and_never_the_console() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    run_app(&mut app, vec![ctrl_key("f1"), ctrl_key("p")]).unwrap();
+    assert_eq!(manager(&app).hidden_side.get(), None);
+    assert!(!shell(&app).console_visible.get());
+}
+
+#[test]
+fn ctrl_p_hides_the_tree_standing_in_the_passive_place() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![ctrl_key("t"), ctrl_key("p")]).unwrap();
+    let manager = manager(&app);
+    let tree = &app.context.tree;
+    assert_eq!(manager.hidden_side.get(), Some(Side::Right));
+    assert!(!tree.geometry(manager.directory_tree).visible.get());
+    assert!(tree.geometry(manager.left).visible.get());
+}
+
+#[test]
+fn the_manager_menu_shows_and_hides_the_sides() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let enabled = Arc::new(Mutex::new(Vec::new()));
+    let seen = enabled.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let menu = tree.get::<Shell>(tree.root().unwrap()).unwrap().menu;
+            for caption in [
+                "Show/hide left panel",
+                "Show/hide right panel",
+                "Show/hide inactive panel",
+            ] {
+                let item = menu_entry(tree, menu, &["Manager", caption]);
+                let command = tree.get::<MenuItem>(item).unwrap().command.get();
+                seen.lock()
+                    .unwrap()
+                    .push(command.is_some_and(|command| tree.command_enabled(command)));
+            }
+        })],
+    )
+    .unwrap();
+    assert_eq!(*enabled.lock().unwrap(), [true, true, true]);
 }
 
 /// Tab moves the focus and nothing else, and Python's application did not
@@ -4022,6 +4366,8 @@ fn the_application_keeps_only_what_is_global() {
         keys,
         BTreeSet::from([
             "ctrl+o", "ctrl+f3", "f1", "f10", "alt+x",
+            // Show/hide a side: the console's too, as DN's user screen took them.
+            "ctrl+f1", "ctrl+f2",
             // The command line's, while it has text; the panel's otherwise.
             "enter", "home", "end", "tab",
         ])

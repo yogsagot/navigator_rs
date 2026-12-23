@@ -52,6 +52,19 @@ commands! {
     ///
     /// DOS Navigator's `cmDirTree`, Manager > Directory tree.
     ToggleTree => "Tree";
+    /// Ctrl+F1: hide the left side of the file manager, or show it again.
+    ///
+    /// DOS Navigator's `cmHideLeft`, Manager > Show/hide left panel.
+    /// Untitled, as `StatusDef hcFilePanel` left Ctrl-F1 off its Ctrl row.
+    HideLeft => "";
+    /// Ctrl+F2: hide the right side of the file manager, or show it again.
+    ///
+    /// DOS Navigator's `cmHideRight`, Manager > Show/hide right panel.
+    HideRight => "";
+    /// Ctrl+P: hide the side without the keyboard, or show it again.
+    ///
+    /// DOS Navigator's `cmSwitchOther`, Manager > Show/hide inactive panel.
+    HideInactive => "";
 }
 
 // The file panel's modifier rows: the `-` (Alt), `+` (Ctrl) and `:` (Shift)

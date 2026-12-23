@@ -23,6 +23,7 @@ use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree,
 
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
+use crate::widgets::manager::commands::{HideLeft, HideRight};
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::commands::{
     CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
@@ -162,7 +163,10 @@ impl Hooks for Navigator {
     /// showing it.  Ctrl+Q is not here: it is DOS Navigator's Quick view,
     /// and quitting is Alt+X.  Ctrl+F3 (Manager > New) is, because it has
     /// to work with no file manager open -- from the console, after the
-    /// last one was closed.
+    /// last one was closed.  Ctrl+F1 and Ctrl+F2 (show/hide a side) are,
+    /// because DOS Navigator's user screen took them too: from the console
+    /// they bring the file manager back with that side alone.  `Manager`
+    /// handles them first while it holds the keyboard.
     ///
     /// **Alt+X is here because a window can be closed.**  It lived on
     /// `Manager` once, and closing the file manager
@@ -184,6 +188,8 @@ impl Hooks for Navigator {
         vec![
             ("ctrl+o", binding(ToggleConsole)),
             ("ctrl+f3", binding(NewManager)),
+            ("ctrl+f1", binding(HideLeft)),
+            ("ctrl+f2", binding(HideRight)),
             ("f1", binding(Help)),
             ("f10", binding(OpenMenu)),
             ("alt+x", binding(Quit { desktop: true })),

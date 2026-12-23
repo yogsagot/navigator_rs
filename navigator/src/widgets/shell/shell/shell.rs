@@ -30,7 +30,9 @@ use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryR
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::editor::edit_window::FileSaved;
 use crate::widgets::manager::commands::ToggleMark;
+use crate::widgets::manager::commands::{HideLeft, HideRight};
 use crate::widgets::manager::manager::Manager;
+use crate::widgets::manager::manager::manager::Side;
 use crate::widgets::manager::panel::{DirEntry, ExecuteFile, Panel};
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::command_line::command_line::HISTORY_ID;
@@ -915,6 +917,31 @@ impl Shell {
         Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, manager));
     }
 
+    /// Ctrl+F1 / Ctrl+F2 from the console: the file manager back, `side`
+    /// alone.
+    ///
+    /// DOS Navigator's user screen turned `cmHideLeft` into `cmPostHideLeft`
+    /// and closed: the double window then showed the left side and hid the
+    /// right.  So Ctrl+F1 from a left-only file manager shows the console,
+    /// and Ctrl+F1 again brings the left side back as it was.  Inline rather
+    /// than through [`Shell::toggle_console`], since the shell is out of the
+    /// tree while it runs this.
+    pub fn show_manager_side(&self, tree: &mut Tree, side: Side) {
+        let Some(manager) = self.active_manager(tree) else {
+            return;
+        };
+        if let Some(found) = tree.get::<Manager>(manager) {
+            found.show_only(tree, side);
+        }
+        if self.console_visible.get_untracked() {
+            toggle(tree, self.console, self.desktop, self.console_visible);
+        }
+        let desktop = self.desktop;
+        Desktop::with(tree, desktop, |on, tree| {
+            on.activate(desktop, tree, manager)
+        });
+    }
+
     // -- the directory tree window ------------------------------------------
 
     /// Disk > Directory tree: a tree window, opened on the active panel's
@@ -1070,6 +1097,8 @@ impl Widget for Shell {
             EventType::of::<OpenMenu>(),
             EventType::of::<OpenTreeWindow>(),
             EventType::of::<NewManager>(),
+            EventType::of::<HideLeft>(),
+            EventType::of::<HideRight>(),
             EventType::of::<About>(),
             EventType::of::<ExecuteCommandLine>(),
             EventType::of::<CommandLineHome>(),
@@ -1105,6 +1134,11 @@ impl Widget for Shell {
         }
         if command.is::<InsertName>() || command.is::<InsertPath>() {
             return self.panel_entry(tree).is_some();
+        }
+        if command.is::<HideLeft>() || command.is::<HideRight>() {
+            // Reached here only from outside a file manager: from the
+            // console, DN's user screen, and not from a viewer or an editor.
+            return self.console_visible.get() && self.active_manager(tree).is_some();
         }
         if command.is::<ToggleMarkBySpace>() {
             // `CmdLine.Str <> ''`: once anything is on the line -- a blank
@@ -1171,6 +1205,14 @@ impl Widget for Shell {
         }
         if event.downcast_ref::<NewManager>().is_some() {
             self.new_manager(tree);
+            return handled(true);
+        }
+        if event.downcast_ref::<HideLeft>().is_some() {
+            self.show_manager_side(tree, Side::Left);
+            return handled(true);
+        }
+        if event.downcast_ref::<HideRight>().is_some() {
+            self.show_manager_side(tree, Side::Right);
             return handled(true);
         }
         if event.downcast_ref::<OpenTreeWindow>().is_some() {

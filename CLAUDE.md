@@ -1194,6 +1194,21 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   every owner to `user:group` through the thread-local `panel::hooks::OWNER` (tests' `owner(..)` guard), where
   Python monkeypatches `DirEntry.display_owner`; the divider test accepts the footer's text on the bottom edge as
   it accepts the title's on the top.
+- Show/hide a side (Python's `d14232d52`): **Ctrl+F1/Ctrl+F2 are DN's `cmHideLeft`/`cmHideRight`, Ctrl+P its
+  `cmSwitchOther`** (nav's `HideLeft`, `HideRight`, `HideInactive`, untitled, in `widgets/manager/commands.rs`;
+  Manager > Show/hide left/right/inactive panel). Ctrl+F1/Ctrl+F2 are in the **application's** table (the console
+  takes them too), Ctrl+P in Manager's `keys:` block. `Manager::hidden_side: Reactive<Option<Side>>` (`Side` beside
+  the manager), `side_view` (the panel, or the tree or quick view in its place), `toggle_side` (the hidden side
+  shown; the only side left hidden emits `ToggleConsole` above the lifted manager, as DN's `cmShowOutput`; else
+  hidden), `toggle_inactive_side` (never the console), `show_only`, `hide_side` (the window takes the kept side's
+  rectangle, unzoomed, so the console shows where the hidden side stood; the kept view takes the keyboard if the
+  hidden one had it) and `show_side` (untouched since, the old rectangle or zoom back; moved or resized, it grows by
+  the share the hidden side had -- leftwards for the left side, its right edge staying -- then clamped). What a hide
+  set aside is a private `Collapse` in a `Cell`. SwitchPanel is disabled while a side is hidden; `switch_view`
+  shows a hidden side first. The `Shell` handles HideLeft/HideRight only while the console is showing and a manager
+  is open (`Shell::show_manager_side`: `show_only`, the console hidden inline, the manager activated). navml's
+  `Window` gained `bounds()` (public) and `refit()`. Tests beyond Python's (mutations showed them uncaught): Tab is
+  refused, not only going nowhere; the left side grows back leftwards; Ctrl+F1 from a viewer leaves it in front.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1205,7 +1220,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `52e3ac20f` "Failed tests fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `d14232d52` " Ctrl+F1/Ctrl+F2 to show/hide left and right panel, Ctrl+P to show/hide inactive". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1215,7 +1230,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `d14232d52` " Ctrl+F1/Ctrl+F2 to show/hide left and right panel, Ctrl+P to show/hide inactive".
+Next: `6ac687f2b` "Skills".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

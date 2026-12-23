@@ -4,7 +4,7 @@
 //! geometry and the keys; what is left here is the logic -- what the commands
 //! do, which panel is active, and where the panels open.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -26,6 +26,7 @@ use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
+use crate::commands::ToggleConsole;
 use crate::fileattr::{self, AttrJob, AttrRequest};
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
@@ -47,6 +48,7 @@ use crate::widgets::manager::commands::{
     ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
     ViewAsText,
 };
+use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight};
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::manager::select_dialog::SelectDialog;
@@ -80,6 +82,37 @@ pub use manager_nml::{ManagerEvents, ManagerMarkup};
 
 /// A panel's `path` and `selected`, as `Copy` handles.
 type PanelCells = (Reactive<PathBuf>, Computed<Option<Item>>);
+
+/// One of the file manager's two sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    /// The side across from this one.
+    pub fn other(self) -> Side {
+        match self {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+}
+
+/// A rectangle: `x`, `y`, `width`, `height`.
+type Rect = (i32, i32, i32, i32);
+
+/// What hiding a side set aside, for growing back: the rectangle and
+/// `zoomed` before, the rectangle after, and the two sides' widths.
+#[derive(Debug, Clone, Copy)]
+struct Collapse {
+    before: Rect,
+    zoomed: bool,
+    hidden_width: i32,
+    kept_width: i32,
+    after: Rect,
+}
 
 /// The file manager: two panels, in a window on the desktop.
 pub struct Manager {
@@ -125,6 +158,12 @@ pub struct Manager {
     /// [`Manager::LOCATE_DELAY`] unless a test shortens it, as Python's
     /// monkeypatches the class attribute.
     pub locate_delay: Reactive<Duration>,
+    /// The side Ctrl+F1 or Ctrl+F2 has hidden, or `None` while both are
+    /// showing.  DOS Navigator's `LVisible` and `RVisible`, of which at most
+    /// one was ever false.
+    pub hidden_side: Reactive<Option<Side>>,
+    /// What hiding a side set aside; see [`Collapse`].
+    collapse: Cell<Option<Collapse>>,
 }
 
 impl std::ops::Deref for Manager {
@@ -226,6 +265,8 @@ impl Manager {
             replacement,
             tree_replaces,
             locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
+            hidden_side: Reactive::new(None).named("Manager.hidden_side"),
+            collapse: Cell::new(None),
         }
     }
 
@@ -398,6 +439,8 @@ impl Manager {
             }
         } else if event.downcast_ref::<QuickView>().is_some() {
             self.toggle_quick_view(tree);
+        } else if event.downcast_ref::<HideInactive>().is_some() {
+            self.toggle_inactive_side(tree);
         } else if event.downcast_ref::<View>().is_some()
             || event.downcast_ref::<ViewAsText>().is_some()
         {
@@ -588,6 +631,182 @@ impl Manager {
 
     // -- the directory tree -------------------------------------------------
 
+    // -- hiding a side -------------------------------------------------------
+
+    /// What stands on `side`: its panel, or the tree or quick view in its
+    /// place.  DOS Navigator's `LeftView`/`RightView`.
+    pub fn side_view(&self, side: Side) -> WidgetId {
+        let panel = match side {
+            Side::Left => self.left,
+            Side::Right => self.right,
+        };
+        match (
+            self.replaced.get_untracked(),
+            self.replacement.get_untracked(),
+        ) {
+            (Some(replaced), Some(replacement)) if replaced == panel => replacement,
+            _ => panel,
+        }
+    }
+
+    /// Ctrl+F1 / Ctrl+F2: `cmHideLeft` / `cmHideRight`.
+    ///
+    /// A hidden side is shown again.  Hiding the one side still showing would
+    /// leave nothing, so it shows the console instead, as DN's
+    /// `cmShowOutput` did -- and the same key from there brings this side
+    /// back alone ([`Shell::show_manager_side`]).  The manager `id` is out
+    /// of the tree while it runs this, so the console is asked for above it.
+    pub async fn toggle_side(&self, id: WidgetId, tree: &mut Tree, side: Side) {
+        match self.hidden_side.get_untracked() {
+            Some(hidden) if hidden == side => self.show_side(tree, side),
+            Some(_) => {
+                tree.emit_above(id, ToggleConsole).await;
+            }
+            None => self.hide_side(tree, side),
+        }
+    }
+
+    /// Ctrl+P: `cmSwitchOther`, the side without the keyboard hidden or
+    /// shown.
+    ///
+    /// `if LSelected then SwitchRight else SwitchLeft`: with one side hidden,
+    /// the one showing is the selected one, so this shows the other.  Unlike
+    /// Ctrl+F1/Ctrl+F2 it never falls back to the console.
+    pub fn toggle_inactive_side(&self, tree: &Tree) {
+        let within = |side| {
+            tree.geometry(self.side_view(side))
+                .focus_within
+                .get_untracked()
+        };
+        let selected = if within(Side::Right) {
+            Side::Right
+        } else if within(Side::Left) || self.active_panel.get_untracked() == self.left {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        let other = selected.other();
+        match self.hidden_side.get_untracked() {
+            Some(hidden) if hidden == other => self.show_side(tree, other),
+            None => self.hide_side(tree, other),
+            Some(_) => {}
+        }
+    }
+
+    /// `side` showing and the other hidden: DN's
+    /// `cmPostHideLeft`/`cmPostHideRight`.
+    pub fn show_only(&self, tree: &Tree, side: Side) {
+        if self.hidden_side.get_untracked() == Some(side) {
+            self.show_side(tree, side);
+        }
+        if self.hidden_side.get_untracked().is_none() {
+            self.hide_side(tree, side.other());
+        }
+    }
+
+    /// This window's rectangle.
+    fn rect(&self) -> Rect {
+        let geometry = self.markup.base.geometry;
+        (
+            geometry.x.get_untracked(),
+            geometry.y.get_untracked(),
+            geometry.width.get_untracked(),
+            geometry.height.get_untracked(),
+        )
+    }
+
+    fn set_rect(&self, (x, y, width, height): Rect) {
+        let geometry = self.markup.base.geometry;
+        geometry.x.set(x);
+        geometry.y.set(y);
+        geometry.width.set(width);
+        geometry.height.set(height);
+    }
+
+    /// Hide `side`, and shrink the window to what is left: `SwitchLeft`.
+    ///
+    /// **The window shrinks; the other side does not stretch.**  The window
+    /// takes the rectangle the other side had, so the console shows through
+    /// where the hidden side stood, as DN's user screen did.  The other side
+    /// takes the keyboard if the hidden one had it.
+    pub fn hide_side(&self, tree: &Tree, side: Side) {
+        let (hidden, kept) = (self.side_view(side), self.side_view(side.other()));
+        let (hidden_geometry, kept_geometry) = (tree.geometry(hidden), tree.geometry(kept));
+        let before = self.rect();
+        let window = &self.markup.base;
+        let zoomed = window.zoomed.get_untracked();
+        if hidden_geometry.focus_within.get_untracked() {
+            if Some(kept) == self.replacement.get_untracked() {
+                tree.focus(self.focus_target(kept));
+            } else {
+                tree.focus(kept);
+            }
+        }
+        let (x, width) = (
+            before.0 + kept_geometry.x.get_untracked(),
+            kept_geometry.width.get_untracked(),
+        );
+        window.zoomed.set(false);
+        window.geometry.x.set(x);
+        window.geometry.width.set(width);
+        hidden_geometry.visible.set(false);
+        self.hidden_side.set(Some(side));
+        self.collapse.set(Some(Collapse {
+            before,
+            zoomed,
+            hidden_width: hidden_geometry.width.get_untracked(),
+            kept_width: kept_geometry.width.get_untracked(),
+            after: self.rect(),
+        }));
+    }
+
+    /// Show the hidden `side` again, and grow the window back to hold it.
+    ///
+    /// Untouched since it was hidden, the window gets back exactly the
+    /// rectangle it had, zoomed if it was.  Moved or resized in between, it
+    /// grows by the share the hidden side had, as DN's `SwitchRight` grew by
+    /// `OldX`/`OldW`, and is clamped to the desktop.
+    pub fn show_side(&self, tree: &Tree, side: Side) {
+        if self.hidden_side.get_untracked() != Some(side) {
+            return;
+        }
+        let state = self.collapse.take();
+        tree.geometry(self.side_view(side)).visible.set(true);
+        self.hidden_side.set(None);
+        let window = &self.markup.base;
+        let rect = self.rect();
+        match state {
+            Some(state) if rect == state.after => {
+                if state.zoomed {
+                    window.zoomed.set(true);
+                } else {
+                    self.set_rect(state.before);
+                }
+                window.refit();
+            }
+            _ => {
+                let (x, y, width, height) = rect;
+                let kept = state.map_or(1, |state| state.kept_width).max(1);
+                let grow = width * state.map_or(width, |state| state.hidden_width) / kept;
+                let (desktop_width, _) = window.bounds();
+                match side {
+                    Side::Left => {
+                        // The right edge stays where it is; the left one
+                        // stops at the desktop's.
+                        let right = x + width;
+                        let x = (x - grow).max(0);
+                        self.set_rect((x, y, right - x, height));
+                    }
+                    Side::Right => {
+                        let width = (width + grow).min(width.max(desktop_width - x));
+                        self.set_rect((x, y, width, height));
+                    }
+                }
+                window.refit();
+            }
+        }
+    }
+
     /// Ctrl+T: `SwitchView(dtTree)`.
     pub fn toggle_tree(&self, tree: &mut Tree) {
         self.switch_view(tree, self.directory_tree);
@@ -619,6 +838,11 @@ impl Manager {
     /// the *other* view swaps it in where the first one stood, and the
     /// keyboard goes back to the active panel, as `SwitchView` selected it.
     pub fn switch_view(&self, tree: &mut Tree, view: WidgetId) {
+        if let Some(hidden) = self.hidden_side.get_untracked() {
+            // The view takes the passive side's place, which may be the
+            // hidden one: both sides come back first.
+            self.show_side(tree, hidden);
+        }
         let (current, replaced) = (
             self.replacement.get_untracked(),
             self.replaced.get_untracked(),
@@ -1669,6 +1893,10 @@ impl Widget for Manager {
                 || tree.geometry(self.quick).focus_within.get())
                 && !Manager::selection(tree, self.active_panel.get()).is_empty();
         }
+        if command.is::<SwitchPanel>() {
+            // With one side hidden there is no other one for Tab to go to.
+            return self.hidden_side.get().is_none();
+        }
         if let Some(scroll) = command.downcast_ref::<ScrollNames>() {
             // Disabled with text on the line, or nothing to scroll that way,
             // so the key moves the caret.
@@ -1728,6 +1956,9 @@ impl Widget for Manager {
             EventType::of::<ViewAsText>(),
             EventType::of::<ViewAsHex>(),
             EventType::of::<Edit>(),
+            EventType::of::<HideLeft>(),
+            EventType::of::<HideRight>(),
+            EventType::of::<HideInactive>(),
         ]
     }
 
@@ -1739,6 +1970,19 @@ impl Widget for Manager {
     ) -> Handled<'a> {
         if self.command(id, tree, event) {
             return handled(true);
+        }
+        let side = if event.downcast_ref::<HideLeft>().is_some() {
+            Some(Side::Left)
+        } else if event.downcast_ref::<HideRight>().is_some() {
+            Some(Side::Right)
+        } else {
+            None
+        };
+        if let Some(side) = side {
+            return Box::pin(async move {
+                self.toggle_side(id, tree, side).await;
+                true
+            });
         }
         self.markup.base.on_custom_event(id, tree, event)
     }

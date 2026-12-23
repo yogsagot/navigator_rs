@@ -388,7 +388,9 @@ impl Window {
             .filter(|&parent| tree.geometry(parent).type_names().contains(&"Desktop"))
     }
 
-    fn bounds(&self) -> (i32, i32) {
+    /// The size of the desktop this window is on: what zooming fills and
+    /// clamping keeps it inside.  Its own size while it has no parent.
+    pub fn bounds(&self) -> (i32, i32) {
         let geometry = self.geometry;
         match geometry.parent.get_untracked() {
             Some(parent) => (parent.width.get_untracked(), parent.height.get_untracked()),
@@ -427,6 +429,14 @@ impl Window {
                 .min(desktop_height)
                 .max(height.min(desktop_height - geometry.y.get())),
         );
+    }
+
+    /// Fit the desktop again: fill it while zoomed, else be pulled back
+    /// inside it -- what a desktop resize does, for a window whose rectangle
+    /// or zoom someone else has just set.
+    pub fn refit(&self) {
+        let (width, height) = self.bounds();
+        self.shape().fit(width, height);
     }
 
     /// Take this rectangle outright, as Tile and Cascade hand it out.
