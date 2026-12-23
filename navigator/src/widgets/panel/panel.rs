@@ -1001,7 +1001,7 @@ impl Panel {
             let mark = if self.is_marked(entry) {
                 self.tag_char().to_string()
             } else if show_icons_of(&self.geometry) {
-                icons::icon_for(&entry.name, entry.is_dir).to_string()
+                icons::icon_for(&entry.name, entry.is_dir, entry.type_mark()).to_string()
             } else {
                 entry.type_mark().to_string()
             };

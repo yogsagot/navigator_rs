@@ -873,6 +873,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   the `plus` binding takes. Python's `tags_survive` test passes without its rule (alpha holds no `one.txt`); ours puts
   one there. On the pty a lone kitty `CSI 57412;2u` holds Shift in Python and not in Rust (legacy input never holds),
   so the driver frames it with a bare Shift press and release.
+- Glyphs for special file types (Python's `f4318a008`): nav's `icons::BY_TYPE` (Font Awesome and Octicons only,
+  keyed by `DirEntry::type_mark`, read with `icons::by_type`) and **`icons::icon_for(name, is_dir, mark)`** -- a
+  type in the table beats the directory and the extension (`..` still first). Rust has no default argument, so a
+  caller without a mark passes `' '` (Python's default). `xml`/`nml` moved to `nf-fa-code` U+F121, out of the
+  `nf-mdi` range Nerd Fonts 3 dropped, which a test now refuses for every glyph (`every_icon`). On the pty, with
+  `NAVKIT_GLYPHS=nerd` on a fixture of every type, both sides draw the same codepoints.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -884,7 +890,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `a24e29f58` "File type marker and select/unselect". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `f4318a008` "Glyphs for special file types". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -893,7 +899,7 @@ screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tes
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); the other themes keep their unmarked [86] and [165], as Python's.
-Next: `f4318a008` "Glyphs for special file types".
+Next: `ba928bd14` "Show/hide hidden files".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

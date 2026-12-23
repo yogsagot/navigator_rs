@@ -52,9 +52,9 @@ pub const BY_EXTENSION: [(&str, char); 53] = [
     ("toml", '\u{E615}'),
     ("yaml", '\u{E615}'),
     ("yml", '\u{E615}'),
-    ("xml", '\u{F72D}'),
+    ("xml", '\u{F121}'), // nf-fa-code
     ("nss", '\u{E749}'),
-    ("nml", '\u{F72D}'),
+    ("nml", '\u{F121}'), // nf-fa-code
     // archives
     ("zip", '\u{F410}'),
     ("gz", '\u{F410}'),
@@ -89,6 +89,32 @@ pub const BY_EXTENSION: [(&str, char); 53] = [
     ("pal", '\u{F1FC}'),
 ];
 
+/// A file's *type* -> glyph, keyed by Midnight Commander's one-character
+/// mark ([`DirEntry::type_mark`](crate::widgets::panel::DirEntry::type_mark)),
+/// so the Nerd tier says with a glyph what the others say with `@` or `*`.
+/// The type wins over the extension: an executable `build.sh` is shown as
+/// something to run, and a link to a directory as a link.  Drawn only from
+/// Font Awesome and Octicons, which Nerd Fonts 2 and 3 both carry at these
+/// codepoints.
+pub const BY_TYPE: [(char, char); 8] = [
+    ('~', '\u{F482}'), // nf-oct-file_symlink_directory
+    ('@', '\u{F481}'), // nf-oct-file_symlink_file
+    ('!', '\u{F127}'), // nf-fa-chain_broken
+    ('*', '\u{F489}'), // nf-oct-terminal
+    ('=', '\u{F1E6}'), // nf-fa-plug
+    ('-', '\u{F11C}'), // nf-fa-keyboard_o
+    ('+', '\u{F0A0}'), // nf-fa-hdd_o
+    ('|', '\u{F0EC}'), // nf-fa-exchange
+];
+
+/// The glyph for type `mark`, if [`BY_TYPE`] has one.
+pub fn by_type(mark: char) -> Option<char> {
+    BY_TYPE
+        .iter()
+        .find(|(known, _)| *known == mark)
+        .map(|(_, glyph)| *glyph)
+}
+
 /// The glyph for `extension`, if the table has one.
 pub fn by_extension(extension: &str) -> Option<char> {
     BY_EXTENSION
@@ -97,13 +123,18 @@ pub fn by_extension(extension: &str) -> Option<char> {
         .map(|(_, glyph)| *glyph)
 }
 
-/// The glyph standing for an entry called `name`.
+/// The glyph standing for an entry called `name`, of type `mark`.
 ///
-/// Takes the two fields it needs rather than a `DirEntry` so that it stays
-/// testable on its own and imposes nothing on the entry type.
-pub fn icon_for(name: &str, is_dir: bool) -> char {
+/// Takes the fields it needs rather than a `DirEntry` so that it stays
+/// testable on its own and imposes nothing on the entry type.  `mark` is
+/// `DirEntry::type_mark` (`' '` for a plain file, Python's default); one in
+/// [`BY_TYPE`] beats the directory and the extension.
+pub fn icon_for(name: &str, is_dir: bool, mark: char) -> char {
     if name == ".." {
         return PARENT;
+    }
+    if let Some(glyph) = by_type(mark) {
+        return glyph;
     }
     if is_dir {
         return FOLDER;

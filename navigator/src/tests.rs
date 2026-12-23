@@ -2439,8 +2439,109 @@ fn the_icon_table_reads_a_name() {
         ("thing.unheardof", false, icons::FILE),
     ];
     for (name, is_dir, expected) in cases {
-        assert_eq!(icons::icon_for(name, is_dir), expected, "{name}");
+        assert_eq!(icons::icon_for(name, is_dir, ' '), expected, "{name}");
     }
+}
+
+#[test]
+fn the_type_mark_picks_the_icon() {
+    let by_type = |mark| icons::by_type(mark).unwrap();
+    let mut cases: Vec<(&str, bool, char, char)> = icons::BY_TYPE
+        .iter()
+        .map(|&(mark, glyph)| ("thing", false, mark, glyph))
+        .collect();
+    cases.extend([
+        ("build.sh", false, '*', by_type('*')), // the type beats the extension
+        ("lib", true, '~', by_type('~')),       // a link to a directory is a link
+        ("src", true, '/', icons::FOLDER),
+        ("..", true, '/', icons::PARENT),
+        ("main.py", false, ' ', icons::by_extension("py").unwrap()),
+    ]);
+    for (name, is_dir, mark, expected) in cases {
+        assert_eq!(
+            icons::icon_for(name, is_dir, mark),
+            expected,
+            "{name} {mark:?}"
+        );
+    }
+}
+
+#[test]
+fn the_nerd_gutter_shows_each_type_as_a_glyph() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::write(root.join("plain.txt"), "x").unwrap();
+    fs::write(root.join("run.sh"), "x").unwrap();
+    fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir(root.join("dir")).unwrap();
+    symlink("plain.txt", root.join("to_file")).unwrap();
+    symlink("dir", root.join("to_dir")).unwrap();
+    symlink("nowhere", root.join("stale")).unwrap();
+    let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let mut app = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut app, vec![]).unwrap();
+    let buffer = desktop(&mut app);
+    let entries = left(&app).entries();
+    let drawn: BTreeMap<String, String> = entries
+        .iter()
+        .enumerate()
+        .map(|(row, entry)| (entry.name.clone(), char_at(&buffer, 1, 2 + row as i32)))
+        .collect();
+    for (name, mark) in [
+        ("run.sh", '*'),
+        ("to_file", '@'),
+        ("to_dir", '~'),
+        ("stale", '!'),
+        ("fifo", '|'),
+    ] {
+        assert_eq!(
+            drawn[name],
+            icons::by_type(mark).unwrap().to_string(),
+            "{name}"
+        );
+    }
+    assert_eq!(drawn["dir"], icons::FOLDER.to_string());
+    assert_eq!(
+        drawn["plain.txt"],
+        icons::by_extension("txt").unwrap().to_string()
+    );
+
+    // A tag still takes the gutter over the type's glyph.
+    let panel = left(&app);
+    panel.marked.set(set_of(&["to_file"]));
+    settle();
+    let frame = app.context.tree.frame(manager(&app).left);
+    let mut own = ScreenBuffer::new(frame.width, frame.height, DEFAULT_STYLE);
+    panel.render(&frame, &mut own);
+    let row = entries
+        .iter()
+        .position(|entry| entry.name == "to_file")
+        .unwrap();
+    assert_eq!(char_at(&own, 1, 1 + row as i32), "√");
+}
+
+/// `nf-mdi` (U+F500 to U+FD46) was dropped in Nerd Fonts 3 and moved to the
+/// supplementary planes, so a glyph from it is a box on a current font.
+#[test]
+fn no_icon_comes_from_the_range_nerd_fonts_3_removed() {
+    let removed: Vec<String> = every_icon()
+        .filter(|glyph| ('\u{F500}'..='\u{FD46}').contains(glyph))
+        .map(|glyph| format!("{:#x}", glyph as u32))
+        .collect();
+    assert!(removed.is_empty(), "{removed:?}");
+}
+
+/// Every glyph the icon tables hold.
+fn every_icon() -> impl Iterator<Item = char> {
+    [icons::FOLDER, icons::PARENT, icons::FILE]
+        .into_iter()
+        .chain(icons::BY_EXTENSION.iter().map(|(_, glyph)| *glyph))
+        .chain(icons::BY_TYPE.iter().map(|(_, glyph)| *glyph))
 }
 
 /// The gutter is two columns wide and the second is a space by design.
@@ -2450,10 +2551,7 @@ fn the_icon_table_reads_a_name() {
 /// measured two, the name would be shoved along on the Mono build too.
 #[test]
 fn every_icon_is_a_single_cell() {
-    let every = [icons::FOLDER, icons::PARENT, icons::FILE]
-        .into_iter()
-        .chain(icons::BY_EXTENSION.iter().map(|(_, glyph)| *glyph));
-    let widths: BTreeSet<i32> = every.map(char_width).collect();
+    let widths: BTreeSet<i32> = every_icon().map(char_width).collect();
     assert_eq!(widths, BTreeSet::from([1]));
 }
 
