@@ -12,7 +12,11 @@ use navkit::events::{Event, PasteEvent};
 use navkit::testing::{Action, run_app, run_app_settling};
 use navkit::{KeyEvent, WidgetId};
 use navml::widgets::desktop::Desktop;
+use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::menu::menu_bar::MenuBar;
+use navml::widgets::menu::menu_box::MenuBox;
+use navml::widgets::menu::sub_menu::{self, Anchor};
 use tempfile::TempDir;
 
 use super::{desktop, quiet_navigator, row_of, typed};
@@ -558,4 +562,119 @@ fn the_cursor_steps_over_a_tab_whole() {
     run_app(&mut app, actions).unwrap();
     // Six letters of "second", then the tab to its stop.
     assert_eq!(editor(&app.context.tree).col.get(), 8);
+}
+
+// -- the Editor menu -----------------------------------------------------------
+
+/// What the main menu bar shows, a window's menus spliced in.
+fn bar_captions(tree: &navkit::Tree) -> Vec<String> {
+    MenuBar::entries(tree, shell_in(tree).menu)
+        .into_iter()
+        .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+        .collect()
+}
+
+fn letter(name: char) -> Action {
+    KeyEvent {
+        char: Some(name),
+        ..KeyEvent::new(name.to_string())
+    }
+    .into()
+}
+
+fn alt_letter(name: char) -> Action {
+    KeyEvent {
+        char: Some(name),
+        alt: true,
+        ..KeyEvent::new(name.to_string())
+    }
+    .into()
+}
+
+#[test]
+fn the_editor_menu_is_on_the_bar_after_file_only_while_the_editor_is_active() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<_>>>| {
+        record(seen, |context| {
+            vec![
+                bar_captions(&context.tree)
+                    .contains(&"Editor".to_string())
+                    .to_string(),
+            ]
+        })
+    };
+    let mut actions = vec![look(&seen)];
+    actions.extend(edit_text());
+    actions.extend([
+        record(&seen, |context| bar_captions(&context.tree)[..4].to_vec()),
+        press("f9"),
+        look(&seen),
+        press("f9"),
+        look(&seen),
+        press("escape"),
+        look(&seen),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    let flags: Vec<&str> = seen
+        .iter()
+        .filter(|row| row.len() == 1)
+        .map(|row| row[0].as_str())
+        .collect();
+    assert_eq!(flags, ["false", "false", "true", "false"]);
+    assert_eq!(seen[1], ["≡", "File", "Editor", "Disk"]);
+}
+
+#[test]
+fn editor_file_save_writes_and_edit_undo_undoes() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(typed("!"));
+    actions.extend([
+        pause(),
+        alt_letter('e'),
+        letter('f'),
+        letter('s'),
+        pause(),
+        pause(),
+    ]);
+    actions.extend(typed("?"));
+    actions.extend([pause(), alt_letter('e'), letter('e'), letter('u'), pause()]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let open = tree.find::<MenuBar>(shell_in(tree).menu).unwrap().is_open();
+        (editor(tree).modified.get(), open)
+    }));
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    assert_eq!(
+        fs::read(root.join("text.txt")).unwrap(),
+        b"!first line\r\nsecond\tline\r\n"
+    );
+    // Undo took the "?" back off, which returns the text to its save point.
+    assert_eq!(seen.lock().unwrap()[0], (false, false));
+}
+
+#[test]
+fn an_editor_feature_still_to_come_is_greyed() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let menu = tree.get::<EditWindow>(window).unwrap().edit_menu;
+        let enabled = |submenu: &str, item: &str| {
+            let submenu = sub_menu::entry(tree, menu, &Anchor::Caption(submenu)).unwrap();
+            let item = sub_menu::entry(tree, submenu, &Anchor::Caption(item)).unwrap();
+            MenuBox::enabled(tree, item, tree.focused())
+        };
+        (enabled("Paragraph", "Justify"), enabled("File", "Save"))
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (false, true));
 }

@@ -1167,6 +1167,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `ValueError`), and `FileWindow::checks` ticks the mode, the filter and wrapping. Tests beyond Python's
   (mutations showed them uncaught): Enter on a highlighted contributed menu drops it, ASCII is not ticked while
   no filter is, and choosing Text from hex is not F4's next mode.
+- Edit menu (Python's `4fd742965`): markup only -- `EditWindow` gained an `edit_menu` child, *Editor* after *File*
+  (DN's `dlgEditorMenu` as seven submenus: File, Edit, Search, Paragraph, Block, Misc with its three case
+  submenus, Options), contributed to the bar as the viewer's *View* is. Only Save (`SaveText`), Exit
+  (`CloseWindow`) and Undo name a command; the rest show DN's keys, greyed. The pty driver's `editmenu` mode
+  needs two separate Escs to leave a submenu and then the bar: `ESC ESC` in one write is one key since Esc-Esc.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1178,7 +1183,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `e296ef149` "View menu". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `4fd742965` "Edit menu". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1188,7 +1193,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `4fd742965` "Edit menu".
+Next: `d37179909` "Panel menu".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
