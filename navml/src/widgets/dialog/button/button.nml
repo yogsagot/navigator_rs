@@ -5,8 +5,8 @@ use crate::widgets::dialog::static_text::StaticText;
 #:
 #: DOS Navigator's `[41-46] Button normal / default / selected / disabled /
 #: shortcut / shadow`, and Turbo Vision's `TButton` as DOS Navigator's
-#: `DIALOGS.PAS` draws it: a plain coloured face with no brackets, `►` and
-#: `◄` inside it on the button Enter would press, and a half-block shadow.
+#: `DIALOGS.PAS` draws it: a plain coloured face with no brackets, `▶` and
+#: `◀` inside it on the button Enter would press, and a half-block shadow.
 #: Two rows and one column wider than its face: the shadow is inside the
 #: button's own rectangle rather than painted over its neighbour, which is
 #: what keeps it a widget that can be placed anywhere -- and pressed, the face
@@ -25,7 +25,7 @@ Button(Control):
 
     StaticText:
         id: caption
-        #: One in from the face, which is where the `►` marker goes; the face
+        #: One in from the face, which is where the `▶` marker goes; the face
         #: itself is one further right while the button is down.
         x: if parent.down { 2 } else { 1 }
         y: 0

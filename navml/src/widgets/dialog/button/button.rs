@@ -37,8 +37,11 @@ mod button_nml {
 pub use button_nml::ButtonMarkup;
 
 /// The two markers on the button Enter would press, CP437 16 and 17 in the
-/// original, and what stands in for them where only ASCII can be shown.
-pub const MARKERS: [(char, char); 2] = [('►', '◄'), ('>', '<')];
+/// original, and what stands in for them where only ASCII can be shown.  Not
+/// `►◄`, CP437's own shapes: fonts draw those pointers squat, and `▶◀` is the
+/// full-size triangle.  Its width is East Asian *ambiguous*, which costs
+/// nothing the box-drawing characters have not already spent.
+pub const MARKERS: [(char, char); 2] = [('▶', '◀'), ('>', '<')];
 
 /// How long a Space shows the button pressed on a terminal that will not say
 /// when the key was let go.  Long enough to be seen, short enough that the
@@ -73,7 +76,7 @@ impl CustomEvent for ClickEvent {}
 /// **It is drawn as DOS Navigator's `TButton.DrawState` draws it.**  The face
 /// is plain colour, with no brackets.  The button Enter would press -- the
 /// focused one, or else the dialog's default ([`Button::am_default`]) --
-/// carries `►` in its first column and `◄` in its last.  The shadow is two
+/// carries `▶` in its first column and `◀` in its last.  The shadow is two
 /// rows of half blocks in the shadow colour: `▄` then `█` down the column to
 /// the right, and `▀` under the face, one cell in.  So the widget is two rows
 /// tall and one column wider than its face, and putting those cells inside
@@ -97,7 +100,7 @@ pub struct Button {
     /// stylesheet's `:am_default` reads.  Python's `@computed`; a bound
     /// `Reactive` here, since a state must be one.
     pub am_default: Reactive<bool>,
-    /// Whether `►` and `◄` are drawn: the button Enter would press.
+    /// Whether `▶` and `◀` are drawn: the button Enter would press.
     pub marked: Computed<bool>,
     /// The repeat ending a Space's flash, while one is running.  Shared with
     /// the effect that pops the button up when the keyboard leaves it.

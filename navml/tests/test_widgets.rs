@@ -709,10 +709,10 @@ fn the_button_enter_would_press_is_marked_and_a_pressed_one_moves_right() {
     let button = Button::with_text(&mut tree, "OK", at(0, 0, 8, 2));
     tree.get::<Button>(button).unwrap().default.set(true);
     settle();
-    assert_eq!(row_of(&button_paint(&tree, button), 0), "►     ◄▄");
+    assert_eq!(row_of(&button_paint(&tree, button), 0), "▶     ◀▄");
     tree.get::<Button>(button).unwrap().down.set(true);
     let buffer = button_paint(&tree, button);
-    assert_eq!(row_of(&buffer, 0), " ►     ◄");
+    assert_eq!(row_of(&buffer, 0), " ▶     ◀");
     assert_eq!(row_of(&buffer, 1), "        ");
 }
 
