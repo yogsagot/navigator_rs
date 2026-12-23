@@ -2175,6 +2175,94 @@ fn space_types_once_the_command_line_has_text() {
     assert_eq!(marked(left(&app)), BTreeSet::new());
 }
 
+// -- going up (Backspace, Ctrl+PgUp) -------------------------------------------
+
+#[test]
+fn go_up_lands_on_the_directory_it_left() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    panel.path.set(root.join("alpha"));
+    settle();
+    panel.go_up();
+    settle();
+    assert_eq!(panel.path.get(), root);
+    assert_eq!(selected(&panel), "alpha");
+}
+
+#[test]
+fn go_up_at_the_root_stays() {
+    let (panel, _) = panel(Path::new("/"));
+    panel.go_up();
+    settle();
+    assert_eq!(panel.path.get(), Path::new("/"));
+}
+
+/// Send the left panel of the application to `path`.
+fn left_to(path: PathBuf) -> Action {
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let left = tree.get::<Manager>(shell.manager).unwrap().left;
+        tree.get::<Panel>(left).unwrap().path.set(path);
+    })
+}
+
+/// DN's `fmoBackGoesBack`.
+#[test]
+fn backspace_goes_up_while_the_command_line_is_empty() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(
+        &mut app,
+        vec![left_to(root.join("alpha")), key("backspace").into()],
+    )
+    .unwrap();
+    assert_eq!(left(&app).path.get(), root);
+    assert_eq!(selected(left(&app)), "alpha");
+}
+
+#[test]
+fn backspace_edits_the_command_line_once_it_has_text() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![typed_at_once("ls"), key("backspace").into()]).unwrap();
+    assert_eq!(command_line(&app).value(), "l");
+    assert_eq!(left(&app).path.get(), root);
+}
+
+#[test]
+fn shift_backspace_goes_up_whatever_the_command_line_holds() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    let shift_backspace = KeyEvent {
+        shift: true,
+        ..key("backspace")
+    };
+    run_app(&mut app, vec![typed_at_once("ls"), shift_backspace.into()]).unwrap();
+    assert_eq!(command_line(&app).value(), "ls");
+    assert_eq!(left(&app).path.get(), root.parent().unwrap());
+}
+
+#[test]
+fn ctrl_pageup_goes_up_whatever_the_command_line_holds() {
+    for line in ["", "ls"] {
+        let (_directory, root) = fixture();
+        let mut app = navigator_with(&root, GLYPHS_UNICODE);
+        run_app(
+            &mut app,
+            vec![
+                left_to(root.join("alpha")),
+                typed_at_once(line),
+                ctrl("pageup").into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(command_line(&app).value(), line);
+        assert_eq!(left(&app).path.get(), root, "{line:?}");
+        assert_eq!(selected(left(&app)), "alpha", "{line:?}");
+    }
+}
+
 /// Python's `mixed` fixture: five files, one of them without a dot, and a
 /// directory whose name a `*.txt` would match.
 fn mixed() -> (TempDir, PathBuf) {

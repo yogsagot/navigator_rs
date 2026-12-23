@@ -300,7 +300,9 @@ impl ListViewer {
         match event.key.as_str() {
             "up" => self.move_cursor(-1),
             "down" => self.move_cursor(1),
-            "pageup" => self.move_cursor(-page),
+            // Not Ctrl+PgUp: a file panel's "parent directory", which a list
+            // taking it as PgUp would hide from every key table behind it.
+            "pageup" if !event.ctrl => self.move_cursor(-page),
             "pagedown" => self.move_cursor(page),
             "home" => self.move_cursor(-count),
             "end" => self.move_cursor(count),

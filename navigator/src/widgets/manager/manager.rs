@@ -24,9 +24,9 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Edit, InvertSelection, MakeDirectory, QuickView, Rescan, SelectGroup,
-    SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View,
-    ViewAsHex, ViewAsText,
+    ChangeDirectory, Edit, GoParent, InvertSelection, MakeDirectory, QuickView, Rescan,
+    SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup,
+    View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::command_line::CommandLine;
@@ -306,6 +306,10 @@ impl Manager {
             if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.toggle_hidden();
             }
+        } else if event.downcast_ref::<GoParent>().is_some() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.go_up();
+            }
         } else if event.downcast_ref::<ToggleMark>().is_some() {
             // Insert: tag the active panel's entry and step down.
             if let Some(panel) = tree.get::<Panel>(panel) {
@@ -374,6 +378,10 @@ impl Manager {
     /// Binding the character too makes the keys work everywhere; what it
     /// costs is starting a command with one of the three from the panel,
     /// and after any other character they type as usual.
+    ///
+    /// Backspace is here too, as DN's `fmoBackGoesBack` had it: `GoParent`
+    /// with `by_key` while the line is empty, and Shift+Backspace and
+    /// Ctrl+PgUp, which go up whatever it holds.
     pub fn gray_keys() -> Vec<(&'static str, Binding)> {
         let select = |invert| {
             Rc::new(SelectGroup {
@@ -403,6 +411,12 @@ impl Manager {
             ("shift+kp_plus", select(true)),
             ("shift+kp_minus", unselect(true)),
             ("ctrl+kp_multiply", flip(true)),
+            // DN's `fmoBackGoesBack`: Backspace goes up while the command
+            // line is empty, and Shift+Backspace and Ctrl+PgUp whatever it
+            // holds.
+            ("backspace", Rc::new(GoParent { by_key: true }) as Binding),
+            ("shift+backspace", Rc::new(GoParent::default()) as Binding),
+            ("ctrl+pageup", Rc::new(GoParent::default()) as Binding),
         ]
     }
 
@@ -952,6 +966,9 @@ impl Widget for Manager {
             unselect.by_key
         } else if let Some(invert) = command.downcast_ref::<InvertSelection>() {
             invert.by_key
+        } else if let Some(go) = command.downcast_ref::<GoParent>() {
+            // Disabled with text on the line, Backspace edits it.
+            go.by_key
         } else if command.is::<ToggleMark>() {
             false
         } else {
@@ -974,6 +991,7 @@ impl Widget for Manager {
             EventType::of::<ToggleShowMode>(),
             EventType::of::<ToggleHidden>(),
             EventType::of::<ToggleMark>(),
+            EventType::of::<GoParent>(),
             EventType::of::<SelectGroup>(),
             EventType::of::<UnselectGroup>(),
             EventType::of::<InvertSelection>(),

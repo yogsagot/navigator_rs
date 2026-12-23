@@ -790,6 +790,22 @@ impl Panel {
             .set(std::fs::canonicalize(&target).unwrap_or(target));
     }
 
+    /// Go to the parent directory, the cursor on the one just left.
+    ///
+    /// DN's `_CtrlPgUp`: what choosing `..` does, from anywhere in the
+    /// listing.  At the root there is nowhere to go and nothing happens.
+    pub fn go_up(&self) {
+        let path = self.path.get_untracked();
+        let parent = std::fs::canonicalize(path.join("..")).unwrap_or_else(|_| path.clone());
+        if parent == path {
+            return;
+        }
+        *self.return_to.borrow_mut() = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        self.path.set(parent);
+    }
+
     // -- tagging ------------------------------------------------------------
 
     /// Whether `entry` is tagged.

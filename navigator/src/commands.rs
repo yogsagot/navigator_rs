@@ -257,6 +257,27 @@ group_commands! {
     };
 }
 
+/// Ctrl+PgUp, `_CtrlPgUp`: the parent directory, the cursor on the one just
+/// left.
+///
+/// Backspace too, DN's `kbBack` under `fmoBackGoesBack`, which ran
+/// `_CtrlPgUp` when `CmdLine.Str` was empty or Shift was held (`ShiftState
+/// and 3 <> 0`) and otherwise left the key to the command line.  `by_key` is
+/// that Backspace, as it is for [`SelectGroup`]: with text on the line it
+/// steps aside.  Ctrl+PgUp and Shift+Backspace never do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GoParent {
+    pub by_key: bool,
+}
+
+impl CustomEvent for GoParent {}
+
+impl Command for GoParent {
+    fn title(&self) -> &'static str {
+        ""
+    }
+}
+
 /// Leave Navigator.
 ///
 /// `desktop` marks the Alt+X binding, which quits only while the desktop is
