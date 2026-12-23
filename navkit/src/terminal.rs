@@ -13,8 +13,8 @@ use crossterm::event as ct;
 
 use crate::capabilities::{Palette, TerminalInfo};
 use crate::events::{
-    Event, KeyEvent, Modifiers, ModifiersEvent, MouseAction, MouseButton, MouseClickEvent,
-    PasteEvent, ResizeEvent,
+    Event, KeyEvent, KeyReleaseEvent, Modifiers, ModifiersEvent, MouseAction, MouseButton,
+    MouseClickEvent, PasteEvent, ResizeEvent,
 };
 
 pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
@@ -809,7 +809,21 @@ impl KeyboardState {
             return from_crossterm(event).into_iter().collect();
         }
         let mut out = self.hold(self.held_by(&key));
-        out.extend(from_crossterm(event));
+        // A kitty key: a release is its own event, and a press promises one.
+        let press = key_event(ct::KeyEvent {
+            kind: ct::KeyEventKind::Press,
+            ..key
+        });
+        if let Some(press) = press {
+            out.push(if key.kind == ct::KeyEventKind::Release {
+                Event::KeyRelease(KeyReleaseEvent::of(&press))
+            } else {
+                Event::Key(KeyEvent {
+                    releases: true,
+                    ..press
+                })
+            });
+        }
         out
     }
 
@@ -890,6 +904,7 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
     let alt = key.modifiers.contains(ct::KeyModifiers::ALT);
     let shift = key.modifiers.contains(ct::KeyModifiers::SHIFT);
     let named = |name: &str, char: Option<char>| KeyEvent {
+        releases: false,
         key: name.to_string(),
         char,
         ctrl,
@@ -917,6 +932,7 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
             };
             let char = (c == ' ').then_some(' ');
             KeyEvent {
+                releases: false,
                 key,
                 char,
                 ctrl,
@@ -925,6 +941,7 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
             }
         }
         ct::KeyCode::Char(c) => KeyEvent {
+            releases: false,
             key: c.to_lowercase().collect(),
             char: Some(c),
             ctrl,

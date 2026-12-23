@@ -27,6 +27,8 @@ pub enum Event {
     Paste(PasteEvent),
     /// The modifier keys held down changed; see [`ModifiersEvent`].
     Modifiers(ModifiersEvent),
+    /// A key let go; see [`KeyReleaseEvent`].
+    KeyRelease(KeyReleaseEvent),
     /// Internal: wakes the event loop so it can repaint or shut down.
     Wake,
     /// Anything posted that the variants above do not know.  It has no sender
@@ -158,14 +160,83 @@ pub fn normalize(spec: &str) -> String {
 /// keys (always lower case -- capitals are reported as `shift` plus the
 /// letter's `char`), or a name such as `"f10"`, `"pagedown"`, `"enter"` or
 /// `"escape"`.  `char` carries the text the key produces, if any.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct KeyEvent {
     pub key: String,
     pub char: Option<char>,
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// Whether a [`KeyReleaseEvent`] will follow this press.  True only for
+    /// a key the terminal sent in the kitty keyboard protocol's form, the one
+    /// route that reports a release; a widget that acts on the release reads
+    /// this to know whether it may wait for one.  Not compared, because it
+    /// says how the key travelled rather than which key it was.
+    pub releases: bool,
 }
+
+impl PartialEq for KeyEvent {
+    fn eq(&self, other: &KeyEvent) -> bool {
+        (&self.key, self.char, self.ctrl, self.alt, self.shift)
+            == (&other.key, other.char, other.ctrl, other.alt, other.shift)
+    }
+}
+
+impl Eq for KeyEvent {}
+
+/// A key let go, named exactly as its [`KeyEvent`] was.
+///
+/// A type of its own rather than a flag on [`KeyEvent`], so no key table,
+/// `on_key` or child program ever sees a release it was not written for.
+/// Only a terminal speaking the kitty keyboard protocol sends one --
+/// [`KeyEvent::releases`] says whether to expect it -- and it is offered to
+/// the focused widget alone ([`crate::Widget::on_key_release`]), because a
+/// release means something only to whoever took the press.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeyReleaseEvent {
+    pub key: String,
+    pub char: Option<char>,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl KeyReleaseEvent {
+    /// The release of the key `press` was.
+    pub fn of(press: &KeyEvent) -> KeyReleaseEvent {
+        KeyReleaseEvent {
+            key: press.key.clone(),
+            char: press.char,
+            ctrl: press.ctrl,
+            alt: press.alt,
+            shift: press.shift,
+        }
+    }
+
+    /// The press this is the release of, for its name.
+    fn as_press(&self) -> KeyEvent {
+        KeyEvent {
+            key: self.key.clone(),
+            char: self.char,
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+            releases: true,
+        }
+    }
+
+    /// The full key name including modifiers, as [`KeyEvent::name`].
+    pub fn name(&self) -> String {
+        self.as_press().name()
+    }
+
+    /// True if this release is of any of `specs`, as [`KeyEvent::matches`].
+    pub fn matches(&self, specs: &[&str]) -> bool {
+        self.as_press().matches(specs)
+    }
+}
+
+impl CustomEvent for KeyReleaseEvent {}
 
 impl KeyEvent {
     /// A key press without text or modifiers.

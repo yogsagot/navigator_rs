@@ -794,6 +794,26 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   fails still falls back to `<dir>>`, since `Console::prompts` (bumped at every prompt) makes the next one re-decide.
   `Console::pretend_catching_up` stands in for Python's monkeypatched property. On the pty the flash shows only in
   the raw stream (`tree/alpha>` written twice without the fix, never with it, nor by Python).
+- Button redesign (Python's `7de74e08e`): **the button is DOS Navigator's `TButton`** -- a plain face, `►`/`◄`
+  (`>`/`<` below `GLYPHS_UNICODE`, `button::MARKERS`) on the one Enter would press, and a half-block shadow (`▄`,
+  `█` down the column, `▀` under; whole cells in the shadow's colour in ASCII); the brackets are gone. navml's
+  `Button` gained the markup property `down` (the caption's `x` follows it), `am_default` (a bound `Reactive`
+  registered as the `:am_default` state: `default`, unless another `Button` in the same nearest-modal group holds
+  the keyboard) and computed `marked`. It reads the focus through navkit's new **`Geometry::tree_focus()`** (the
+  tree's focused geometry, a shared cell like `focus_within`'s), since a binding cannot hold the tree. **A click
+  comes on the release**: a left press on the face puts it down and captures the mouse; while held it is down
+  over the face or the column it moves into, and only a release there clicks. Python asks whether the application's
+  capture is the button; the blur effect cannot ask the tree, so the button keeps `is_mouse_held`. Enter and the
+  Alt shortcut press at once. Space holds the button down until its **`KeyReleaseEvent`** where the key promised
+  one (**`KeyEvent::releases`**, not compared by `==`), else flashes for `FLASH` (0.1 s, a `Tree::call_every` that
+  ends itself); a held Space pops up without a click when the focus leaves. navkit: `Event::KeyRelease`,
+  `KeyboardState::translate` turning a kitty release into one and a kitty press into a key with `releases`,
+  **`Tree::dispatch_key_release`** (the focused widget alone -- no key table, no walk up -- and only inside the
+  modal; an instance handler first) and `Widget::on_key_release`. As before, a kitty press counts as one only once
+  a bare modifier, a repeat or a release has been seen, so a lone `CSI 32u` flashes in Rust where Python waits for
+  its release. The sheet's `Button:default` rules became `:am_default`, and the caption repeats the button's four
+  rules (`Button StaticText`, ...). The pty driver's `dialog` mode presses, drags off and back onto, and releases
+  off a button, and sends a legacy and a kitty Space (after a bare Shift, for the reason above).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -805,12 +825,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `83d2a5a7f` "Shell prompt flashing fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `7de74e08e` "Button redesign". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `7de74e08e` "Button redesign" (its `SearchProgress` caption change was taken early, with Edit window).
+screenshot tool and its docs.) Next: `f43ce4387` "Tests fix" (its key-bar test change was taken early, with Edit window).
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

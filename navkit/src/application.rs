@@ -1009,6 +1009,9 @@ impl<H: Hooks> Application<H> {
                 }
             }
             Event::Modifiers(_) => {}
+            Event::KeyRelease(release) => {
+                context.tree.dispatch_key_release(release).await;
+            }
             Event::Custom(posted) => {
                 hooks.on_custom_event(context, &*posted.0).await;
             }

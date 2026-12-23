@@ -21,7 +21,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use navkit::events::{EventType, MouseAction, MouseButton, MouseClickEvent, emitted};
+use navkit::events::{
+    EventType, KeyReleaseEvent, MouseAction, MouseButton, MouseClickEvent, emitted,
+};
 use navkit::style::{BLUE, DEFAULT_STYLE};
 use navkit::stylesheet::parse;
 use navkit::testing::awaited;
@@ -193,8 +195,9 @@ fn painted(tree: &Tree, id: WidgetId) -> Vec<String> {
 }
 
 /// The same rows Python's components paint: the caption centred by the
-/// markup's binding between the button's brackets, the last column left to
-/// the shadow, and a right-aligned label flush against its edge.
+/// markup's binding on the button's face, the last column and the bottom row
+/// left to the half-block shadow, and a right-aligned label flush against its
+/// edge.
 #[test]
 fn the_markup_s_tree_is_what_paints() {
     let mut tree = Tree::new();
@@ -202,10 +205,10 @@ fn the_markup_s_tree_is_what_paints() {
     assert_eq!(
         painted(&tree, button),
         [
-            "[       OK        ] ",
-            "                    ",
-            "                    ",
-            "                    ",
+            "        OK         ▄",
+            "                   █",
+            "                   █",
+            " ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
         ]
     );
     let right = Label::insert(&mut tree, sized(20, 1));
@@ -447,21 +450,42 @@ fn listened_button(tree: &mut Tree) -> (WidgetId, WidgetId, Rc<RefCell<u32>>) {
 }
 
 /// Two routes, one thing they mean: a listener never learns which fired.
+/// Space clicks on its release, as the mouse does.
 #[test]
 fn both_keys_reach_the_same_handler() {
-    for key in ["enter", "space"] {
+    let space = KeyEvent {
+        char: Some(' '),
+        releases: true,
+        ..KeyEvent::new(" ")
+    };
+    let routes: [(&str, Vec<KeyEvent>); 2] = [
+        ("enter", vec![KeyEvent::new("enter")]),
+        ("space", vec![space]),
+    ];
+    for (name, keys) in routes {
         let mut tree = Tree::new();
         let (_, button, seen) = listened_button(&mut tree);
-        assert!(awaited(tree.dispatch_key(button, &KeyEvent::new(key))));
-        assert_eq!(*seen.borrow(), 1, "{key}");
+        tree.set_focused(Some(button));
+        for key in &keys {
+            assert!(awaited(tree.dispatch_key(button, key)), "{name}");
+            if key.releases {
+                assert!(awaited(
+                    tree.dispatch_key_release(&KeyReleaseEvent::of(key))
+                ));
+            }
+        }
+        assert_eq!(*seen.borrow(), 1, "{name}");
     }
 }
 
+/// On the release, over the button: DOS Navigator's `TButton` clicked when
+/// the mouse was let go, not when it went down.
 #[test]
 fn a_mouse_press_reaches_the_same_handler_as_the_keys() {
     let mut tree = Tree::new();
     let (_, button, seen) = listened_button(&mut tree);
-    let press = MouseClickEvent {
+    tree.geometry(button).place(0, 0, 8, 2);
+    let mut press = MouseClickEvent {
         x: 0,
         y: 0,
         button: MouseButton::Left,
@@ -470,6 +494,10 @@ fn a_mouse_press_reaches_the_same_handler_as_the_keys() {
         alt: false,
         shift: false,
     };
+    assert!(awaited(tree.dispatch_mouse(button, &press)));
+    assert_eq!(*seen.borrow(), 0);
+    assert!(tree.get::<Button>(button).unwrap().is_down());
+    press.action = MouseAction::Release;
     assert!(awaited(tree.dispatch_mouse(button, &press)));
     assert_eq!(*seen.borrow(), 1);
 }

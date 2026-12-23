@@ -43,8 +43,8 @@ use crate::commands::{
     ApplicationCommands, Binding, Command, KeyTable, Target, handled_commands, key_table,
 };
 use crate::events::{
-    CustomEvent, DoubleClickEvent, EventType, KeyEvent, Modifiers, MouseAction, MouseClickEvent,
-    PasteEvent,
+    CustomEvent, DoubleClickEvent, EventType, KeyEvent, KeyReleaseEvent, Modifiers, MouseAction,
+    MouseClickEvent, PasteEvent,
 };
 use crate::glyphs::{
     BOX_CHARSET_NAMES, BoxCharset, BoxJoins, DEFAULT_BOX, GLYPHS_UNICODE, charset, joins,
@@ -217,6 +217,9 @@ pub struct Geometry {
     /// The tree's glyph tier -- what its terminal's font can draw -- shared
     /// the same way.  See [`Geometry::glyphs`].
     tree_glyphs: Reactive<u8>,
+    /// The geometry of the widget holding the tree's keyboard, shared the
+    /// same way.  See [`Geometry::tree_focus`].
+    tree_focused: Reactive<Option<Geometry>>,
     /// Everything the cascade says about this widget: matching rules in
     /// `(specificity, order)`, then the inline declarations on top.
     ///
@@ -484,6 +487,7 @@ impl Geometry {
             effective_stylesheet,
             tree_stylesheet,
             tree_glyphs,
+            tree_focused,
             style_declarations,
             style,
             type_names: target.type_names,
@@ -676,6 +680,14 @@ impl Geometry {
     /// no terminal to ask.
     pub fn glyphs(&self) -> u8 {
         self.tree_glyphs.get()
+    }
+
+    /// The geometry of whichever widget in this one's tree holds the
+    /// keyboard, read reactively: what a binding that depends on *another*
+    /// widget's focus reads, since it cannot hold the tree (navml's
+    /// `Button::am_default`).  A detached widget's is its own `None`.
+    pub fn tree_focus(&self) -> Option<Geometry> {
+        self.tree_focused.get()
     }
 
     /// A declared widget property: what the cascade says, or the
@@ -961,6 +973,17 @@ pub trait Widget: Any {
         _id: WidgetId,
         _tree: &'a mut Tree,
         _event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(false)
+    }
+
+    /// Handle a key let go, offered to the focused widget alone; see
+    /// [`KeyReleaseEvent`] and [`Tree::dispatch_key_release`].
+    fn on_key_release<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a KeyReleaseEvent,
     ) -> Handled<'a> {
         handled(false)
     }
@@ -2957,6 +2980,35 @@ impl Tree {
         false
     }
 
+    /// Offer a key's release to the focused widget alone: no key table, no
+    /// walk up, since a release means something only to whoever took the
+    /// press.  Inside the modal, as a key would be, so a dialog that opened
+    /// between press and release does not hand it to what is under.  An
+    /// instance handler for [`KeyReleaseEvent`] is asked instead, as for a
+    /// key.
+    pub async fn dispatch_key_release(&mut self, event: &KeyReleaseEvent) -> bool {
+        let Some(focused) = self.focused() else {
+            return false;
+        };
+        if !self.nodes.contains_key(focused) {
+            return false;
+        }
+        if let Some(modal) = self.modal()
+            && !self.holds(modal, Some(focused))
+        {
+            return false;
+        }
+        if let Some(handler) = self.instance_handler(focused, TypeId::of::<KeyReleaseEvent>()) {
+            return handler(self, event).await;
+        }
+        let Some(mut widget) = self.lift_widget(focused) else {
+            return false;
+        };
+        let claimed = widget.on_key_release(focused, self, event).await;
+        self.restore_widget(focused, widget);
+        claimed
+    }
+
     pub async fn dispatch_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
         let mut path = self.focus_path(id);
         if path.is_empty() {
@@ -3146,6 +3198,7 @@ mod tests {
             effective_stylesheet,
             tree_stylesheet: _,
             tree_glyphs: _,
+            tree_focused: _,
             style_declarations,
             style,
             type_names: _,

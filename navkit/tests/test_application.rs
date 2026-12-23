@@ -133,6 +133,7 @@ impl Hooks for Watching {
             Event::Resize(_) => "Resize",
             Event::Paste(_) => "Paste",
             Event::Modifiers(_) => "Modifiers",
+            Event::KeyRelease(_) => "KeyRelease",
             Event::Wake => "Wake",
             Event::Custom(_) => "Custom",
         };

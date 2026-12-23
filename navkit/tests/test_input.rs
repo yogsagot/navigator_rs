@@ -261,7 +261,7 @@ fn resize_and_focus() {
 // every key is a `CSI` sequence, so it matters only to a legacy terminal.
 
 use crossterm::event::{KeyEventKind, KeyEventState, ModifierKeyCode};
-use navkit::events::{Modifiers, ModifiersEvent};
+use navkit::events::{KeyReleaseEvent, Modifiers, ModifiersEvent};
 use navkit::terminal::KeyboardState;
 
 fn kitty(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> CtEvent {
@@ -342,11 +342,57 @@ fn a_shifted_character_keeps_shift_held() {
 fn a_released_key_is_not_a_key() {
     let mut state = KeyboardState::default();
     // CSI 97;1:3u, CSI 15;1:3~
+    let mut events = state.translate(kitty(KeyCode::Char('a'), NONE, RELEASE));
+    events.extend(state.translate(kitty(KeyCode::F(5), NONE, RELEASE)));
+    assert!(!events.iter().any(|event| matches!(event, Event::Key(_))));
     assert_eq!(
-        state.translate(kitty(KeyCode::Char('a'), NONE, RELEASE)),
-        []
+        events,
+        [
+            Event::KeyRelease(KeyReleaseEvent {
+                key: "a".into(),
+                char: Some('a'),
+                ..KeyReleaseEvent::default()
+            }),
+            Event::KeyRelease(KeyReleaseEvent {
+                key: "f5".into(),
+                ..KeyReleaseEvent::default()
+            }),
+        ]
     );
-    assert_eq!(state.translate(kitty(KeyCode::F(5), NONE, RELEASE)), []);
+}
+
+#[test]
+fn a_kitty_press_says_its_release_will_follow() {
+    let mut state = KeyboardState::default();
+    let space = KeyReleaseEvent {
+        key: " ".into(),
+        char: Some(' '),
+        ..KeyReleaseEvent::default()
+    };
+    // CSI 32u.  A kitty press is told apart by what came before it, so the
+    // state has seen one release already -- Python reads it off the bytes.
+    state.translate(kitty(KeyCode::Char('a'), NONE, RELEASE));
+    let [Event::Key(press)] = &state.translate(kitty(KeyCode::Char(' '), NONE, PRESS))[..] else {
+        panic!("not one key");
+    };
+    assert_eq!(*press, key_of(KeyCode::Char(' '), NONE));
+    assert!(press.releases);
+    // CSI 32;1:3u
+    assert_eq!(
+        state.translate(kitty(KeyCode::Char(' '), NONE, RELEASE)),
+        [Event::KeyRelease(space)]
+    );
+}
+
+#[test]
+fn a_legacy_press_promises_no_release() {
+    let mut state = KeyboardState::default();
+    let [Event::Key(press)] =
+        &state.translate(CtEvent::Key(CtKey::new(KeyCode::Char(' '), NONE)))[..]
+    else {
+        panic!("not one key");
+    };
+    assert!(!press.releases);
 }
 
 #[test]
@@ -446,6 +492,7 @@ use navkit::terminal::{encode_key, encode_key_with, encode_mouse};
 
 fn named_key(key: &str) -> KeyEvent {
     KeyEvent {
+        releases: false,
         key: key.to_string(),
         char: None,
         ctrl: false,

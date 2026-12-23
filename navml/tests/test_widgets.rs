@@ -13,15 +13,18 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
+use navkit::events::{KeyReleaseEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::glyphs::GLYPHS_ASCII;
 use navkit::style::{DEFAULT_STYLE, YELLOW};
 use navkit::stylesheet::parse;
-use navkit::testing::{Action, FakeTerminal, NoHooks, awaited, key, run_app, run_app_settling};
-use navkit::{
-    Application, Container, Frame, Handled, Hooks, KeyEvent, ScreenBuffer, Surface, Tree, Widget,
-    WidgetId,
+use navkit::testing::{
+    Action, FakeTerminal, NoHooks, awaited, key, run_app, run_app_settling, settle,
 };
+use navkit::{
+    Application, Container, Event, Frame, Handled, Hooks, KeyEvent, ScreenBuffer, Surface, Tree,
+    Widget, WidgetId, handled,
+};
+use navml::widgets::dialog::button::ClickEvent;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::dialog::Answer;
 use navml::widgets::dialog::static_text::wrapped;
@@ -665,4 +668,286 @@ fn an_address_runs_from_its_scheme_to_the_next_space() {
     );
     assert_eq!(urls("https:// ftp://x httpx://y"), vec![]);
     assert_eq!(urls("é https://ü"), vec![(2, "https://ü".to_string())]);
+}
+
+// -- the button: DOS Navigator's face, markers, shadow and press -------------
+
+/// One row of a painted buffer.
+fn row_of(buffer: &ScreenBuffer, y: i32) -> String {
+    (0..buffer.width())
+        .map(|x| {
+            let text = buffer.get(x, y).text.to_string();
+            if text.is_empty() {
+                " ".to_string()
+            } else {
+                text
+            }
+        })
+        .collect()
+}
+
+/// `id`'s own paint, not its children's, into a buffer its size.
+fn button_paint(tree: &Tree, id: WidgetId) -> ScreenBuffer {
+    let frame = tree.frame(id);
+    let mut buffer = ScreenBuffer::new(frame.width, frame.height, DEFAULT_STYLE);
+    tree.get::<Button>(id).unwrap().render(&frame, &mut buffer);
+    buffer
+}
+
+#[test]
+fn a_button_is_a_plain_face_with_a_half_block_shadow() {
+    let mut tree = Tree::new();
+    let button = Button::with_text(&mut tree, "OK", at(0, 0, 8, 2));
+    let buffer = button_paint(&tree, button);
+    assert_eq!(row_of(&buffer, 0), "       ▄");
+    assert_eq!(row_of(&buffer, 1), " ▀▀▀▀▀▀▀");
+}
+
+#[test]
+fn the_button_enter_would_press_is_marked_and_a_pressed_one_moves_right() {
+    let mut tree = Tree::new();
+    let button = Button::with_text(&mut tree, "OK", at(0, 0, 8, 2));
+    tree.get::<Button>(button).unwrap().default.set(true);
+    settle();
+    assert_eq!(row_of(&button_paint(&tree, button), 0), "►     ◄▄");
+    tree.get::<Button>(button).unwrap().down.set(true);
+    let buffer = button_paint(&tree, button);
+    assert_eq!(row_of(&buffer, 0), " ►     ◄");
+    assert_eq!(row_of(&buffer, 1), "        ");
+}
+
+#[test]
+fn a_taller_button_runs_its_shadow_down_in_full_blocks() {
+    let mut tree = Tree::new();
+    let button = Button::insert(&mut tree, at(0, 0, 6, 3));
+    let buffer = button_paint(&tree, button);
+    let column: Vec<String> = (0..3).map(|y| buffer.get(5, y).text.to_string()).collect();
+    assert_eq!(column, ["▄", "█", "▀"]);
+}
+
+/// Where only ASCII can be shown, the markers are `>` and `<` and the shadow
+/// is whole cells in its own colour -- not in Python's tests, which paint
+/// only the Unicode face.
+#[test]
+fn an_ascii_button_marks_with_angles_and_shades_with_whole_cells() {
+    let mut tree = Tree::new();
+    tree.set_glyphs(GLYPHS_ASCII);
+    let button = Button::with_text(&mut tree, "OK", at(0, 0, 8, 2));
+    tree.get::<Button>(button).unwrap().default.set(true);
+    settle();
+    let buffer = button_paint(&tree, button);
+    assert_eq!(row_of(&buffer, 0), ">     < ");
+    assert_eq!(row_of(&buffer, 1), "        ");
+}
+
+/// A root that keeps its children where the test put them.
+struct Placed;
+
+impl Widget for Placed {
+    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
+        let geometry = tree.geometry(id);
+        geometry.width.set(width);
+        geometry.height.set(height);
+    }
+}
+
+type Clicks = Arc<Mutex<Vec<&'static str>>>;
+
+/// What [`note`] records: whether the button was down, and the clicks so far.
+type Seen = Arc<Mutex<Vec<(bool, Vec<&'static str>)>>>;
+
+/// A root holding a default OK and a Cancel, and the clicks each gives.
+fn two_buttons() -> (Application<NoHooks>, WidgetId, WidgetId, Clicks) {
+    let clicks: Clicks = Arc::new(Mutex::new(Vec::new()));
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 10));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Placed, at(0, 0, 40, 10));
+    let ok = Button::with_text(tree, "O~K~", at(2, 2, 10, 2));
+    tree.get::<Button>(ok).unwrap().default.set(true);
+    let cancel = Button::with_text(tree, "~C~ancel", at(14, 2, 10, 2));
+    for (name, button) in [("ok", ok), ("cancel", cancel)] {
+        tree.add(root, button);
+        let record = clicks.clone();
+        tree.set_handler::<ClickEvent, _>(button, move |_tree, _event| {
+            record.lock().unwrap().push(name);
+            handled(true)
+        });
+    }
+    app.set_root(Some(root));
+    (app, ok, cancel, clicks)
+}
+
+#[test]
+fn the_default_gives_its_look_to_a_focused_button_and_takes_it_back() {
+    let (mut app, ok, cancel, _) = two_buttons();
+    let tree = &mut app.context.tree;
+    let state = |tree: &Tree, id| {
+        settle();
+        let button = tree.get::<Button>(id).unwrap();
+        (button.marked.get(), button.am_default.get())
+    };
+    assert!(tree.focus(ok));
+    assert_eq!(state(tree, ok), (true, true));
+    assert!(tree.focus(cancel));
+    assert_eq!(state(tree, cancel), (true, false));
+    assert_eq!(state(tree, ok), (false, false));
+    tree.set_focused(None);
+    assert_eq!(state(tree, ok), (true, true));
+    assert!(!state(tree, cancel).0);
+}
+
+fn left(x: i32, y: i32, action: MouseAction) -> Action {
+    Action::from(Event::MouseClick(MouseClickEvent {
+        x,
+        y,
+        button: MouseButton::Left,
+        action,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }))
+}
+
+/// Whether `ok` is down, and the clicks so far, recorded from the loop.
+fn note(seen: &Seen, ok: WidgetId, clicks: &Clicks) -> Action {
+    let (seen, clicks) = (seen.clone(), clicks.clone());
+    Action::call(move |context| {
+        let down = context.tree.get::<Button>(ok).unwrap().is_down();
+        seen.lock()
+            .unwrap()
+            .push((down, clicks.lock().unwrap().clone()));
+    })
+}
+
+fn focus(id: WidgetId) -> Action {
+    Action::call(move |context| {
+        context.tree.focus(id);
+    })
+}
+
+fn space(releases: bool) -> Action {
+    Action::from(Event::Key(KeyEvent {
+        char: Some(' '),
+        releases,
+        ..key(" ")
+    }))
+}
+
+fn space_release() -> Action {
+    Action::from(Event::KeyRelease(KeyReleaseEvent {
+        key: " ".into(),
+        char: Some(' '),
+        ..KeyReleaseEvent::default()
+    }))
+}
+
+fn is_down(app: &Application<NoHooks>, id: WidgetId) -> bool {
+    app.context.tree.get::<Button>(id).unwrap().is_down()
+}
+
+#[test]
+fn a_mouse_click_fires_on_the_release_not_the_press() {
+    let (mut app, ok, _, clicks) = two_buttons();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let actions = vec![
+        left(3, 2, MouseAction::Press),
+        note(&seen, ok, &clicks),
+        left(3, 2, MouseAction::Release),
+        note(&seen, ok, &clicks),
+    ];
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(true, vec![]), (false, vec!["ok"])]);
+}
+
+#[test]
+fn dragging_off_a_held_button_pops_it_up_and_releasing_there_cancels() {
+    let (mut app, ok, _, clicks) = two_buttons();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let actions = vec![
+        left(3, 2, MouseAction::Press),
+        left(30, 8, MouseAction::Move),
+        note(&seen, ok, &clicks),
+        left(30, 8, MouseAction::Release),
+    ];
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(false, vec![])]);
+    assert!(clicks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn coming_back_onto_a_held_button_presses_it_again() {
+    let (mut app, _, _, clicks) = two_buttons();
+    let actions = vec![
+        left(3, 2, MouseAction::Press),
+        left(30, 8, MouseAction::Move),
+        // The shadow's column counts: the face moves there.
+        left(11, 2, MouseAction::Move),
+        left(11, 2, MouseAction::Release),
+    ];
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*clicks.lock().unwrap(), ["ok"]);
+}
+
+#[test]
+fn a_press_on_the_shadow_is_not_a_press() {
+    let (mut app, ok, _, clicks) = two_buttons();
+    let actions = vec![
+        left(11, 2, MouseAction::Press),
+        left(11, 2, MouseAction::Release),
+        left(5, 3, MouseAction::Press),
+        left(5, 3, MouseAction::Release),
+    ];
+    run_app(&mut app, actions).unwrap();
+    assert!(clicks.lock().unwrap().is_empty());
+    assert!(!is_down(&app, ok));
+}
+
+#[test]
+fn space_holds_the_button_down_until_it_is_released() {
+    let (mut app, ok, _, clicks) = two_buttons();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let actions = vec![
+        focus(ok),
+        space(true),
+        space(true), // the key repeating
+        note(&seen, ok, &clicks),
+        space_release(),
+    ];
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(true, vec![])]);
+    assert_eq!(*clicks.lock().unwrap(), ["ok"]);
+    assert!(!is_down(&app, ok));
+}
+
+#[test]
+fn space_flashes_where_no_release_will_come() {
+    let (mut app, ok, _, clicks) = two_buttons();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = vec![focus(ok), space(false), note(&seen, ok, &clicks)];
+    // Time for the flash to end.
+    actions.extend((0..6).map(|_| Action::call(|_| {})));
+    run_app_settling(&mut app, actions, Duration::from_millis(30)).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(true, vec![])]);
+    assert_eq!(*clicks.lock().unwrap(), ["ok"]);
+    assert!(!is_down(&app, ok));
+}
+
+#[test]
+fn enter_presses_at_once() {
+    let (mut app, ok, _, clicks) = two_buttons();
+    let enter = KeyEvent {
+        char: Some('\n'),
+        ..key("enter")
+    };
+    run_app(&mut app, vec![focus(ok), Action::from(Event::Key(enter))]).unwrap();
+    assert_eq!(*clicks.lock().unwrap(), ["ok"]);
+}
+
+#[test]
+fn a_space_held_while_the_focus_leaves_pops_up_without_a_click() {
+    let (mut app, ok, cancel, clicks) = two_buttons();
+    let actions = vec![focus(ok), space(true), focus(cancel), space_release()];
+    run_app(&mut app, actions).unwrap();
+    assert!(clicks.lock().unwrap().is_empty());
+    assert!(!is_down(&app, ok));
 }
