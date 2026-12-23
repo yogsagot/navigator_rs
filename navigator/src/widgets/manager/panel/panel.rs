@@ -14,7 +14,7 @@
 //! The last is a [`ListPainter`], which is how a Rust list built on
 //! `ListViewer` says what Python's overriding methods say.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -107,6 +107,18 @@ fn cached_name(kind: char, id: u32) -> String {
             })
             .clone()
     })
+}
+
+/// Stand-ins for what a test cannot change in the process.
+pub(crate) mod hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// What [`super::DirEntry::display_owner`] answers for every entry,
+        /// if set: the owner column is as wide as the longest owner, so
+        /// whoever runs the suite would otherwise decide whether it fits.
+        pub static OWNER: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
 }
 
 impl DirEntry {
@@ -219,8 +231,13 @@ impl DirEntry {
     /// known, and blank for an entry that could not be read.
     ///
     /// DOS had no owners, so DN had no such column; this is the detailed
-    /// mode's one addition beyond reading DN's columns for POSIX.
+    /// mode's one addition beyond reading DN's columns for POSIX.  A test
+    /// pins every entry's through [`hooks::OWNER`], where Python
+    /// monkeypatches the property.
     pub fn display_owner(&self) -> String {
+        if let Some(owner) = hooks::OWNER.with(Cell::get) {
+            return owner.to_string();
+        }
         match (self.uid, self.gid) {
             (Some(uid), Some(gid)) => {
                 format!("{}:{}", cached_name('u', uid), cached_name('g', gid))

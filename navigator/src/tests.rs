@@ -72,6 +72,7 @@ use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::manager::commands::InvertSelection;
 use crate::widgets::manager::manager::ManagerMarkup;
 use crate::widgets::manager::panel::DirEntry;
+use crate::widgets::manager::panel::panel::hooks as panel_hooks;
 use crate::widgets::manager::panel::panel::{Column, MAX_OWNER_WIDTH, MIN_NAME_WIDTH, ShowMode};
 use crate::widgets::manager::select_dialog::SelectDialog;
 use crate::widgets::shell::clock::Clock;
@@ -1109,6 +1110,9 @@ fn the_attributes_spell_the_special_bits_as_ls_does() {
 
 #[test]
 fn the_detailed_mode_draws_its_columns() {
+    // The owner column is as wide as the longest owner, so whoever runs the
+    // suite would decide whether it fits (`runner:docker` does not, at 60).
+    let _owner = owner("user:group");
     let (_directory, root) = fixture();
     let (panel, _) = sized_panel(&root, 60, 10);
     panel.cycle_view_mode();
@@ -1547,7 +1551,12 @@ fn a_divider_meets_the_frame_in_a_tee_matching_the_frame() {
             // The top edge carries the path, which may stand on the cell.
             let top = char_at(&buffer, x, 0);
             assert!(top == tees[0] || title.contains(&top), "{top}");
-            assert_eq!(char_at(&buffer, x, bottom), tees[1]);
+            // And the bottom the footer, likewise.
+            let bottom = char_at(&buffer, x, bottom);
+            assert!(
+                bottom == tees[1] || panel.footer_text().contains(&bottom),
+                "{bottom}"
+            );
         }
         assert!(columns.iter().any(|&x| char_at(&buffer, x, 0) == tees[0]));
     }
@@ -8387,6 +8396,19 @@ fn a_ctrl_double_click_is_ctrl_enter() {
 
 /// Pretend to be the user `uid` until the guard drops (Python's
 /// monkeypatched `os.geteuid`).
+/// Every entry's owner reads `owner` until the guard drops: Python's
+/// monkeypatched `DirEntry.display_owner`.
+fn owner(owner: &'static str) -> impl Drop {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            panel_hooks::OWNER.with(|slot| slot.set(None));
+        }
+    }
+    panel_hooks::OWNER.with(|slot| slot.set(Some(owner)));
+    Restore
+}
+
 fn effective_uid(uid: u32) -> impl Drop {
     struct Restore;
     impl Drop for Restore {
