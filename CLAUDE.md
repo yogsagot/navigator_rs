@@ -1172,6 +1172,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   submenus, Options), contributed to the bar as the viewer's *View* is. Only Save (`SaveText`), Exit
   (`CloseWindow`) and Undo name a command; the rest show DN's keys, greyed. The pty driver's `editmenu` mode
   needs two separate Escs to leave a submenu and then the bar: `ESC ESC` in one write is one key since Esc-Esc.
+- Panel menu (Python's `d37179909`): markup only -- *Panel* left `main_menu.nml` (its `panel` id is gone) for the
+  `Manager`'s markup (`panel_menu`, after *Utilities*), so it is on the bar only while a file manager is active;
+  *Directory tree* (`y`), *Info* (`n`) and *Quick view* (`k`) moved from *Manager* into it, a departure from DN.
+  Tests that walk the bar read `MenuBar::entries` (the shell's `menu_entry` helper included), since the bar's own
+  children no longer hold *Panel*; the quick-view-from-the-menu test is Panel > `k`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1183,7 +1188,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4fd742965` "Edit menu". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `d37179909` "Panel menu". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1193,7 +1198,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `d37179909` "Panel menu".
+Next: `3dfd39298` "Commands split".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

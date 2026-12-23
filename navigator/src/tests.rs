@@ -1985,12 +1985,13 @@ fn panel_view_mode_from_the_menu_cycles_the_active_panel() {
 }
 
 /// Not in Python's tests: the entry gained its command in the same step.
+/// Panel > Quick view since the Panel menu became the file manager's.
 #[test]
-fn manager_quick_view_from_the_menu_opens_it() {
+fn panel_quick_view_from_the_menu_opens_it() {
     let (_directory, root) = fixture();
     let mut app = navigator(&root);
     let mut actions: Vec<Action> = vec![key("f10").into()];
-    actions.extend(typed("mq"));
+    actions.extend(typed("pk"));
     run_app(&mut app, actions).unwrap();
     let quick = manager(&app).quick;
     assert!(app.context.tree.geometry(quick).visible.get());
@@ -4879,7 +4880,9 @@ fn main_menu(app: &Application<Navigator>) -> &MainMenu {
 fn menu_entry(tree: &Tree, menu: WidgetId, captions: &[&str]) -> WidgetId {
     let mut node = menu;
     for caption in captions {
-        node = sub_menu::entries(tree, node)
+        // A bar's entries with the active window's spliced in; a submenu's
+        // own.
+        node = MenuBar::entries(tree, node)
             .into_iter()
             .find(|&entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0 == *caption)
             .unwrap_or_else(|| panic!("no entry {caption}"));
@@ -4892,7 +4895,7 @@ fn the_menu_is_dos_navigators_own() {
     let (_directory, root) = fixture();
     let app = navigator(&root);
     let tree = &app.context.tree;
-    let bar: Vec<String> = sub_menu::entries(tree, shell(&app).menu)
+    let bar: Vec<String> = MenuBar::entries(tree, shell(&app).menu)
         .into_iter()
         .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
         .collect();
@@ -5100,7 +5103,6 @@ fn every_menu_has_an_id_a_plugin_can_reach_it_by() {
         menu.file_edit,
         menu.disk,
         menu.utilities,
-        menu.panel,
         menu.manager,
         menu.options,
         menu.options_configuration,
@@ -5111,6 +5113,12 @@ fn every_menu_has_an_id_a_plugin_can_reach_it_by() {
     let (file, file_view) = (menu.file, menu.file_view);
     let tree = &mut app.context.tree;
     assert!(ids.iter().all(|&id| tree.get::<SubMenu>(id).is_some()));
+    // Panel is the file manager's own, reached through the window -- and the
+    // main menu has no `panel` field, which the compiler holds.
+    let manager = shell(&app).manager;
+    let tree = &mut app.context.tree;
+    let panel_menu = tree.get::<Manager>(manager).unwrap().panel_menu;
+    assert!(tree.get::<SubMenu>(panel_menu).is_some());
     assert_eq!(tree.parent(file_view), Some(file));
     // And the one-line way in for a plugin.
     sub_menu::add_item(
@@ -5605,7 +5613,7 @@ fn the_tree_menu_entry_is_ctrl_t_and_is_enabled() {
             let tree = &context.tree;
             let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
             let left = tree.get::<Manager>(shell.manager).unwrap().left;
-            let item = menu_entry(tree, shell.menu, &["Manager", "Directory tree"]);
+            let item = menu_entry(tree, shell.menu, &["Panel", "Directory tree"]);
             let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
             probe.lock().unwrap().push((
                 key_caption(tree, item, Some(left)),
@@ -8449,4 +8457,145 @@ fn an_ordinary_user_s_titles_are_the_theme_s() {
         title_colors(&tree.geometry(shell(&app).manager), &[]).1,
         ROOT_TITLE.1
     );
+}
+
+// -- Panel is the file manager's own menu ---------------------------------------
+
+/// What the main menu bar shows, the active window's menus spliced in.
+fn bar_captions(tree: &Tree) -> Vec<String> {
+    let menu = tree.get::<Shell>(tree.root().unwrap()).unwrap().menu;
+    MenuBar::entries(tree, menu)
+        .into_iter()
+        .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+        .collect()
+}
+
+#[test]
+fn panel_is_on_the_bar_only_while_a_file_manager_is_active() {
+    let (_directory, root) = fixture();
+    fs::write(root.join("note.txt"), "hello\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let bar = |seen: &Arc<Mutex<Vec<Vec<String>>>>| {
+        let seen = seen.clone();
+        Action::call(move |context| seen.lock().unwrap().push(bar_captions(&context.tree)))
+    };
+    let enabled = Arc::new(Mutex::new(None));
+    let new_enabled = enabled.clone();
+    run_app(
+        &mut app,
+        vec![
+            bar(&seen),
+            key("end").into(),
+            key("f3").into(), // a viewer
+            Action::call(|_| {}),
+            bar(&seen),
+            key("escape").into(),
+            Action::call(|_| {}),
+            Action::call(|context| {
+                let tree = &mut context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let (desktop, manager) = (shell.desktop, shell.manager);
+                Desktop::with(tree, desktop, |on, tree| {
+                    on.close_window(desktop, tree, manager)
+                });
+            }),
+            Action::call(|_| {}),
+            bar(&seen), // an empty desktop
+            Action::call(move |context| {
+                let tree = &context.tree;
+                *new_enabled.lock().unwrap() =
+                    Some(tree.command_enabled_from(&crate::commands::NewManager, tree.focused()));
+            }),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        seen[0],
+        names(&[
+            "≡",
+            "File",
+            "Disk",
+            "Utilities",
+            "Panel",
+            "Manager",
+            "Options",
+            "Window"
+        ])
+    );
+    assert_eq!(
+        seen[1],
+        names(&[
+            "≡",
+            "File",
+            "View",
+            "Disk",
+            "Utilities",
+            "Manager",
+            "Options",
+            "Window"
+        ])
+    );
+    assert_eq!(
+        seen[2],
+        names(&[
+            "≡",
+            "File",
+            "Disk",
+            "Utilities",
+            "Manager",
+            "Options",
+            "Window"
+        ])
+    );
+    assert_eq!(*enabled.lock().unwrap(), Some(true));
+}
+
+#[test]
+fn the_panel_menu_holds_the_tree_info_and_quick_view_and_manager_does_not() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = seen.clone();
+    let tree_shown = Arc::new(Mutex::new(false));
+    let shown = tree_shown.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let menu = tree.get::<Shell>(tree.root().unwrap()).unwrap().menu;
+                let names = |caption: &str| -> Vec<String> {
+                    sub_menu::entries(tree, menu_entry(tree, menu, &[caption]))
+                        .into_iter()
+                        .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+                        .collect()
+                };
+                look.lock()
+                    .unwrap()
+                    .extend([names("Panel"), names("Manager")]);
+            }),
+            alt_letter('p').into(),
+            letter_key('y').into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let manager = tree.get::<Shell>(tree.root().unwrap()).unwrap().manager;
+                let directory_tree = tree.get::<Manager>(manager).unwrap().directory_tree;
+                *shown.lock().unwrap() = tree.geometry(directory_tree).visible.get();
+            }),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    let (panel, manager) = (&seen[0], &seen[1]);
+    for caption in ["Directory tree", "Info", "Quick view"] {
+        assert!(panel.iter().any(|name| name == caption), "{caption}");
+        assert!(!manager.iter().any(|name| name == caption), "{caption}");
+    }
+    assert_eq!(manager[0], "New");
+    // Alt+P, then the entry's letter: the menu runs Ctrl+T's command.
+    assert!(*tree_shown.lock().unwrap());
 }
