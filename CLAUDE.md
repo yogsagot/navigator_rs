@@ -879,6 +879,25 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   caller without a mark passes `' '` (Python's default). `xml`/`nml` moved to `nf-fa-code` U+F121, out of the
   `nf-mdi` range Nerd Fonts 3 dropped, which a test now refuses for every glyph (`every_icon`). On the pty, with
   `NAVKIT_GLYPHS=nerd` on a fixture of every type, both sides draw the same codepoints.
+- Show/hide hidden files (Python's `ba928bd14`): **Ctrl+H** is nav's `ToggleHidden` ("Hidden"; Manager's `keys:`
+  block, Panel > Show/hide hidden files, *Directory Branch* giving up its caption), per panel: `Panel::show_hidden`
+  (`Reactive<bool>`, true), `read_directory(path, show_hidden)` and `Panel::toggle_hidden` (a `keep` re-read, so the
+  cursor stays and a hidden tag goes with the rescan's intersection). navkit: **`Widget::checks(id, tree, command)
+  -> Option<bool>`** (asked down `base()`), `Tree::command_checked`/`command_checked_from` (the target's answer;
+  `None` when disabled or lifted), `Hooks::checks` through `ApplicationCommands::checks`; navml's `MenuBox::checked`
+  ticks an entry at column 2 (`CHECK` `√`, `CHECK_ASCII` `+`). The `Manager` checks `ToggleHidden` against the
+  active panel. **0x08 is Ctrl+H where Backspace is 0x7F**: `TerminalDevice::erase` (termios `VERASE`, read by
+  `Terminal::start` before raw mode; `FakeState::erase`), `Application::ctrl_h` set from it at start and handed to
+  the input thread's `KeyboardState::ctrl_h`; unknown, 0x08 stays Backspace. On the kitty path (a bare modifier seen)
+  crossterm's Ctrl+H is always Ctrl+H, since Backspace is `CSI 127u` there -- where Python tells them apart by bytes.
+  **A directory node's data is a `Directory { path, hidden }`** (Python's `node.data` plus `node.show_hidden`), read
+  with `directory_tree::path_of`/`directory_of` -- markup included (`ChangeDirDialog`'s `location` line) --
+  handed down by the loader; `directory_node(path, name, hidden)`, `directory_root(hidden)`. `show_path` grafts a
+  dot-directory it passes through (that one only). `DirectoryTree::set_show_hidden` re-reads on a change through a
+  `Clone` **`HiddenSwitch`** (`hidden_switch()`), which the manager's follow effect holds to keep the Ctrl+T tree on
+  the active panel's setting; `ChangeDirDialog::insert_at` and `TreeWindow::insert_at` take `hidden`, which the
+  manager and `Shell::open_tree_window` pass. icons: `HIDDEN_FILE` U+F016 and `HIDDEN_FOLDER` U+F114 for a
+  dot-name with nothing more specific. The pty driver's `hidden` mode sends a raw 0x08 (a pty's erase is 0x7F).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -890,7 +909,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `f4318a008` "Glyphs for special file types". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `ba928bd14` "Show/hide hidden files". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -899,7 +918,7 @@ screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tes
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); the other themes keep their unmarked [86] and [165], as Python's.
-Next: `ba928bd14` "Show/hide hidden files".
+Next: `89f9a3479` "Backspace to go up".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

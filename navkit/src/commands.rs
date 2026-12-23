@@ -292,6 +292,9 @@ pub struct ApplicationCommands {
     pub handles: BTreeSet<EventType>,
     /// The application's veto; asked only when it is the nearest handler.
     pub enables: fn(&Tree, &dyn Command) -> bool,
+    /// Whether a toggle the application runs is on; see
+    /// [`crate::Tree::command_checked`].
+    pub checks: fn(&Tree, &dyn Command) -> Option<bool>,
 }
 
 impl Default for ApplicationCommands {
@@ -300,6 +303,7 @@ impl Default for ApplicationCommands {
             keys: KeyTable::new(),
             handles: BTreeSet::new(),
             enables: |_, _| true,
+            checks: |_, _| None,
         }
     }
 }

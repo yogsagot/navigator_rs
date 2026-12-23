@@ -17,7 +17,7 @@ use navml::widgets::dialog::button::ClickEvent;
 use navml::widgets::dialog::dialog::{Answer, Dialog};
 use navml::widgets::dialog::tree_view::{ChosenEvent, TreeView};
 
-use crate::widgets::directory_tree::directory_tree::{directory_root, show_path};
+use crate::widgets::directory_tree::directory_tree::{directory_root, path_of, show_path};
 use crate::widgets::manager::manager::cannot_make_directory;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 
@@ -34,6 +34,8 @@ pub use change_dir_dialog_nml::{ChangeDirDialogEvents, ChangeDirDialogMarkup};
 /// *Choose Directory*: a tree of the filesystem, opened on a start directory.
 pub struct ChangeDirDialog {
     pub markup: ChangeDirDialogMarkup,
+    /// The panel's `show_hidden`: whether dot-directories are listed.
+    hidden: bool,
 }
 
 impl std::ops::Deref for ChangeDirDialog {
@@ -50,18 +52,21 @@ impl ChangeDirDialog {
     #[allow(dead_code)]
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
         let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        ChangeDirDialog::insert_at(tree, frame, &start)
+        ChangeDirDialog::insert_at(tree, frame, &start, true)
     }
 
-    /// Opened on `start`: Python's `ChangeDirDialog(start=..)`.
-    pub fn insert_at(tree: &mut Tree, frame: Frame, start: &Path) -> WidgetId {
+    /// Opened on `start`: Python's `ChangeDirDialog(start=.., hidden=..)`.
+    /// `hidden` is the panel's `show_hidden`: whether dot-directories are
+    /// listed.
+    pub fn insert_at(tree: &mut Tree, frame: Frame, start: &Path, hidden: bool) -> WidgetId {
         let id = tree.insert_building(frame, ChangeDirDialog::build);
-        let view = tree
-            .get::<ChangeDirDialog>(id)
-            .expect("a ChangeDirDialog")
-            .directory_tree;
+        let dialog = tree
+            .get_mut::<ChangeDirDialog>(id)
+            .expect("a ChangeDirDialog");
+        dialog.hidden = hidden;
+        let view = dialog.directory_tree;
         let tree_view = tree.get::<TreeView>(view).expect("a TreeView");
-        tree_view.root.set(Some(directory_root()));
+        tree_view.root.set(Some(directory_root(hidden)));
         show_path(tree_view.cells(), start);
         id
     }
@@ -76,13 +81,16 @@ impl ChangeDirDialog {
             .get::<TreeView>(markup.directory_tree)
             .expect("a TreeView")
             .selected_node;
-        markup.base.set_accept(move || {
-            match selected.get().and_then(|node| node.data::<PathBuf>()) {
+        markup.base.set_accept(
+            move || match selected.get().and_then(|node| path_of(&node)) {
                 Some(path) => Answer::of(path),
                 None => Answer::CANCEL,
-            }
-        });
-        ChangeDirDialog { markup }
+            },
+        );
+        ChangeDirDialog {
+            markup,
+            hidden: true,
+        }
     }
 
     /// This dialog's own buttons, which the tab order puts after the tree.
@@ -132,7 +140,7 @@ impl ChangeDirDialogEvents for ChangeDirDialog {
         let here = self.accept();
         let view = self.directory_tree;
         let cells = tree.get::<TreeView>(view).expect("a TreeView").cells();
-        cells.root.set(Some(directory_root()));
+        cells.root.set(Some(directory_root(self.hidden)));
         if let Some(here) = here {
             show_path(cells, &here);
         }
@@ -149,7 +157,12 @@ impl ChangeDirDialogEvents for ChangeDirDialog {
         // Started, not awaited: the MkDir dialog needs the loop this
         // handler holds.
         if let (Some(waker), Some(base)) = (tree.waker(), self.accept()) {
-            let _ = tree.spawn(make_directory(waker, self.directory_tree, base));
+            let _ = tree.spawn(make_directory(
+                waker,
+                self.directory_tree,
+                base,
+                self.hidden,
+            ));
         }
         true
     }
@@ -160,7 +173,7 @@ impl ChangeDirDialogEvents for ChangeDirDialog {
 ///
 /// As the tree's own `MkDirectory` did: the new directory is made where the
 /// tree points, not where any panel is.
-async fn make_directory(waker: Waker, view: WidgetId, base: PathBuf) {
+async fn make_directory(waker: Waker, view: WidgetId, base: PathBuf, hidden: bool) {
     let Ok(answer) =
         Dialog::execute(&waker, |tree| MkdirDialog::insert(tree, Frame::default())).await
     else {
@@ -180,7 +193,7 @@ async fn make_directory(waker: Waker, view: WidgetId, base: PathBuf) {
             return;
         };
         let cells = tree_view.cells();
-        cells.root.set(Some(directory_root()));
+        cells.root.set(Some(directory_root(hidden)));
         show_path(cells, &made);
         tree.focus(view);
     });

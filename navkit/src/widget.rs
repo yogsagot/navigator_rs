@@ -1201,6 +1201,17 @@ pub trait Widget: Any {
         true
     }
 
+    /// Whether `command` is a toggle that is on (`Some(true)`) or off
+    /// (`Some(false)`) here, or `None` for a command that toggles nothing.
+    /// Asked of the same widget [`Widget::enables`] is -- see
+    /// [`Tree::command_checked`] -- and a menu ticks the entry that is on.
+    /// Read it from reactive state, as `enables` is read.  Asked down
+    /// [`Widget::base`], the first level with an answer giving it, as a
+    /// Python subclass inherits its base's unless it overrides it.
+    fn checks(&self, _id: WidgetId, _tree: &Tree, _command: &dyn Command) -> Option<bool> {
+        None
+    }
+
     /// The names this widget paints as `::part`s, its public styling surface
     /// beside the properties it declares.  Read through
     /// [`crate::stylesheet::parts_of`], which adds what [`Widget::base`]
@@ -2422,6 +2433,36 @@ impl Tree {
             .iter()
             .any(|handled| handled.type_id == kind);
         (handles && (application.enables)(self, command)).then_some(Target::Application)
+    }
+
+    /// Whether `command` is a toggle that is on now, off now, or neither
+    /// (`None`): asked of whoever would run it ([`Tree::command_target`]),
+    /// through its [`Widget::checks`] or the application's
+    /// [`crate::Hooks::checks`].  A disabled command is neither, and so is
+    /// one whose widget is out of the tree while its own method runs.
+    pub fn command_checked(&self, command: &dyn Command) -> Option<bool> {
+        self.command_checked_from(command, None)
+    }
+
+    /// [`Tree::command_checked`] from `start`; see [`Tree::origin_from`].
+    pub fn command_checked_from(
+        &self,
+        command: &dyn Command,
+        start: Option<WidgetId>,
+    ) -> Option<bool> {
+        match self.command_target_from(command, start)? {
+            Target::Application => (self.application_commands.checks)(self, command),
+            Target::Widget(id) => {
+                let mut level: Option<&dyn Widget> = Some(&**self.nodes[id].behaviour.as_ref()?);
+                while let Some(current) = level {
+                    if let Some(answer) = current.checks(id, self, command) {
+                        return Some(answer);
+                    }
+                    level = current.base();
+                }
+                None
+            }
+        }
     }
 
     /// Whether asking for `command` now would run it.

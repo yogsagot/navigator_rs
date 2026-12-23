@@ -14,7 +14,7 @@
 //! panel's directory**, every branch above it open, and follows the panel
 //! from then on; what the panel does in return is `Manager`'s to say.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -29,28 +29,64 @@ use navml::widgets::dialog::tree_view::{TreeCells, TreeNode, TreeView};
 
 use crate::widgets::char_count;
 
+/// What a directory node carries: its path, and whether dot-directories are
+/// listed below it -- the panel's `show_hidden`, handed down to every node
+/// its loader makes (Python's `node.data` and `node.show_hidden`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directory {
+    pub path: PathBuf,
+    pub hidden: bool,
+}
+
+/// The directory a tree node stands for, if it is one of these.
+pub fn directory_of(node: &TreeNode) -> Option<Directory> {
+    node.data::<Directory>()
+}
+
+/// The path a tree node stands for, if it is a directory node.
+pub fn path_of(node: &TreeNode) -> Option<PathBuf> {
+    directory_of(node).map(|directory| directory.path)
+}
+
+/// Whether a directory called `name` is listed: a dot-directory only if
+/// `hidden`.
+fn listed(name: &str, hidden: bool) -> bool {
+    hidden || !name.starts_with('.')
+}
+
 /// A directory's subdirectories, in the panel's order: by name, case folded.
 fn subdirectories(node: &TreeNode) -> io::Result<Vec<TreeNode>> {
-    let path: PathBuf = node.data().unwrap_or_default();
+    let Some(Directory { path, hidden }) = directory_of(node) else {
+        return Ok(Vec::new());
+    };
     let mut found: Vec<String> = Vec::new();
     for item in fs::read_dir(&path)? {
         let Ok(item) = item else { continue };
+        let name = item.file_name().to_string_lossy().into_owned();
+        if !listed(&name, hidden) {
+            continue;
+        }
         if fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir()) {
-            found.push(item.file_name().to_string_lossy().into_owned());
+            found.push(name);
         }
     }
     found.sort_by_key(|name| name.to_lowercase());
     Ok(found
         .into_iter()
-        .map(|name| directory_node(&path.join(&name), Some(&name)))
+        .map(|name| directory_node(&path.join(&name), Some(&name), hidden))
         .collect())
 }
 
 /// Whether a directory holds any directory: reads only as far as the first.
 fn has_subdirectory(node: &TreeNode) -> io::Result<bool> {
-    let path: PathBuf = node.data().unwrap_or_default();
+    let Some(Directory { path, hidden }) = directory_of(node) else {
+        return Ok(false);
+    };
     for item in fs::read_dir(&path)? {
         let Ok(item) = item else { continue };
+        if !listed(&item.file_name().to_string_lossy(), hidden) {
+            continue;
+        }
         if fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir()) {
             return Ok(true);
         }
@@ -59,23 +95,25 @@ fn has_subdirectory(node: &TreeNode) -> io::Result<bool> {
 }
 
 /// A node for `path`, whose children are read when it is opened.
-pub fn directory_node(path: &Path, name: Option<&str>) -> TreeNode {
+///
+/// `hidden` says whether dot-directories are listed below it, and is handed
+/// down to every node its loader makes -- the panel's `show_hidden`.
+pub fn directory_node(path: &Path, name: Option<&str>, hidden: bool) -> TreeNode {
     let name = name.map_or_else(|| path.display().to_string(), str::to_string);
     TreeNode::lazy(
         &name,
         Rc::new(subdirectories),
         Some(Rc::new(has_subdirectory)),
     )
-    .with_data(path.to_path_buf())
+    .with_data(Directory {
+        path: path.to_path_buf(),
+        hidden,
+    })
 }
 
-/// How many files `path` holds directly, and their bytes together.
-///
-/// What `TDirRec` carried as `NumFiles` and `Size`: files only, and only this
-/// directory's own -- not its subdirectories'.
 /// The filesystem from `/`, its first level open and nothing yet read below.
-pub fn directory_root() -> TreeNode {
-    let root = directory_node(Path::new("/"), Some("/"));
+pub fn directory_root(hidden: bool) -> TreeNode {
+    let root = directory_node(Path::new("/"), Some("/"), hidden);
     root.set_expanded(true);
     root
 }
@@ -83,13 +121,52 @@ pub fn directory_root() -> TreeNode {
 /// Put the cursor of the tree whose cells are `cells` on `path`, opening
 /// every branch on the way down.
 ///
+/// **A dot-directory on the way is grafted in** when the tree hides them: a
+/// panel inside `~/.config` with its dot-files hidden still has a tree that
+/// can show where it is.  The graft is that one directory, not its
+/// dot-siblings, and it stays until the branch is read again.
+///
 /// The rows are read first, untracked: a root just assigned has not been
 /// flattened yet, and the effect that would do it runs only after the call.
 pub fn show_path(cells: TreeCells, path: &Path) {
     navkit::reactive::untracked(|| cells.flatten());
-    cells.locate(&parts(&resolved(path)));
+    let Some(mut node) = cells.root.get_untracked() else {
+        return;
+    };
+    let mut names = parts(&resolved(path));
+    if names.first().is_some_and(|first| first == node.name()) {
+        names.remove(0);
+    }
+    for name in names {
+        let children = node.children();
+        let child = match children.iter().find(|child| child.name() == name) {
+            Some(child) => child.clone(),
+            None => {
+                let Some(Directory { path, hidden }) = directory_of(&node) else {
+                    break;
+                };
+                let target = path.join(&name);
+                if listed(&name, hidden) || !target.is_dir() {
+                    break;
+                }
+                let child = directory_node(&target, Some(&name), hidden);
+                let mut grafted = children;
+                grafted.push(child.clone());
+                grafted.sort_by_key(|child| child.name().to_lowercase());
+                node.set_children(grafted);
+                cells.refresh();
+                child
+            }
+        };
+        node = child;
+    }
+    cells.select(&node);
 }
 
+/// How many files `path` holds directly, and their bytes together.
+///
+/// What `TDirRec` carried as `NumFiles` and `Size`: files only, and only this
+/// directory's own -- not its subdirectories'.
 pub fn count_files(path: &Path) -> (u64, u64) {
     let (mut files, mut size) = (0, 0);
     let Ok(scan) = fs::read_dir(path) else {
@@ -157,9 +234,51 @@ pub struct DirectoryTree {
     pub view: TreeView,
     /// The path of the node under the cursor.
     pub selected_path: Computed<Option<PathBuf>>,
-    /// `count_files` per path, cleared by [`DirectoryTree::reload`]: counting
-    /// runs when the cursor stops on a directory, not on every repaint.
-    counts: RefCell<HashMap<PathBuf, (u64, u64)>>,
+    /// Whether dot-directories are listed, and what re-reads the tree when
+    /// that changes: see [`HiddenSwitch`].
+    switch: HiddenSwitch,
+}
+
+/// A directory tree's `show_hidden`, as a handle an effect can hold: the
+/// manager's tree follows the active panel's setting from an effect, which
+/// has no tree to borrow the widget from.  Every field is shared with the
+/// widget it came from.
+#[derive(Clone)]
+pub struct HiddenSwitch {
+    cells: TreeCells,
+    selected_path: Computed<Option<PathBuf>>,
+    /// Whether dot-directories are listed -- the panel's `show_hidden`,
+    /// which whoever puts the tree up hands it through
+    /// [`DirectoryTree::set_show_hidden`].
+    shown: Rc<Cell<bool>>,
+    /// `count_files` per path, cleared by a re-read: counting runs when the
+    /// cursor stops on a directory, not on every repaint.
+    counts: Rc<RefCell<HashMap<PathBuf, (u64, u64)>>>,
+}
+
+impl HiddenSwitch {
+    /// Whether dot-directories are listed.
+    pub fn get(&self) -> bool {
+        self.shown.get()
+    }
+
+    /// List dot-directories or not, re-reading the tree if that changes it.
+    pub fn set(&self, shown: bool) {
+        if shown != self.shown.get() {
+            self.shown.set(shown);
+            self.reload();
+        }
+    }
+
+    /// Read the tree again: `Reread`, keeping the cursor where it was.
+    pub fn reload(&self) {
+        let here = self.selected_path.get_untracked();
+        self.counts.borrow_mut().clear();
+        self.cells.root.set(Some(directory_root(self.shown.get())));
+        if let Some(here) = here {
+            show_path(self.cells, &here);
+        }
+    }
 }
 
 impl std::ops::Deref for DirectoryTree {
@@ -180,7 +299,7 @@ impl DirectoryTree {
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> DirectoryTree {
         let view = TreeView::build(tree, id, geometry);
-        view.root.set(Some(directory_root()));
+        view.root.set(Some(directory_root(true)));
         // The listing rows, less the two the info band takes.
         let (header, inset) = (view.list.header, view.list.inset);
         view.list.rows.bind(move || {
@@ -189,12 +308,18 @@ impl DirectoryTree {
         });
         let selected_node = view.selected_node;
         let selected_path =
-            Computed::new(move || selected_node.get().and_then(|node| node.data::<PathBuf>()))
+            Computed::new(move || selected_node.get().and_then(|node| path_of(&node)))
                 .named("DirectoryTree.selected_path");
+        let switch = HiddenSwitch {
+            cells: view.cells(),
+            selected_path,
+            shown: Rc::new(Cell::new(true)),
+            counts: Rc::new(RefCell::new(HashMap::new())),
+        };
         DirectoryTree {
             view,
             selected_path,
-            counts: RefCell::new(HashMap::new()),
+            switch,
         }
     }
 
@@ -211,12 +336,23 @@ impl DirectoryTree {
 
     /// Read the tree again: `Reread`, keeping the cursor where it was.
     pub fn reload(&self) {
-        let here = self.selected_path.get_untracked();
-        self.counts.borrow_mut().clear();
-        self.view.root.set(Some(directory_root()));
-        if let Some(here) = here {
-            self.show(&here);
-        }
+        self.switch.reload();
+    }
+
+    /// Whether dot-directories are listed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn show_hidden(&self) -> bool {
+        self.switch.get()
+    }
+
+    /// List dot-directories or not, re-reading the tree if that changes it.
+    pub fn set_show_hidden(&self, shown: bool) {
+        self.switch.set(shown);
+    }
+
+    /// The switch, for an effect to hold.
+    pub fn hidden_switch(&self) -> HiddenSwitch {
+        self.switch.clone()
     }
 }
 
@@ -258,6 +394,7 @@ impl Widget for DirectoryTree {
             return;
         }
         let (files, size) = *self
+            .switch
             .counts
             .borrow_mut()
             .entry(path.clone())

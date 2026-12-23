@@ -37,6 +37,7 @@ use crate::widgets::command_line::command_line::HISTORY_ID;
 use crate::widgets::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::console::Console;
 use crate::widgets::console::console::Asked;
+use crate::widgets::directory_tree::directory_tree::path_of;
 use crate::widgets::edit_window::FileSaved;
 use crate::widgets::manager::Manager;
 use crate::widgets::panel::{DirEntry, ExecuteFile, Panel};
@@ -889,11 +890,21 @@ impl Shell {
     /// Disk > Directory tree: a tree window, opened on the active panel's
     /// directory -- or the working directory, with the file manager closed.
     pub fn open_tree_window(&self, tree: &mut Tree) {
-        let start = match self.active_manager(tree) {
-            Some(manager) => Shell::active_path(tree, manager),
-            None => Shell::working_directory(),
+        let (start, hidden) = match self.active_manager(tree) {
+            Some(manager) => {
+                let panel = tree
+                    .get::<Manager>(manager)
+                    .expect("a Manager")
+                    .active_panel
+                    .get();
+                let hidden = tree
+                    .get::<Panel>(panel)
+                    .is_none_or(|panel| panel.show_hidden.get());
+                (Shell::active_path(tree, manager), hidden)
+            }
+            None => (Shell::working_directory(), true),
         };
-        let window = TreeWindow::insert_at(tree, Frame::default(), &start);
+        let window = TreeWindow::insert_at(tree, Frame::default(), &start, hidden);
         let desktop = self.desktop;
         Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
     }
@@ -909,7 +920,7 @@ impl Shell {
         let Some(manager) = self.active_manager(tree) else {
             return false;
         };
-        let Some(path) = event.node.data::<PathBuf>() else {
+        let Some(path) = path_of(&event.node) else {
             return false;
         };
         let panel = tree

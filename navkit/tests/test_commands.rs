@@ -563,3 +563,39 @@ fn a_binding_is_its_command() {
     );
     assert_eq!(bound.title(), "Jump");
 }
+
+/// A toggle: on or off as its cell says, while its `allow` lets it run.
+struct Checker {
+    on: Reactive<bool>,
+    allow: Reactive<bool>,
+}
+
+impl Widget for Checker {
+    fn handles(&self) -> Vec<EventType> {
+        vec![EventType::of::<Save>(), EventType::of::<Close>()]
+    }
+
+    fn enables(&self, _id: WidgetId, _tree: &Tree, _command: &dyn Command) -> bool {
+        self.allow.get()
+    }
+
+    fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
+        (command as &dyn Any).is::<Save>().then(|| self.on.get())
+    }
+}
+
+#[test]
+fn whether_a_command_is_on_is_asked_of_the_widget_that_would_run_it() {
+    let (on, allow) = (Reactive::new(true), Reactive::new(true));
+    let (tree, _root, _toggle) = tree_of(Table(Vec::new()), Checker { on, allow });
+    assert_eq!(tree.command_checked(&Save), Some(true));
+    on.set(false);
+    assert_eq!(tree.command_checked(&Save), Some(false));
+    // Handled, but toggles nothing.
+    assert_eq!(tree.command_checked(&Close), None);
+    // Handled by nobody: disabled.
+    assert_eq!(tree.command_checked(&Jump { to: 1 }), None);
+    // Disabled is neither on nor off.
+    allow.set(false);
+    assert_eq!(tree.command_checked(&Save), None);
+}

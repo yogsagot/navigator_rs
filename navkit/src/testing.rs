@@ -33,6 +33,8 @@ pub struct FakeState {
     /// What was copied, as `(text, primary)`, and which reads were asked for.
     pub clipboard: Vec<(String, bool)>,
     pub clipboard_queries: Vec<bool>,
+    /// What [`TerminalDevice::erase`] answers.
+    pub erase: Option<u8>,
     pending: String,
 }
 
@@ -47,6 +49,7 @@ impl Default for FakeState {
             title: None,
             clipboard: Vec::new(),
             clipboard_queries: Vec::new(),
+            erase: None,
             pending: String::new(),
         }
     }
@@ -104,6 +107,10 @@ impl TerminalDevice for FakeTerminal {
 
     fn info(&self) -> TerminalInfo {
         self.state().info
+    }
+
+    fn erase(&self) -> Option<u8> {
+        self.state().erase
     }
 
     fn start(&mut self) {

@@ -46,19 +46,21 @@ impl TreeWindow {
     #[allow(dead_code)]
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
         let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        TreeWindow::insert_at(tree, frame, &start)
+        TreeWindow::insert_at(tree, frame, &start, true)
     }
 
-    /// Opened on `start`: Python's `TreeWindow(start=..)`.
-    pub fn insert_at(tree: &mut Tree, frame: Frame, start: &Path) -> WidgetId {
+    /// Opened on `start`: Python's `TreeWindow(start=.., hidden=..)`.
+    /// `hidden` is the panel's `show_hidden`: whether dot-directories are
+    /// listed.
+    pub fn insert_at(tree: &mut Tree, frame: Frame, start: &Path, hidden: bool) -> WidgetId {
         let id = tree.insert_building(frame, TreeWindow::build);
         let view = tree
             .get::<TreeWindow>(id)
             .expect("a TreeWindow")
             .directory_tree;
-        tree.get::<DirectoryTree>(view)
-            .expect("a DirectoryTree")
-            .show(start);
+        let directory = tree.get::<DirectoryTree>(view).expect("a DirectoryTree");
+        directory.set_show_hidden(hidden);
+        directory.show(start);
         id
     }
 

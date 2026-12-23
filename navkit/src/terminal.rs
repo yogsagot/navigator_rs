@@ -386,6 +386,15 @@ pub trait TerminalDevice {
 
     fn flush(&mut self);
 
+    /// The byte the tty's line discipline erases with -- `stty erase`,
+    /// termios `VERASE` -- as read by [`TerminalDevice::start`] before raw
+    /// mode; `None` before then or without a tty.  It is what the terminal
+    /// sends for Backspace, because a terminal and its tty are set up to
+    /// agree on it, and it is the only place that answer is written down.
+    fn erase(&self) -> Option<u8> {
+        None
+    }
+
     /// Put `text` on the terminal's clipboard, or its primary selection.
     fn set_clipboard(&mut self, text: &str, primary: bool) {
         if self.info().clipboard {
@@ -429,7 +438,19 @@ pub struct Terminal {
     output: Option<Box<dyn Write>>,
     started: bool,
     raw: bool,
+    /// See [`TerminalDevice::erase`].
+    erase: Option<u8>,
     pending: String,
+}
+
+/// `VERASE` of the tty on standard input, or `None` if it has none.
+fn erase_byte() -> Option<u8> {
+    // SAFETY: `tcgetattr` writes into `attributes`, ours, and reads fd 0.
+    unsafe {
+        let mut attributes: libc::termios = std::mem::zeroed();
+        (libc::tcgetattr(libc::STDIN_FILENO, &mut attributes) == 0)
+            .then(|| attributes.c_cc[libc::VERASE])
+    }
 }
 
 impl Terminal {
@@ -453,6 +474,7 @@ impl Terminal {
             output: None,
             started: false,
             raw: false,
+            erase: None,
             pending: String::new(),
         }
     }
@@ -532,6 +554,10 @@ impl TerminalDevice for Terminal {
         self.info
     }
 
+    fn erase(&self) -> Option<u8> {
+        self.erase
+    }
+
     fn start(&mut self) {
         if self.started {
             return;
@@ -544,6 +570,7 @@ impl TerminalDevice for Terminal {
             install_panic_hook();
         }
         if self.is_tty() {
+            self.erase = erase_byte();
             self.raw = crossterm::terminal::enable_raw_mode().is_ok();
         }
         if self.info.alt_screen {
@@ -680,6 +707,15 @@ pub struct KeyboardState {
     pub modifiers: Modifiers,
     /// Whether anything only the kitty protocol sends has arrived.
     is_kitty: bool,
+    /// Whether 0x08 is Ctrl+H rather than Backspace.  A legacy terminal
+    /// sends one byte for Backspace and 0x08 for Ctrl+H, and which byte
+    /// Backspace is depends on the terminal: 0x7F almost everywhere now
+    /// (VTE, xterm, konsole), 0x08 on some.  Unknown, 0x08 stays Backspace,
+    /// as it always was; the application sets this from
+    /// [`TerminalDevice::erase`] once the tty has said.  Only legacy input
+    /// asks: once the kitty protocol has shown itself, Backspace arrives as
+    /// a key of its own and a Ctrl+H is always one.
+    pub ctrl_h: bool,
     /// A clipboard answer arriving: what was held of it, and its text so far.
     reply: Option<ClipboardReply>,
 }
@@ -819,14 +855,22 @@ impl KeyboardState {
             self.is_kitty = true;
         }
         if !self.is_kitty {
-            return from_crossterm(event).into_iter().collect();
+            return key_event_with(key, self.ctrl_h)
+                .map(Event::Key)
+                .into_iter()
+                .collect();
         }
         let mut out = self.hold(self.held_by(&key));
         // A kitty key: a release is its own event, and a press promises one.
-        let press = key_event(ct::KeyEvent {
-            kind: ct::KeyEventKind::Press,
-            ..key
-        });
+        // Under the kitty protocol Backspace is its own key (`CSI 127u`), so
+        // a Ctrl+H is a Ctrl+H whatever the tty's erase byte.
+        let press = key_event_with(
+            ct::KeyEvent {
+                kind: ct::KeyEventKind::Press,
+                ..key
+            },
+            true,
+        );
         if let Some(press) = press {
             out.push(if key.kind == ct::KeyEventKind::Release {
                 Event::KeyRelease(KeyReleaseEvent::of(&press))
@@ -910,6 +954,12 @@ pub fn from_crossterm(event: ct::Event) -> Option<Event> {
 }
 
 fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
+    key_event_with(key, false)
+}
+
+/// [`key_event`], with 0x08 -- crossterm's Ctrl+H -- read as Ctrl+H when
+/// `ctrl_h`, else as Backspace; see [`KeyboardState::ctrl_h`].
+fn key_event_with(key: ct::KeyEvent, ctrl_h: bool) -> Option<KeyEvent> {
     if key.kind == ct::KeyEventKind::Release {
         return None;
     }
@@ -942,7 +992,7 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
             // raw mode BS (0x08) and LF (0x0A) arrive as Ctrl+H and Ctrl+J;
             // navkit reads them as backspace and enter, as the keys send.
             match c {
-                'h' => return Some(named("backspace", None).without_ctrl()),
+                'h' if !ctrl_h => return Some(named("backspace", None).without_ctrl()),
                 'j' => return Some(named("enter", Some('\n')).without_ctrl()),
                 _ => {}
             }

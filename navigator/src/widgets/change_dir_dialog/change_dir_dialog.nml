@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use crate::widgets::directory_tree::directory_tree::path_of;
 use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::static_text::StaticText;
@@ -39,7 +38,7 @@ ChangeDirDialog(Dialog):
         y: 15
         width: 33
         height: 1
-        text: match directory_tree.selected_node.and_then(|node| node.data::<PathBuf>()) { Some(path) => format!(" {}", path.display()), None => String::new() }
+        text: match directory_tree.selected_node.and_then(|node| path_of(&node)) { Some(path) => format!(" {}", path.display()), None => String::new() }
 
     Button:
         id: pick

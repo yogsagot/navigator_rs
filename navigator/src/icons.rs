@@ -22,6 +22,14 @@ pub const FOLDER: char = '\u{E5FF}'; // nf-custom-folder
 pub const PARENT: char = '\u{F062}'; // nf-fa-arrow_up
 pub const FILE: char = '\u{F15B}'; // nf-fa-file
 
+/// A dot-file or dot-directory with nothing more specific to say: the outline
+/// of [`FILE`] and a folder, faint beside the solid ones as a hidden entry
+/// is.  Only the plain cases -- a type mark or a known extension still wins,
+/// so `.config.json` is JSON and a dot-link a link.  Font Awesome 4, at the
+/// same codepoints in Nerd Fonts 2 and 3.
+pub const HIDDEN_FILE: char = '\u{F016}'; // nf-fa-file_o
+pub const HIDDEN_FOLDER: char = '\u{F114}'; // nf-fa-folder_o
+
 /// Extension -> glyph.  Deliberately short: an icon set that guesses at a
 /// hundred extensions is mostly wrong in ways nobody notices, and the ones
 /// below are the kinds a file manager is actually pointed at.  Keys are
@@ -136,16 +144,18 @@ pub fn icon_for(name: &str, is_dir: bool, mark: char) -> char {
     if let Some(glyph) = by_type(mark) {
         return glyph;
     }
+    let hidden = name.starts_with('.');
     if is_dir {
-        return FOLDER;
+        return if hidden { HIDDEN_FOLDER } else { FOLDER };
     }
+    let plain = if hidden { HIDDEN_FILE } else { FILE };
     // No dot at all means no extension, and neither does a leading-dot name
     // like `.gitignore`: its stem is empty, so the whole name would be the
     // "extension" and must not match.
     match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => {
-            by_extension(&extension.to_lowercase()).unwrap_or(FILE)
+            by_extension(&extension.to_lowercase()).unwrap_or(plain)
         }
-        _ => FILE,
+        _ => plain,
     }
 }

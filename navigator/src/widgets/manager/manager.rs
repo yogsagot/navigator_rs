@@ -25,13 +25,13 @@ use tokio::sync::oneshot;
 
 use crate::commands::{
     ChangeDirectory, Edit, InvertSelection, MakeDirectory, QuickView, Rescan, SelectGroup,
-    SwitchPanel, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
-    ViewAsText,
+    SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View,
+    ViewAsHex, ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::command_line::CommandLine;
 use crate::widgets::directory_tree::DirectoryTree;
-use crate::widgets::directory_tree::directory_tree::show_path;
+use crate::widgets::directory_tree::directory_tree::{path_of, show_path};
 use crate::widgets::edit_window::EditWindow;
 use crate::widgets::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::file_window::FileWindow;
@@ -301,6 +301,11 @@ impl Manager {
             if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.cycle_view_mode();
             }
+        } else if event.downcast_ref::<ToggleHidden>().is_some() {
+            // Ctrl+H: the active panel's dot-files, hidden or shown.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.toggle_hidden();
+            }
         } else if event.downcast_ref::<ToggleMark>().is_some() {
             // Insert: tag the active panel's entry and step down.
             if let Some(panel) = tree.get::<Panel>(panel) {
@@ -332,8 +337,9 @@ impl Manager {
         } else if event.downcast_ref::<ChangeDirectory>().is_some() {
             // Started, not awaited, for the reason `MakeDirectory` gives.
             if let Some(waker) = tree.waker() {
-                let path = tree.get::<Panel>(panel).expect("a Panel").path.get();
-                let _ = tree.spawn(change_directory(waker, panel, path));
+                let found = tree.get::<Panel>(panel).expect("a Panel");
+                let (path, hidden) = (found.path.get(), found.show_hidden.get());
+                let _ = tree.spawn(change_directory(waker, panel, path, hidden));
             }
         } else if event.downcast_ref::<MakeDirectory>().is_some() {
             // **Started, not awaited.**  A handler that waits for a dialog
@@ -398,6 +404,12 @@ impl Manager {
             ("shift+kp_minus", unselect(true)),
             ("ctrl+kp_multiply", flip(true)),
         ]
+    }
+
+    /// Whether `panel` lists its dot-files; true for one out of the tree.
+    fn shows_hidden(tree: &Tree, panel: WidgetId) -> bool {
+        tree.get::<Panel>(panel)
+            .is_none_or(|panel| panel.show_hidden.get())
     }
 
     /// Whether the command line of the screen this window is on holds
@@ -486,7 +498,9 @@ impl Manager {
         tree.place_child(self.panels, view, index);
         if view == self.directory_tree {
             let path = Manager::path_of(tree, active).get_untracked();
+            let hidden = Manager::shows_hidden(tree, active);
             if let Some(directory) = tree.get::<DirectoryTree>(view) {
+                directory.set_show_hidden(hidden);
                 directory.show(&path);
             }
         }
@@ -601,6 +615,9 @@ impl Manager {
             .get::<DirectoryTree>(directory)
             .expect("a DirectoryTree");
         let (cells, selected_path) = (view.view.cells(), view.selected_path);
+        let switch = view.hidden_switch();
+        let hidden_of = |panel: WidgetId| tree.get::<Panel>(panel).expect("a Panel").show_hidden;
+        let (left_hidden, right_hidden) = (hidden_of(self.left), hidden_of(self.right));
         let tree_geometry = tree.geometry(directory);
         let (replaces, active, delay) = (self.tree_replaces, self.active_panel, self.locate_delay);
 
@@ -609,8 +626,16 @@ impl Manager {
             if replaces.get().is_none() {
                 return;
             }
-            let path = path_of(active.get()).get();
+            let panel = active.get();
+            let path = path_of(panel).get();
+            let hidden = if panel == left {
+                left_hidden
+            } else {
+                right_hidden
+            }
+            .get();
             untracked(|| {
+                switch.set(hidden);
                 if !DirectoryTree::shows(selected_path.get(), &path) {
                     show_path(cells, &path);
                 }
@@ -730,7 +755,7 @@ impl ManagerEvents for Manager {
         tree: &mut Tree,
         event: &ChosenEvent,
     ) -> bool {
-        if let Some(path) = event.node.data::<PathBuf>() {
+        if let Some(path) = path_of(&event.node) {
             Manager::path_of(tree, self.active_panel.get_untracked()).set(path);
         }
         true
@@ -796,9 +821,9 @@ pub async fn select_group(waker: Waker, panel: WidgetId, select: bool, invert: b
 /// `panel` is the panel that asked, remembered before the dialog takes the
 /// keyboard: while it is up the focus is in the dialog, and which panel was
 /// active is no longer something the focus can say.
-pub async fn change_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
+pub async fn change_directory(waker: Waker, panel: WidgetId, path: PathBuf, hidden: bool) {
     let Ok(answer) = Dialog::execute(&waker, move |tree| {
-        ChangeDirDialog::insert_at(tree, Frame::default(), &path)
+        ChangeDirDialog::insert_at(tree, Frame::default(), &path, hidden)
     })
     .await
     else {
@@ -908,6 +933,14 @@ impl Widget for Manager {
         keys
     }
 
+    /// Ctrl+H is ticked in the menu while the active panel shows its
+    /// dot-files.
+    fn checks(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> Option<bool> {
+        (command as &dyn std::any::Any)
+            .is::<ToggleHidden>()
+            .then(|| Manager::shows_hidden(tree, self.active_panel.get()))
+    }
+
     /// Tagging is the active panel's, and not while the tree or the quick
     /// view standing beside it has the keyboard -- those are not a listing.
     /// Asked of a menu too, where neither has it and the panel is meant.
@@ -939,6 +972,7 @@ impl Widget for Manager {
             EventType::of::<MakeDirectory>(),
             EventType::of::<ToggleTree>(),
             EventType::of::<ToggleShowMode>(),
+            EventType::of::<ToggleHidden>(),
             EventType::of::<ToggleMark>(),
             EventType::of::<SelectGroup>(),
             EventType::of::<UnselectGroup>(),

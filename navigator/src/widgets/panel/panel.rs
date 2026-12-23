@@ -373,8 +373,9 @@ fn has_parent(path: &Path) -> bool {
 }
 
 /// Read `path` as a panel lists it: ".." first, then directories, then
-/// files; an error replaces the listing but keeps "..".
-fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
+/// files; an error replaces the listing but keeps "..".  A name starting
+/// with `.` only if `show_hidden`.
+fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<String>) {
     let mut entries = Vec::new();
     let mut error = None;
     if has_parent(path) {
@@ -402,6 +403,9 @@ fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
         Ok(scan) => {
             for item in scan.flatten() {
                 let name = item.file_name().to_string_lossy().into_owned();
+                if !show_hidden && name.starts_with('.') {
+                    continue;
+                }
                 // Follow symbolic links, as os.scandir's stat() does; a
                 // dangling link describes the link itself.
                 let metadata = std::fs::metadata(item.path())
@@ -540,6 +544,9 @@ pub struct Panel {
     /// How the listing is laid out; Ctrl+Y steps through the modes.  Per
     /// panel, as DN's `ShowFlags` were.
     pub view_mode: Reactive<ShowMode>,
+    /// Whether names starting with `.` are listed.  Ctrl+H flips it, per
+    /// panel like `view_mode`; `..` is always listed.
+    pub show_hidden: Reactive<bool>,
     /// The icon gutter's width, as [`Panel::gutter`] says, read reactively.
     pub gutter_width: Computed<i32>,
     /// `(column, x, width)` for every detailed-mode column; see
@@ -646,6 +653,7 @@ impl Panel {
             name_width: Computed::new(move || (geometry.width.get() - 12).max(1))
                 .named("Panel.name_width"),
             view_mode,
+            show_hidden: Reactive::new(true).named("Panel.show_hidden"),
             gutter_width,
             detail_columns: detail,
             list_columns: listed,
@@ -661,11 +669,13 @@ impl Panel {
     /// Re-read the directory, whenever the path or the token changes.
     fn rescan(&self) -> impl Fn() + 'static {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
+        let show_hidden = self.show_hidden;
         let (keep, listed, marked) = (self.keep.clone(), self.listed.clone(), self.marked);
         let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
         move || {
             reload_token.get(); // read for the dependency; this is what Ctrl+R moves
-            let (listing, problem) = path.with(|path| read_directory(path));
+            let shown = show_hidden.get();
+            let (listing, problem) = path.with(|path| read_directory(path, shown));
             // Peeked, not read: the rescan must not depend on the tags, or
             // every Insert would re-read the directory.
             let here = path.get_untracked();
@@ -739,6 +749,23 @@ impl Panel {
             ));
         }
         self.reload_token.update(|token| token + 1);
+    }
+
+    /// Ctrl+H: hide the dot-files, or show them again.
+    ///
+    /// A re-read like [`Panel::reload`]'s, so the cursor stays on its entry,
+    /// or where it was if that entry is the one just hidden.  A tag on a name
+    /// that goes is dropped with it, so nothing unseen stays selected.
+    pub fn toggle_hidden(&self) {
+        if let Some(entry) = self.selected_entry() {
+            *self.keep.borrow_mut() = Some((
+                self.path.get_untracked(),
+                entry.name,
+                self.cursor.get_untracked(),
+                self.scroll.get_untracked(),
+            ));
+        }
+        self.show_hidden.update(|shown| !shown);
     }
 
     /// Descend into the selected directory.

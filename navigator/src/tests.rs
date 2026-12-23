@@ -59,7 +59,9 @@ use crate::widgets::clock::Clock;
 use crate::widgets::command_line::CommandLine;
 use crate::widgets::console::Console;
 use crate::widgets::directory_tree::DirectoryTree;
-use crate::widgets::directory_tree::directory_tree::{count_files, files_line};
+use crate::widgets::directory_tree::directory_tree::{
+    count_files, directory_node, files_line, path_of, show_path,
+};
 use crate::widgets::edit_window::EditWindow;
 use crate::widgets::file_viewer::ViewMode;
 use crate::widgets::file_window::FileWindow;
@@ -1212,6 +1214,116 @@ fn ctrl_y_changes_only_the_active_panel() {
     run_app(&mut app, vec![ctrl_y.into()]).unwrap();
     assert_eq!(left(&app).view_mode.get(), ShowMode::Detailed);
     assert_eq!(right(&app).view_mode.get(), ShowMode::Simple);
+}
+
+// -- dot-files (Ctrl+H) ---------------------------------------------------------
+
+#[test]
+fn ctrl_h_hides_and_shows_the_dot_files() {
+    let (_directory, root) = fixture();
+    fs::write(root.join(".hidden"), "h").unwrap();
+    fs::create_dir(root.join(".config")).unwrap();
+    let (panel, _) = panel(&root);
+    let dotted = |panel: &Panel| {
+        let listed = names(panel);
+        [".hidden", ".config"]
+            .iter()
+            .all(|name| listed.iter().any(|listed| listed == name))
+    };
+    assert!(dotted(&panel));
+    panel.toggle_hidden();
+    settle();
+    assert!(!panel.show_hidden.get());
+    let listed = names(&panel);
+    assert_eq!(listed[0], "..");
+    assert!(
+        !listed
+            .iter()
+            .any(|name| name.starts_with('.') && name != ".."),
+        "{listed:?}"
+    );
+    panel.toggle_hidden();
+    settle();
+    assert!(dotted(&panel));
+}
+
+#[test]
+fn ctrl_h_keeps_the_cursor_and_drops_hidden_tags() {
+    let (_directory, root) = fixture();
+    fs::write(root.join(".hidden"), "h").unwrap();
+    let (panel, _) = panel(&root);
+    let index = |name: &str| names(&panel).iter().position(|n| n == name).unwrap() as i32;
+    panel.cursor.set(index(".hidden"));
+    settle();
+    panel.toggle_mark();
+    panel.cursor.set(index("two.txt"));
+    settle();
+    assert_eq!(marked(&panel), set_of(&[".hidden"]));
+    panel.toggle_hidden();
+    settle();
+    assert_eq!(selected(&panel), "two.txt");
+    assert_eq!(marked(&panel), BTreeSet::new());
+}
+
+#[test]
+fn ctrl_h_changes_only_the_active_panel() {
+    let (_directory, root) = fixture();
+    fs::write(root.join(".hidden"), "h").unwrap();
+    let mut app = navigator(&root);
+    run_app(&mut app, vec![ctrl("h").into()]).unwrap();
+    assert!(!names(left(&app)).contains(&".hidden".to_string()));
+    assert!(names(right(&app)).contains(&".hidden".to_string()));
+}
+
+#[test]
+fn the_panel_menu_carries_ctrl_h() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Panel", "Show/hide hidden files"]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe.lock().unwrap().push((
+                key_caption(tree, item, Some(left)),
+                tree.command_enabled_from(command, Some(left)),
+            ));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("Ctrl-H".to_string(), true)]);
+}
+
+#[test]
+fn the_menu_ticks_ctrl_h_while_the_active_panel_shows_dot_files() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = || {
+        let probe = seen.clone();
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["Panel", "Show/hide hidden files"]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe
+                .lock()
+                .unwrap()
+                .push(tree.command_checked_from(command, Some(left)));
+        })
+    };
+    run_app(
+        &mut app,
+        vec![look(), ctrl("h").into(), look(), key("tab").into(), look()],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some(true), Some(false), Some(true)]);
 }
 
 /// The default scheme, with `theme` loaded after it.
@@ -2434,7 +2546,9 @@ fn the_icon_table_reads_a_name() {
         ("main.py", false, extension("py")),
         ("MAIN.PY", false, extension("py")), // extensions fold case
         ("README", false, icons::FILE),
-        (".gitignore", false, icons::FILE), // a leading dot is not an extension
+        (".gitignore", false, icons::HIDDEN_FILE), // a leading dot is not an extension
+        (".config", true, icons::HIDDEN_FOLDER),
+        (".config.json", false, extension("json")), // a known extension wins
         ("archive.tar.gz", false, extension("gz")),
         ("thing.unheardof", false, icons::FILE),
     ];
@@ -2456,6 +2570,9 @@ fn the_type_mark_picks_the_icon() {
         ("src", true, '/', icons::FOLDER),
         ("..", true, '/', icons::PARENT),
         ("main.py", false, ' ', icons::by_extension("py").unwrap()),
+        (".local", true, '~', by_type('~')), // a hidden link is a link
+        (".run", false, '*', by_type('*')),  // a hidden executable runs
+        (".cache", true, '/', icons::HIDDEN_FOLDER),
     ]);
     for (name, is_dir, mark, expected) in cases {
         assert_eq!(
@@ -2538,10 +2655,16 @@ fn no_icon_comes_from_the_range_nerd_fonts_3_removed() {
 
 /// Every glyph the icon tables hold.
 fn every_icon() -> impl Iterator<Item = char> {
-    [icons::FOLDER, icons::PARENT, icons::FILE]
-        .into_iter()
-        .chain(icons::BY_EXTENSION.iter().map(|(_, glyph)| *glyph))
-        .chain(icons::BY_TYPE.iter().map(|(_, glyph)| *glyph))
+    [
+        icons::FOLDER,
+        icons::PARENT,
+        icons::FILE,
+        icons::HIDDEN_FILE,
+        icons::HIDDEN_FOLDER,
+    ]
+    .into_iter()
+    .chain(icons::BY_EXTENSION.iter().map(|(_, glyph)| *glyph))
+    .chain(icons::BY_TYPE.iter().map(|(_, glyph)| *glyph))
 }
 
 /// The gutter is two columns wide and the second is a space by design.
@@ -4498,7 +4621,7 @@ fn chdir_run(places: &Path, actions: Vec<Action>) -> Application<Navigator> {
 fn the_dialog_is_laid_out_as_ttreedialog_lays_it_out() {
     let (_directory, root) = places();
     let mut tree = Tree::new();
-    let id = ChangeDirDialog::insert_at(&mut tree, Frame::default(), &root);
+    let id = ChangeDirDialog::insert_at(&mut tree, Frame::default(), &root, true);
     settle();
     let dialog = tree.get::<ChangeDirDialog>(id).unwrap();
     let modal = dialog.markup.base.modal();
@@ -4541,6 +4664,11 @@ fn the_dialog_is_laid_out_as_ttreedialog_lays_it_out() {
     // Dialog's own bottom row is not this one's.
     assert!(!tree.geometry(dialog.markup.base.row).visible.get());
     assert_eq!(dialog.accept(), Some(root.clone()));
+    // The row under the tree is the path under the cursor.
+    assert_eq!(
+        tree.get::<StaticText>(dialog.location).unwrap().text.get(),
+        format!(" {}", root.display())
+    );
 }
 
 #[test]
@@ -4864,6 +4992,143 @@ fn the_disk_menu_entry_is_enabled() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+// -- dot-directories ---------------------------------------------------------------
+
+/// The names of the children of the node under `view`'s cursor, which must
+/// stand for `path`.
+fn children_of(view: &DirectoryTree, path: &Path) -> Vec<String> {
+    let node = view.selected_node.get().unwrap();
+    assert_eq!(path_of(&node), Some(fs::canonicalize(path).unwrap()));
+    node.children()
+        .iter()
+        .map(|child| child.name().to_string())
+        .collect()
+}
+
+fn child_names(node: &navml::widgets::dialog::tree_view::TreeNode) -> Vec<String> {
+    node.children()
+        .iter()
+        .map(|child| child.name().to_string())
+        .collect()
+}
+
+#[test]
+fn a_directory_node_hides_dot_directories_when_asked() {
+    let (_directory, root) = places();
+    fs::create_dir(root.join(".secret")).unwrap();
+    assert!(child_names(&directory_node(&root, None, true)).contains(&".secret".to_string()));
+    assert!(!child_names(&directory_node(&root, None, false)).contains(&".secret".to_string()));
+    fs::create_dir(root.join("gamma").join(".only")).unwrap();
+    assert!(!directory_node(&root.join("gamma"), None, false).has_children());
+}
+
+#[test]
+fn show_path_grafts_the_dot_directory_it_goes_through() {
+    let (_directory, root) = places();
+    fs::create_dir_all(root.join(".config").join("app")).unwrap();
+    fs::create_dir(root.join(".other")).unwrap();
+    let mut tree = Tree::new();
+    let id = DirectoryTree::insert(&mut tree, Frame::default());
+    tree.set_root(Some(id));
+    tree.layout(id, 40, 20);
+    settle();
+    let view = tree.get::<DirectoryTree>(id).unwrap();
+    view.set_show_hidden(false);
+    assert!(!view.show_hidden());
+    let target = root.join(".config").join("app");
+    show_path(view.view.cells(), &target);
+    settle();
+    let node = view.selected_node.get().unwrap();
+    assert_eq!(path_of(&node), Some(target));
+    let siblings = child_names(&node.parent().unwrap().parent().unwrap());
+    assert!(siblings.contains(&".config".to_string()), "{siblings:?}");
+    assert!(!siblings.contains(&".other".to_string()), "{siblings:?}");
+}
+
+#[test]
+fn ctrl_h_hides_dot_directories_in_the_ctrl_t_tree() {
+    let (_directory, root) = places();
+    fs::create_dir(root.join(".secret")).unwrap();
+    let mut app = navigator(&root);
+    let id = shell(&app).manager;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = || {
+        let (probe, root) = (seen.clone(), root.clone());
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let manager = tree.get::<Manager>(id).unwrap();
+            let view = tree.get::<DirectoryTree>(manager.directory_tree).unwrap();
+            probe.lock().unwrap().push(children_of(view, &root));
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            ctrl("t").into(),
+            key("tab").into(),
+            letter_key('+').into(),
+            look(),
+            ctrl("h").into(),
+            letter_key('+').into(),
+            look(),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains(&".secret".to_string()), "{seen:?}");
+    assert!(!seen[1].contains(&".secret".to_string()), "{seen:?}");
+    assert!(seen[1].contains(&"alpha".to_string()), "{seen:?}");
+}
+
+#[test]
+fn alt_t_and_the_tree_window_take_the_panels_setting() {
+    let (_directory, root) = places();
+    fs::create_dir(root.join(".secret")).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (probe, at) = (seen.clone(), root.clone());
+    let in_dialog = Action::call(move |context| {
+        let tree = &context.tree;
+        let view = tree
+            .get::<TreeView>(change_dir_dialog(tree).directory_tree)
+            .unwrap();
+        let node = view.selected_node.get().unwrap();
+        assert_eq!(path_of(&node), Some(at.clone()));
+        probe.lock().unwrap().push(child_names(&node));
+    });
+    let (probe, at) = (seen.clone(), root.clone());
+    let in_window = Action::call(move |context| {
+        let tree = &context.tree;
+        let window = tree
+            .get::<TreeWindow>(active_window(tree).unwrap())
+            .unwrap();
+        let view = tree.get::<DirectoryTree>(window.directory_tree).unwrap();
+        probe.lock().unwrap().push(children_of(view, &at));
+    });
+    run_app(
+        &mut app,
+        vec![
+            ctrl("h").into(),
+            alt_letter('t').into(),
+            Action::call(|_| {}),
+            letter_key('+').into(),
+            in_dialog,
+            key("escape").into(),
+            Action::call(|context| {
+                let tree = &mut context.tree;
+                let origin = tree.origin().unwrap();
+                tree.emit_soon(origin, OpenTreeWindow);
+            }),
+            Action::call(|_| {}),
+            letter_key('+').into(),
+            in_window,
+        ],
+    )
+    .unwrap();
+    let expected: Vec<String> = ["alpha", "beta", "gamma"].map(String::from).to_vec();
+    assert_eq!(*seen.lock().unwrap(), [expected.clone(), expected]);
 }
 
 // -- Manager > New (Ctrl+F3) ---------------------------------------------------

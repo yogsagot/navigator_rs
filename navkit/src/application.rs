@@ -398,6 +398,15 @@ pub trait Hooks {
     {
         true
     }
+
+    /// Whether a toggle the application runs is on now; see
+    /// [`crate::Widget::checks`].
+    fn checks(tree: &Tree, command: &dyn Command) -> Option<bool>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// What `H` registers on its tree; panics on a key table that cannot mean
@@ -417,6 +426,7 @@ fn application_commands<H: Hooks>() -> ApplicationCommands {
         keys,
         handles: H::handles().into_iter().collect(),
         enables: H::enables,
+        checks: H::checks,
     }
 }
 
@@ -442,9 +452,19 @@ pub struct Application<H: Hooks> {
     modal_changes: u64,
     /// What the click clock counts from.
     started: Instant,
+    /// Whether the input decoder reads 0x08 as Ctrl+H: the terminal said its
+    /// Backspace is 0x7F.  Set by [`Application::run_async`].
+    ctrl_h: bool,
 }
 
 impl<H: Hooks> Application<H> {
+    /// Whether the input decoder reads 0x08 as Ctrl+H, as the terminal's
+    /// erase byte decided when the application started (Python's
+    /// `_parser.ctrl_h`).
+    pub fn ctrl_h(&self) -> bool {
+        self.ctrl_h
+    }
+
     pub fn new(hooks: H) -> Application<H> {
         let (sender, receiver) = unbounded_channel();
         let terminal = Terminal::new(true);
@@ -475,6 +495,7 @@ impl<H: Hooks> Application<H> {
             clicks: ClickTracker::default(),
             modal_changes: 0,
             started: Instant::now(),
+            ctrl_h: false,
         }
     }
 
@@ -684,6 +705,8 @@ impl<H: Hooks> Application<H> {
         self.context.running = true;
         self.context.is_tty = self.terminal.is_tty();
         self.terminal.start();
+        // A Backspace that is 0x7F leaves 0x08 to mean Ctrl+H.
+        self.ctrl_h = self.terminal.erase() == Some(0x7F);
         if let Some(title) = self.title.clone() {
             self.terminal.set_title(&title);
         }
@@ -691,7 +714,7 @@ impl<H: Hooks> Application<H> {
         let input = self
             .terminal
             .is_tty()
-            .then(|| spawn_input_thread(self.context.sender.clone(), stop.clone()));
+            .then(|| spawn_input_thread(self.context.sender.clone(), stop.clone(), self.ctrl_h));
 
         // An effect queued from outside a dispatch -- a timer callback, or a
         // write to something that is not a widget -- has to be able to nudge
@@ -1097,9 +1120,14 @@ async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
 /// Read the tty on a thread of its own -- crossterm's reader blocks -- and
 /// forward what it decodes to the event loop.  The thread stops when `stop`
 /// is set or the tty goes away, which it reports as [`Message::InputClosed`].
-fn spawn_input_thread(sender: UnboundedSender<Message>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+fn spawn_input_thread(
+    sender: UnboundedSender<Message>,
+    stop: Arc<AtomicBool>,
+    ctrl_h: bool,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut keyboard = KeyboardState::default();
+        keyboard.ctrl_h = ctrl_h;
         while !stop.load(Ordering::Relaxed) {
             let event = match crossterm::event::poll(INPUT_POLL_INTERVAL) {
                 Ok(false) => {

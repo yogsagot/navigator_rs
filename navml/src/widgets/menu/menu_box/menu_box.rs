@@ -9,6 +9,10 @@
 //!   selection bar runs from frame to frame; its caption starts at column 3,
 //!   and its key is right-aligned three columns in from the far edge.  A
 //!   submenu gets `►` where the key would go.
+//! * **A toggle that is on is ticked** in the column between the frame and
+//!   the caption -- `√`, or `+` with no Unicode -- which Turbo Vision left
+//!   blank, so a tick costs no width.  Whether it is on is the command's to
+//!   say, through [`navkit::Widget::checks`].
 //! * **Width is the widest entry plus six**, plus the key and two spaces, or
 //!   plus three for a submenu's arrow; never under ten.  Height is one row per
 //!   entry and two for the frame.
@@ -20,7 +24,7 @@
 //! tree, so the box paints from [`Widget::render_in_tree`].
 
 use navkit::commands::{key_for, key_label};
-use navkit::glyphs::{ASCII_SCROLLBAR, DOS_SCROLLBAR, GLYPHS_UNICODE};
+use navkit::glyphs::{ASCII_SCROLLBAR, DOS_SCROLLBAR, GLYPHS_ASCII, GLYPHS_UNICODE};
 use navkit::reactive::Reactive;
 use navkit::widget::Geometry;
 use navkit::{Frame, Style, Surface, Tree, Widget, WidgetId};
@@ -49,6 +53,19 @@ fn length(text: &str) -> i32 {
 }
 
 impl MenuBox {
+    /// What ticks a toggle that is on -- the same character Navigator's
+    /// panel tags a file with.
+    pub const CHECK: char = '√';
+    /// [`MenuBox::CHECK`] where the terminal draws ASCII only.
+    pub const CHECK_ASCII: char = '+';
+
+    /// Whether `entry` is an item whose command is a toggle that is on now.
+    pub fn checked(tree: &Tree, entry: WidgetId, behind: Option<WidgetId>) -> bool {
+        tree.get::<MenuItem>(entry)
+            .and_then(|item| item.command.get())
+            .is_some_and(|command| tree.command_checked_from(command, behind) == Some(true))
+    }
+
     /// An empty box: a frame round no entries.
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
         MenuBox::with(tree, frame, None, None)
@@ -189,6 +206,11 @@ impl Widget for MenuBox {
         } else {
             ASCII_SCROLLBAR[3]
         };
+        let check = if self.geometry.glyphs() > GLYPHS_ASCII {
+            MenuBox::CHECK
+        } else {
+            MenuBox::CHECK_ASCII
+        };
         let frame_line =
             |surface: &mut dyn Surface, y: i32, ends: (char, char), middle: char, style: Style| {
                 surface.draw_text(0, y, &format!(" {}", ends.0), normal, None);
@@ -213,6 +235,9 @@ impl Widget for MenuBox {
             ];
             let row = self.geometry.part_style("item", &[], &states);
             frame_line(surface, y, (vertical, vertical), ' ', row);
+            if MenuBox::checked(tree, entry, self.behind) {
+                surface.draw_text(2, y, &check.to_string(), row, None);
+            }
             let (caption, start, _) = parse_shortcut(&text_of(tree, entry));
             surface.draw_text(3, y, &caption, row, Some((width - 6).max(0)));
             if let Some(start) = start

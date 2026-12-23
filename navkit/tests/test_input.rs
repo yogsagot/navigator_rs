@@ -679,3 +679,72 @@ fn a_bare_plus_is_named_plus_because_a_spec_cannot_spell_it() {
     assert_eq!(event.name(), "plus");
     assert!(event.matches(&["plus"]));
 }
+
+/// Where Backspace is 0x7F, crossterm's Ctrl+H -- the byte 0x08 -- is Ctrl+H.
+#[test]
+fn x08_is_ctrl_h_once_backspace_is_known_to_be_x7f() {
+    let mut state = KeyboardState::default();
+    state.ctrl_h = true;
+    let names: Vec<String> = [
+        CtKey::new(KeyCode::Char('h'), CONTROL),       // \x08
+        CtKey::new(KeyCode::Backspace, NONE),          // \x7f
+        CtKey::new(KeyCode::Char('h'), CONTROL | ALT), // \x1b\x08
+    ]
+    .into_iter()
+    .flat_map(|key| state.translate(CtEvent::Key(key)))
+    .map(|event| match event {
+        Event::Key(key) => key.name(),
+        other => panic!("{other:?}"),
+    })
+    .collect();
+    assert_eq!(names, ["ctrl+h", "backspace", "ctrl+alt+h"]);
+    // Unknown, it stays Backspace, as it always was.
+    state.ctrl_h = false;
+    assert_eq!(
+        state.translate(CtEvent::Key(CtKey::new(KeyCode::Char('h'), CONTROL))),
+        [Event::Key(KeyEvent::new("backspace"))]
+    );
+}
+
+#[test]
+fn the_application_asks_the_terminal_what_backspace_is() {
+    use navkit::Application;
+    use navkit::testing::{FakeTerminal, NoHooks, run_app};
+
+    for (erase, expected) in [(Some(0x7F), true), (Some(0x08), false), (None, false)] {
+        let terminal = FakeTerminal::new(40, 10);
+        terminal.state().erase = erase;
+        let mut app = Application::new(NoHooks).with_terminal(terminal);
+        run_app(&mut app, Vec::new()).unwrap();
+        assert_eq!(app.ctrl_h(), expected, "{erase:?}");
+    }
+}
+
+/// Under the kitty protocol Backspace is its own key, so a Ctrl+H is one
+/// whatever the tty said.
+#[test]
+fn a_kitty_ctrl_h_is_ctrl_h_whatever_the_erase_byte() {
+    let mut state = KeyboardState::default();
+    let ctrl = KeyCode::Modifier(ModifierKeyCode::LeftControl);
+    // CSI 57442;5u, then CSI 104;5u
+    state.translate(kitty(ctrl, CONTROL, PRESS));
+    let keys: Vec<String> = state
+        .translate(kitty(KeyCode::Char('h'), CONTROL, PRESS))
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Key(key) => Some(key.name()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys, ["ctrl+h"]);
+    // CSI 127u
+    let keys: Vec<String> = state
+        .translate(kitty(KeyCode::Backspace, CONTROL, PRESS))
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Key(key) => Some(key.name()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys, ["ctrl+backspace"]);
+}

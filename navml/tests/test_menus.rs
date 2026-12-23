@@ -48,6 +48,9 @@ impl Command for Burn {
 struct Editor {
     saved: i32,
     keys_seen: Vec<String>,
+    /// What [`Widget::checks`] answers for `Save`: Python's test assigns
+    /// the editor a `checks`.
+    save_checked: Option<bool>,
 }
 
 impl Widget for Editor {
@@ -57,6 +60,13 @@ impl Widget for Editor {
 
     fn handles(&self) -> Vec<EventType> {
         vec![EventType::of::<Save>()]
+    }
+
+    fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
+        (command as &dyn std::any::Any)
+            .is::<Save>()
+            .then_some(self.save_checked)
+            .flatten()
     }
 
     fn on_custom_event<'a>(
@@ -274,6 +284,65 @@ fn a_box_paints_frame_captions_keys_and_the_submenu_arrow() {
     assert!(rows[3].trim_end().ends_with("Alt-B │"), "{}", rows[3]);
     assert!(rows[4].ends_with("► │ "), "{}", rows[4]);
     assert_eq!(rows[5], format!(" └{rule}┘ "));
+}
+
+/// The rows of the one open box, as text.
+fn box_rows(tree: &Tree, opened: WidgetId) -> Vec<String> {
+    let frame = tree.frame(opened);
+    let mut buffer = ScreenBuffer::new(40, 12, DEFAULT_STYLE);
+    let mut view = buffer.view(0, 0, 40, 12);
+    tree.render_tree(opened, &mut view);
+    (0..frame.height)
+        .map(|y| {
+            (0..frame.width)
+                .map(|x| {
+                    let text = buffer.get(frame.x + x, frame.y + y).text.clone();
+                    if text.is_empty() {
+                        " ".to_string()
+                    } else {
+                        text.to_string()
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_toggle_that_is_on_is_ticked_left_of_its_caption() {
+    let mut menus = build();
+    let editor = menus.editor;
+    menus
+        .app
+        .context
+        .tree
+        .get_mut::<Editor>(editor)
+        .unwrap()
+        .save_checked = Some(true);
+    MenuBar::open(&mut menus.app.context.tree, menus.bar, 0, true);
+    settle();
+    let tree = menus.tree();
+    let [opened] = boxes(tree)[..] else {
+        panic!("one box");
+    };
+    let rows = box_rows(tree, opened);
+    assert!(rows[1].starts_with(" │√Save"), "{}", rows[1]);
+    // Disabled: neither on nor off.
+    assert!(rows[3].starts_with(" │ Burn"), "{}", rows[3]);
+    let file = menus.entry("File");
+    assert_eq!(
+        MenuBox::measure(tree, file, Some(editor)).0,
+        tree.frame(opened).width
+    );
+    menus
+        .app
+        .context
+        .tree
+        .get_mut::<Editor>(editor)
+        .unwrap()
+        .save_checked = Some(false);
+    let rows = box_rows(menus.tree(), opened);
+    assert!(rows[1].starts_with(" │ Sav"), "{}", rows[1]);
 }
 
 #[test]
