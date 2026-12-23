@@ -1,4 +1,4 @@
-use crate::commands::{About, Calculator, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, InvertSelection, MakeDirectory, MakeLink, NewManager, OpenTreeWindow, Quit, RenameMove, Rescan, SelectGroup, ToggleConsole, ToggleHidden, ToggleTree, UnselectGroup, UserMenu, View, ViewAsHex, ViewAsText};
+use crate::commands::{About, Calculator, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, InvertSelection, MakeDirectory, MakeLink, NewManager, OpenTreeWindow, QuickSearch, QuickView, Quit, RenameMove, Rescan, SelectGroup, ToggleConsole, ToggleHidden, ToggleShowMode, ToggleTree, UnselectGroup, UserMenu, View, ViewAsHex, ViewAsText};
 use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_item::MenuItem;
@@ -254,6 +254,10 @@ MainMenu(MenuBar):
             text: "Sort ~b~y..."
             key: "Alt-B"
         MenuItem:
+            text: "Vie~w~ mode"
+            command: ToggleShowMode
+            key: "Ctrl-Y"
+        MenuItem:
             text: "Show/hide h~i~dden files"
             command: ToggleHidden
             key: "Ctrl-H"
@@ -282,6 +286,10 @@ MainMenu(MenuBar):
             command: ChangeDirectory
             key: "Alt-T"
         MenuItem:
+            text: "Quick s~e~arch"
+            command: QuickSearch
+            key: "Ctrl-S"
+        MenuItem:
             text: "~R~e-read"
             command: Rescan
             key: "Alt-R"
@@ -307,6 +315,7 @@ MainMenu(MenuBar):
             key: "Ctrl-L"
         MenuItem:
             text: "~Q~uick view"
+            command: QuickView
             key: "Ctrl-Q"
         MenuLine:
         MenuItem:

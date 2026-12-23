@@ -1789,6 +1789,82 @@ fn the_panel_menu_carries_ctrl_h() {
 }
 
 #[test]
+fn the_panel_menu_carries_ctrl_y_and_ctrl_s() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            for caption in ["View mode", "Quick search"] {
+                let item = menu_entry(tree, shell.menu, &["Panel", caption]);
+                let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+                probe.lock().unwrap().push((
+                    key_caption(tree, item, Some(left)),
+                    tree.command_enabled_from(command, Some(left)),
+                ));
+            }
+        })],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("Ctrl-Y".to_string(), true), ("Ctrl-S".to_string(), true)]
+    );
+}
+
+#[test]
+fn panel_view_mode_from_the_menu_cycles_the_active_panel() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let mut actions: Vec<Action> = vec![key("f10").into()];
+    actions.extend(typed("pw"));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(left(&app).view_mode.get(), ShowMode::Detailed);
+    assert_eq!(right(&app).view_mode.get(), ShowMode::Simple);
+}
+
+/// Not in Python's tests: the entry gained its command in the same step.
+#[test]
+fn manager_quick_view_from_the_menu_opens_it() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let mut actions: Vec<Action> = vec![key("f10").into()];
+    actions.extend(typed("mq"));
+    run_app(&mut app, actions).unwrap();
+    let quick = manager(&app).quick;
+    assert!(app.context.tree.geometry(quick).visible.get());
+}
+
+/// The bar closes before the command runs, so the panel has the keyboard
+/// back when its search starts, and the search survives to take what follows.
+#[test]
+fn panel_quick_search_from_the_menu_keeps_the_keys_after_it() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    let mut actions: Vec<Action> = vec![key("f10").into()];
+    actions.extend(typed("pe"));
+    actions.extend(typed("tw"));
+    actions.push(Action::call(move |context| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let left = tree.get::<Manager>(shell.manager).unwrap().left;
+        probe
+            .lock()
+            .unwrap()
+            .push(tree.get::<Panel>(left).unwrap().quick_search.get());
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some("tw".to_string())]);
+}
+
+#[test]
 fn the_menu_ticks_ctrl_h_while_the_active_panel_shows_dot_files() {
     let (_directory, root) = fixture();
     let mut app = navigator(&root);
