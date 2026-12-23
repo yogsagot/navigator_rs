@@ -1,4 +1,4 @@
-use crate::commands::{Cancel, Default, SelectNext, SelectPrevious};
+use crate::widgets::dialog::commands::{Cancel, Default, SelectNext, SelectPrevious};
 use crate::widgets::dialog::button::Button;
 use crate::widgets::layout::horizontal_layout::HorizontalLayout;
 use crate::widgets::dialog::static_text::StaticText;

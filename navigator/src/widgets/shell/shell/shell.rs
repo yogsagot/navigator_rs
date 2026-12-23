@@ -16,27 +16,28 @@ use navkit::reactive::Reactive;
 use navkit::stylesheet::Stylesheet;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
-use navml::commands::OpenMenu;
 use navml::widgets::desktop::{Desktop, EmptiedEvent, OpenedEvent};
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::layout::dock_layout::DockLayout;
+use navml::widgets::menu::commands::OpenMenu;
 use navml::widgets::menu::menu_bar::MenuBar;
 
 use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
-use crate::commands::{
-    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, InsertName,
-    InsertPath, NewManager, OpenTreeWindow, ToggleMark, ToggleMarkBySpace,
-};
 use crate::scheme::default_scheme;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::editor::edit_window::FileSaved;
+use crate::widgets::manager::commands::ToggleMark;
 use crate::widgets::manager::manager::Manager;
 use crate::widgets::manager::panel::{DirEntry, ExecuteFile, Panel};
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::command_line::command_line::HISTORY_ID;
+use crate::widgets::shell::commands::{
+    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, InsertName,
+    InsertPath, NewManager, OpenTreeWindow, ToggleMarkBySpace,
+};
 use crate::widgets::shell::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::shell::console::Console;
 use crate::widgets::shell::console::console::Asked;

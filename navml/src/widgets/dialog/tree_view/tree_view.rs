@@ -75,8 +75,8 @@ use navkit::reactive::{Computed, Reactive};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Style, Surface, Tree, Widget, WidgetId};
 
-use crate::commands::QuickSearch;
 use crate::quick_search;
+use crate::widgets::dialog::commands::QuickSearch;
 use crate::widgets::dialog::list_viewer::{
     Item, ListKey, ListPainter, ListViewer, ListViewerMarkup,
 };

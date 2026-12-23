@@ -24,11 +24,11 @@ use super::copy_dialog::{
     SETTLE, cursor_on, entry, file, left_of, manager_of, modal_is, navigator_on, record, right_of,
     screen_text, two,
 };
-use crate::commands::MakeLink;
 use crate::filelink::{LinkRequest, absolute, link_path, make_link, relative_path};
 use crate::widgets::Shell;
 use crate::widgets::file_ops::link_dialog::LinkDialog;
 use crate::widgets::file_ops::link_dialog::link_dialog::{RELATIVE, prompt_for};
+use crate::widgets::manager::commands::MakeLink;
 use crate::widgets::manager::panel::DirEntry;
 use crate::widgets::shell::main_menu::MainMenu;
 use crate::widgets::tree::change_dir_dialog::ChangeDirDialog;

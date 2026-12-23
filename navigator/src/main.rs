@@ -21,17 +21,17 @@ use navkit::commands::{Binding, Command, binding};
 use navkit::events::{CustomEvent, EventType, PasteEvent};
 use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, Waker, WidgetId};
 
-use crate::commands::{
-    CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, Help, NewManager,
-    Quit, ToggleConsole,
-};
+use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::widgets::shell::command_line::CommandLine;
+use crate::widgets::shell::commands::{
+    CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
+};
 use crate::widgets::shell::console::Console;
 use crate::widgets::{Manager, Shell};
-use navml::commands::OpenMenu;
 use navml::widgets::Desktop;
 use navml::widgets::dialog::input_line::split_lines;
+use navml::widgets::menu::commands::OpenMenu;
 use navml::widgets::window::Window;
 
 /// The file manager application.

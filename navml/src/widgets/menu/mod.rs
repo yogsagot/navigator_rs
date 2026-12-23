@@ -18,7 +18,11 @@
 //! data in the tree, which the bar and the boxes it opens read and paint as
 //! rows.  DOS Navigator's Colors dialog gives them the six *Menus* slots,
 //! 2 to 7.  Every one is Rust only, as Python's are Python only.
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
+pub mod commands;
 pub mod menu_bar;
 pub mod menu_box;
 pub mod menu_item;

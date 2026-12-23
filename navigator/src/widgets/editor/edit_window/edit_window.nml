@@ -1,4 +1,4 @@
-use crate::commands::{SaveText, Undo};
+use crate::widgets::editor::commands::{SaveText, Undo};
 use crate::widgets::editor::file_editor::FileEditor;
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;

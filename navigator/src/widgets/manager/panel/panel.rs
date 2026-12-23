@@ -32,10 +32,10 @@ use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, 
 use navml::quick_search;
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
-use crate::commands::{InsertName, InsertPath};
 use crate::filetypes;
 use crate::icons;
 use crate::widgets::char_count;
+use crate::widgets::shell::commands::{InsertName, InsertPath};
 
 /// Enter on an executable: run it.
 ///

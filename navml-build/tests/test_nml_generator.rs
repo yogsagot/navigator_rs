@@ -413,7 +413,7 @@ fn the_generator_s_machinery_binds_no_names() {
 #[test]
 fn a_keys_block_becomes_the_component_s_key_table() {
     let source = generated(
-        "use navml::commands::{Cancel, Default};\n\n\
+        "use navml::widgets::dialog::commands::{Cancel, Default};\n\n\
          Panel:\n\
          \x20   #: What the panel binds.\n\
          \x20   keys:\n\

@@ -22,7 +22,6 @@ use super::copy_dialog::{
     SETTLE, cursor_on, entry, file, left_of, manager_of, modal_is, navigator_on, question_of,
     record, screen_text,
 };
-use crate::commands::{Delete, DeleteSingle};
 use crate::fileerase::{self, ERASING_FILE, EraseJob, EraseQuestion, EraseRequest};
 use crate::widgets::Shell;
 use crate::widgets::file_ops::delete_dialog::DeleteDialog;
@@ -32,6 +31,7 @@ use crate::widgets::file_ops::delete_dialog::delete_dialog::{
 use crate::widgets::file_ops::delete_progress::DeleteProgress;
 use crate::widgets::file_ops::delete_progress::delete_progress::count;
 use crate::widgets::file_ops::erase_query::EraseQuery;
+use crate::widgets::manager::commands::{Delete, DeleteSingle};
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::main_menu::MainMenu;
 

@@ -26,8 +26,8 @@ use navml::widgets::dialog::field::Field;
 use navml::widgets::dialog::input_line::InputLine;
 use navml::widgets::dialog::label::Label;
 
-use crate::commands::ChooseTarget;
 use crate::filelink::LinkRequest;
+use crate::widgets::file_ops::commands::ChooseTarget;
 use crate::widgets::file_ops::copy_dialog::copy_dialog::{
     choose_target_line, target_for, with_slash,
 };

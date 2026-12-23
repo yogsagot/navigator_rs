@@ -1177,6 +1177,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   *Directory tree* (`y`), *Info* (`n`) and *Quick view* (`k`) moved from *Manager* into it, a departure from DN.
   Tests that walk the bar read `MenuBar::entries` (the shell's `menu_entry` helper included), since the bar's own
   children no longer hold *Panel*; the quick-view-from-the-menu test is Panel > `k`.
+- Commands split (Python's `3dfd39298`): **a command lives with the group that handles it**. nav's
+  `crate::commands` keeps only the application's own (`Help`, `Quit`, `ToggleConsole`) and the `commands!`
+  macro (`pub(crate) use`, its impls spelled `::navkit::..` so a group needs no imports for it); each group of
+  `widgets/` has a `commands.rs` -- `shell` (the command line's, About, NewManager, OpenTreeWindow,
+  ToggleMarkBySpace), `manager` (the panel keys, handled or not, with `group_commands!` and the `by_key`
+  structs), `viewer` (with `SetViewMode`/`SetViewFilter`), `editor` (with `movements!`), `file_ops`
+  (`ChooseTarget`) -- and a command nothing handles yet goes where its key table binds it. navml likewise:
+  `navml::commands` keeps the window set `Desktop` runs, `navml::widgets::dialog::commands` holds `Cancel`,
+  `Default`, `SelectNext`, `SelectPrevious` and `QuickSearch` (nav's re-export is gone; nav names it there), and
+  `navml::widgets::menu::commands` holds `OpenMenu`. A group's `mod.rs` declares `pub mod commands;` beside its
+  components. Python's reason (a component's `__init__` imports its widget) does not bind Rust; the layout is
+  kept for the port's shape. The bullets above name commands by their old paths.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1188,7 +1200,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d37179909` "Panel menu". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `3dfd39298` "Commands split". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1198,7 +1210,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `3dfd39298` "Commands split".
+Next: `52e3ac20f` "Failed tests fix".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

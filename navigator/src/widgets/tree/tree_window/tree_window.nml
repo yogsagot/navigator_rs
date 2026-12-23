@@ -1,4 +1,4 @@
-use crate::commands::Rescan;
+use crate::widgets::manager::commands::Rescan;
 use crate::widgets::tree::directory_tree::DirectoryTree;
 use navml::commands::CloseWindow;
 use navml::widgets::window::Window;

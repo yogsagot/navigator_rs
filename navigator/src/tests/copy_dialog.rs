@@ -28,7 +28,6 @@ use tempfile::TempDir;
 
 use super::row_of;
 use crate::Navigator;
-use crate::commands::Copy;
 use crate::filecopy::{ASK, CHECK_FREE, CopyRequest, MOVE, OVERWRITE, Overwrite, PRESERVE};
 use crate::scheme::{default_scheme, load_scheme};
 use crate::widgets::file_ops::copy_dialog::CopyDialog;
@@ -36,6 +35,7 @@ use crate::widgets::file_ops::copy_dialog::copy_dialog::{prompt_for, target_for}
 use crate::widgets::file_ops::copy_progress::CopyProgress;
 use crate::widgets::file_ops::copy_progress::copy_progress::{count, fit};
 use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
+use crate::widgets::manager::commands::Copy;
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::{Manager, Shell};
 

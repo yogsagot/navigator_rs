@@ -20,11 +20,11 @@ use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
-use crate::commands::{
+use crate::viewer::{Finder, SearchJob, ViewSearch, ViewSource, last_search, set_last_search};
+use crate::widgets::viewer::commands::{
     AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode, ReverseSearch, SearchAgain,
     SearchFor, SetViewFilter, SetViewMode, Unwrap,
 };
-use crate::viewer::{Finder, SearchJob, ViewSearch, ViewSource, last_search, set_last_search};
 use crate::widgets::viewer::file_viewer::ViewMode;
 use crate::widgets::viewer::file_viewer::file_viewer::{FileViewer, bar_offset};
 use crate::widgets::viewer::goto_dialog::GotoDialog;

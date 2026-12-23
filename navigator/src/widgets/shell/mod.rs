@@ -9,9 +9,13 @@
 //! ```text
 //! use crate::widgets::shell::shell::Shell;
 //! ```
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
 pub mod clock;
 pub mod command_line;
+pub mod commands;
 pub mod completion_list;
 pub mod console;
 pub mod keybar;

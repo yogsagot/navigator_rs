@@ -26,12 +26,6 @@ use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
-use crate::commands::{
-    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection,
-    MakeDirectory, MakeLink, QuickSearch, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup,
-    SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View,
-    ViewAsHex, ViewAsText,
-};
 use crate::fileattr::{self, AttrJob, AttrRequest};
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
@@ -47,6 +41,12 @@ use crate::widgets::file_ops::erase_query::EraseQuery;
 use crate::widgets::file_ops::link_dialog::LinkDialog;
 use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
+use crate::widgets::manager::commands::{
+    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection,
+    MakeDirectory, MakeLink, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel,
+    ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
+    ViewAsText,
+};
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::manager::select_dialog::SelectDialog;
@@ -60,6 +60,7 @@ use crate::widgets::viewer::file_window::FileWindow;
 use crate::widgets::viewer::file_window::file_window::{PROGRESS_DELAY, PROGRESS_TICK, close_box};
 use crate::widgets::viewer::quick_viewer::QuickViewer;
 use crate::widgets::viewer::quick_viewer::quick_viewer::show_in;
+use navml::widgets::dialog::commands::QuickSearch;
 
 /// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
 /// module so the document's `use` lines cannot collide with this file's.

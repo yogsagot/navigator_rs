@@ -8,7 +8,11 @@
 //! ```text
 //! use crate::widgets::manager::panel::Panel;
 //! ```
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
+pub mod commands;
 #[allow(clippy::module_inception)]
 pub mod manager;
 pub mod panel;

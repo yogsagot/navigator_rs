@@ -9,12 +9,16 @@
 //! use navml::widgets::Button;
 //! use navml::widgets::dialog::button::Button;
 //! ```
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
 pub mod button;
 pub mod check_boxes;
 pub mod choice_field;
 pub mod choice_line;
 pub mod cluster;
+pub mod commands;
 pub mod control;
 pub mod date_button;
 pub mod date_field;

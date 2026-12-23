@@ -8,7 +8,11 @@
 //! ```text
 //! use crate::widgets::viewer::file_window::FileWindow;
 //! ```
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
+pub mod commands;
 pub mod file_viewer;
 pub mod file_window;
 pub mod goto_dialog;

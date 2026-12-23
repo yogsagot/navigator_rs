@@ -10,8 +10,12 @@
 //! ```text
 //! use crate::widgets::file_ops::copy_dialog::CopyDialog;
 //! ```
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
 pub mod attr_dialog;
+pub mod commands;
 pub mod copy_dialog;
 pub mod copy_progress;
 pub mod delete_dialog;

@@ -31,8 +31,8 @@ use navml::widgets::dialog::input_line::InputLine;
 use navml::widgets::dialog::label::Label;
 use navml::widgets::dialog::radio_buttons::RadioButtons;
 
-use crate::commands::ChooseTarget;
 use crate::filecopy::{ASK, CopyRequest, MOVE, PRESERVE, expand_user};
+use crate::widgets::file_ops::commands::ChooseTarget;
 use crate::widgets::manager::panel::DirEntry;
 use crate::widgets::tree::change_dir_dialog::change_dir_dialog::ChangeDirDialog;
 

@@ -23,12 +23,12 @@ use tempfile::TempDir;
 
 use super::{Captions, desktop, key_bar, manager, quiet_navigator, row_of, typed};
 use crate::Navigator;
-use crate::commands::{SetViewFilter, SetViewMode, Unwrap};
 use crate::viewer::{
     CHUNK, LINE_LIMIT, SearchJob, ViewSearch, ViewSource, compile_search, cp437, dump_row,
     dump_row_bytes, group_digits, hex_row, hex_row_bytes, last_search, set_last_search,
     slow_searches,
 };
+use crate::widgets::viewer::commands::{SetViewFilter, SetViewMode, Unwrap};
 use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::viewer::file_window::FileWindow;
 use crate::widgets::viewer::search_progress::search_progress::SearchProgress;

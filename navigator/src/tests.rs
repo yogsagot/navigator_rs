@@ -64,18 +64,19 @@ mod fileerase;
 mod link_dialog;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
-use crate::commands::OpenTreeWindow;
-use crate::commands::{Help, InvertSelection, Quit, ToggleConsole};
+use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
+use crate::widgets::manager::commands::InvertSelection;
 use crate::widgets::manager::manager::ManagerMarkup;
 use crate::widgets::manager::panel::DirEntry;
 use crate::widgets::manager::panel::panel::{Column, MAX_OWNER_WIDTH, MIN_NAME_WIDTH, ShowMode};
 use crate::widgets::manager::select_dialog::SelectDialog;
 use crate::widgets::shell::clock::Clock;
 use crate::widgets::shell::command_line::CommandLine;
+use crate::widgets::shell::commands::OpenTreeWindow;
 use crate::widgets::shell::console::Console;
 use crate::widgets::shell::keybar::KeyBar;
 use crate::widgets::shell::main_menu::MainMenu;
@@ -91,7 +92,6 @@ use crate::widgets::viewer::file_viewer::ViewMode;
 use crate::widgets::viewer::file_window::FileWindow;
 use crate::widgets::viewer::quick_viewer::QuickViewer;
 use crate::widgets::{Manager, Panel, Shell};
-use navml::commands::OpenMenu;
 use navml::widgets::Field;
 use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::button::Button;
@@ -100,6 +100,7 @@ use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::history::HistoryList;
 use navml::widgets::dialog::label::Label;
 use navml::widgets::dialog::tree_view::TreeView;
+use navml::widgets::menu::commands::OpenMenu;
 use navml::widgets::menu::menu_bar::{MenuBar, MenuSession, SHADOW};
 use navml::widgets::menu::menu_box::{MenuBox, key_caption};
 use navml::widgets::menu::menu_item::MenuCommand;
@@ -8504,8 +8505,10 @@ fn panel_is_on_the_bar_only_while_a_file_manager_is_active() {
             bar(&seen), // an empty desktop
             Action::call(move |context| {
                 let tree = &context.tree;
-                *new_enabled.lock().unwrap() =
-                    Some(tree.command_enabled_from(&crate::commands::NewManager, tree.focused()));
+                *new_enabled.lock().unwrap() = Some(tree.command_enabled_from(
+                    &crate::widgets::shell::commands::NewManager,
+                    tree.focused(),
+                ));
             }),
         ],
     )

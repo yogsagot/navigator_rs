@@ -40,16 +40,16 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
-use crate::commands::{
+use crate::editor::buffer::{EditBuffer, Merge};
+use crate::editor::columns;
+use crate::editor::document::{Code, Document, Pos, Text, text, with_breaks};
+use crate::editor::save::write_file;
+use crate::widgets::editor::commands::{
     DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine,
     LineEnd, LineStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp,
     ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
     WordLeft, WordRight,
 };
-use crate::editor::buffer::{EditBuffer, Merge};
-use crate::editor::columns;
-use crate::editor::document::{Code, Document, Pos, Text, text, with_breaks};
-use crate::editor::save::write_file;
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
 /// Ctrl+Right and the word deletes.

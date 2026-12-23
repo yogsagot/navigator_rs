@@ -1,4 +1,4 @@
-use crate::commands::ChooseTarget;
+use crate::widgets::file_ops::commands::ChooseTarget;
 use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::check_boxes::CheckBoxes;
 use navml::widgets::dialog::dialog::Dialog;

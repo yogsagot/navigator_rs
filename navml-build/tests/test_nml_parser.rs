@@ -262,7 +262,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     assert_eq!(
         modules,
         [
-            ["crate::commands"],
+            ["crate::widgets::dialog::commands"],
             ["crate::widgets::dialog::button"],
             ["crate::widgets::layout::horizontal_layout"],
             ["crate::widgets::dialog::static_text"],
@@ -273,7 +273,7 @@ fn imports_of_reads_the_block_without_reading_the_document() {
     assert_eq!(
         sources,
         [
-            "use crate::commands::{Cancel, Default, SelectNext, SelectPrevious};",
+            "use crate::widgets::dialog::commands::{Cancel, Default, SelectNext, SelectPrevious};",
             "use crate::widgets::dialog::button::Button;",
             "use crate::widgets::layout::horizontal_layout::HorizontalLayout;",
             "use crate::widgets::dialog::static_text::StaticText;",

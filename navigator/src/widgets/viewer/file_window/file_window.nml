@@ -1,5 +1,5 @@
-use crate::commands::{AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode};
-use crate::commands::{ReverseSearch, SearchAgain, SearchFor, SetViewFilter, SetViewMode, Unwrap};
+use crate::widgets::viewer::commands::{AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode};
+use crate::widgets::viewer::commands::{ReverseSearch, SearchAgain, SearchFor, SetViewFilter, SetViewMode, Unwrap};
 use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::viewer::file_viewer::file_viewer::bar_units;
 use navml::commands::CloseWindow;

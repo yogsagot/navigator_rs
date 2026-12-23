@@ -513,7 +513,7 @@ fn a_reactive_the_markup_cannot_see_is_reported() {
 #[test]
 fn a_key_table_may_name_only_what_is_imported() {
     let error = refused(
-        "use navml::commands::Cancel;\n\nPanel:\n    keys:\n        escape: Cancel\n        f2: root.thing\n",
+        "use navml::widgets::dialog::commands::Cancel;\n\nPanel:\n    keys:\n        escape: Cancel\n        f2: root.thing\n",
     );
     assert_eq!(error.line, 6);
     assert!(error.message.contains("'root' is not imported"), "{error}");
@@ -530,6 +530,6 @@ fn a_key_table_may_not_name_an_id() {
 #[test]
 fn a_key_table_of_commands_passes() {
     checked(
-        "use navml::commands::{Cancel, Default};\n\nPanel:\n    keys:\n        escape: Cancel\n        enter: Default\n",
+        "use navml::widgets::dialog::commands::{Cancel, Default};\n\nPanel:\n    keys:\n        escape: Cancel\n        enter: Default\n",
     );
 }

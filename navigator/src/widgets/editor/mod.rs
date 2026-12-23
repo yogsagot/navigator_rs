@@ -7,6 +7,10 @@
 //! ```text
 //! use crate::widgets::editor::edit_window::EditWindow;
 //! ```
+//!
+//! Beside them, `commands`: the commands the group's widgets handle -- a
+//! module, not a component, since a command paints nothing.
 
+pub mod commands;
 pub mod edit_window;
 pub mod file_editor;

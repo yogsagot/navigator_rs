@@ -33,11 +33,11 @@ use tempfile::TempDir;
 use super::copy_dialog::{
     SETTLE, cursor_on, entry, file, left_of, manager_of, modal_is, navigator_on, record,
 };
-use crate::commands::ChangeAttributes;
 use crate::fileattr::{self, RECURSE, Recurse};
 use crate::widgets::Shell;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
 use crate::widgets::file_ops::attr_dialog::attr_dialog::{info_for, name_for};
+use crate::widgets::manager::commands::ChangeAttributes;
 use crate::widgets::shell::main_menu::MainMenu;
 
 fn make(path: &Path, mode: u32) -> PathBuf {

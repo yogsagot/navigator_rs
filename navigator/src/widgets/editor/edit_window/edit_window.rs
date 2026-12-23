@@ -24,7 +24,7 @@ use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
-use crate::commands::SaveText;
+use crate::widgets::editor::commands::SaveText;
 use crate::widgets::editor::file_editor::FileEditor;
 use crate::widgets::manager::panel::panel::error_text;
 

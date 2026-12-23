@@ -11,7 +11,7 @@ use navkit::style::DEFAULT_STYLE;
 use navkit::stylesheet::parse;
 use navkit::testing::{FakeTerminal, NoHooks, awaited, key, settle};
 use navkit::{Application, KeyEvent, ScreenBuffer, Surface, Tree, Widget, WidgetId};
-use navml::commands::QuickSearch;
+use navml::widgets::dialog::commands::QuickSearch;
 use navml::widgets::dialog::tree_view::{ChosenEvent, TreeNode, TreeRow, TreeView};
 
 fn node(name: &str, children: Vec<TreeNode>, expanded: bool) -> TreeNode {

@@ -18,7 +18,7 @@ use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled}
 use navml::widgets::dialog::tree_view::TreeView;
 use navml::widgets::window::Window;
 
-use crate::commands::Rescan;
+use crate::widgets::manager::commands::Rescan;
 use crate::widgets::tree::directory_tree::DirectoryTree;
 
 #[allow(dead_code)]

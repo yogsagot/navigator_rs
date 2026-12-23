@@ -45,9 +45,9 @@ use navkit::widget::{Geometry, find_mut};
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 use tokio::sync::oneshot;
 
-use crate::commands::{Cancel, Default, SelectNext, SelectPrevious};
 use crate::component::Component;
 use crate::widgets::dialog::button::{Button, ClickEvent};
+use crate::widgets::dialog::commands::{Cancel, Default, SelectNext, SelectPrevious};
 use crate::widgets::dialog::modal::Modal;
 use crate::widgets::window::window::{AskToClose, MustAsk};
 
