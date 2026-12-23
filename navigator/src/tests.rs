@@ -1395,6 +1395,25 @@ fn a_divider_meets_the_frame_in_a_tee_matching_the_frame() {
     }
 }
 
+/// A departure from DN's *List divider*: the rules are in the frame's own
+/// colours, so a rule and the tees joining it read as one line.
+#[test]
+fn a_divider_is_drawn_in_the_frame_s_colours() {
+    let (_directory, root) = fixture();
+    let (panel, _) = sized_panel(&root, 60, 10);
+    panel.cycle_view_mode();
+    settle();
+    let buffer = painted_panel(&panel);
+    let frame = buffer.get(0, 3).style;
+    let bottom = panel.geometry.height.get() - 1;
+    for x in divider_columns(&panel) {
+        for y in [3, bottom] {
+            let style = buffer.get(x, y).style;
+            assert_eq!((style.fg, style.bg), (frame.fg, frame.bg), "{x},{y}");
+        }
+    }
+}
+
 #[test]
 fn the_list_mode_has_no_tee_after_its_last_column() {
     let (_directory, root) = six_letter_files(10);
