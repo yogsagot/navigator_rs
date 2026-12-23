@@ -106,6 +106,10 @@ pub const CLIPBOARD_REPLY_MAX: usize = 16 * 1024 * 1024;
 /// How long the head of a clipboard answer may stay unfinished before it is
 /// taken for the keys it looks like: Python's `ESCAPE_TIMEOUT`.
 pub const CLIPBOARD_HEAD_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+/// How soon a second Esc must follow the first to be the same key: Python's
+/// `ESCAPE_TIMEOUT`, the wait its parser gives a lone `ESC` before it reports
+/// one, in which a second `ESC` joins it.
+pub const ESCAPE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
 /// The kitty keyboard protocol, pushed onto the terminal's own stack of flags
 /// and popped again: 1 disambiguates, 2 reports releases and repeats, 4 the
 /// shifted key, 8 every key -- a bare modifier included -- as an escape, 16
@@ -701,6 +705,18 @@ fn install_panic_hook() {
 /// empty answer, none.  A head that stops matching, or that nothing finishes
 /// for [`CLIPBOARD_HEAD_WAIT`] ([`KeyboardState::flush`]), is the keys it
 /// looked like after all.
+///
+/// **A doubled Esc is one Escape key** (Python's `1213dfd7d`): some terminals
+/// send the pair for a single press, and Midnight Commander's habit of
+/// double-tapping Esc lands both inside the timeout, where two keys would
+/// close a drop-down and then the dialog under it.  crossterm already reads
+/// `ESC ESC` in one read as one Esc; a legacy Esc within [`ESCAPE_TIMEOUT`]
+/// of one just reported -- the pair split across reads, or the double tap --
+/// is dropped here.  crossterm decides a lone `ESC` by whether more input is
+/// waiting, not by Python's timeout, so two corners differ: three in one read
+/// are one key here (crossterm's pair, then a lone one inside the window)
+/// and two in Python, and `ESC ESC [ A` is Esc, `[`, `A` here (crossterm
+/// reports the pair before it sees the `[`) where Python reads Esc, Up.
 #[derive(Debug, Clone, Default)]
 pub struct KeyboardState {
     /// The modifiers held down, as far as the kitty protocol has said.
@@ -718,6 +734,8 @@ pub struct KeyboardState {
     pub ctrl_h: bool,
     /// A clipboard answer arriving: what was held of it, and its text so far.
     reply: Option<ClipboardReply>,
+    /// When the last Esc was reported, unless a second has joined it since.
+    escape_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -760,6 +778,29 @@ impl KeyboardState {
     /// [`ModifiersEvent`] when the held set moved, then the key, if any --
     /// or, at the end of a clipboard answer, the paste.
     pub fn translate(&mut self, event: ct::Event) -> Vec<Event> {
+        self.translate_at(event, std::time::Instant::now())
+    }
+
+    /// [`KeyboardState::translate`], `event` having arrived at `now`: the
+    /// one clock the doubled-Esc rule reads, given so a test can.
+    pub fn translate_at(&mut self, event: ct::Event, now: std::time::Instant) -> Vec<Event> {
+        let is_escape = matches!(&event, ct::Event::Key(key)
+            if key.code == ct::KeyCode::Esc
+                && key.modifiers.is_empty()
+                && key.kind == ct::KeyEventKind::Press);
+        let before = self.escape_at.take();
+        if !is_escape || self.reply.is_some() || self.is_kitty {
+            return self.decode(event);
+        }
+        if before.is_some_and(|at| now.saturating_duration_since(at) <= ESCAPE_TIMEOUT) {
+            // The second of a pair: the same key.
+            return Vec::new();
+        }
+        self.escape_at = Some(now);
+        self.decode(event)
+    }
+
+    fn decode(&mut self, event: ct::Event) -> Vec<Event> {
         if let Some(mut reply) = self.reply.take() {
             let char = plain_char(&event);
             if reply.text.len() < CLIPBOARD_HEAD.len() {
@@ -774,7 +815,7 @@ impl KeyboardState {
                 }
                 // Not an answer after all: what was held is the keys it was.
                 let mut out = self.release(reply.held);
-                out.extend(self.translate(event));
+                out.extend(self.decode(event));
                 return out;
             }
             if is_key(&event, 'g', ct::KeyModifiers::CONTROL)
@@ -799,7 +840,7 @@ impl KeyboardState {
                 return Vec::new();
             }
             // Something no answer holds: the answer is abandoned.
-            return self.translate(event);
+            return self.decode(event);
         }
         if is_key(&event, ']', ct::KeyModifiers::ALT) {
             self.reply = Some(ClipboardReply {

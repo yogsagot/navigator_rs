@@ -88,6 +88,75 @@ fn escape_sequences() {
     }
 }
 
+/// Python's `test_a_doubled_escape_is_one_escape_key`: one press some
+/// terminals send as two bytes, or a double tap inside the timeout -- either
+/// way one key, or Esc on a drop-down closes its dialog too.  crossterm reads
+/// `\x1b\x1b` in one read as one Esc already; what reaches `KeyboardState`
+/// is the pair split across reads, two Escs, which it joins inside
+/// `ESCAPE_TIMEOUT`.
+#[test]
+fn a_doubled_escape_is_one_escape_key() {
+    use navkit::terminal::{ESCAPE_TIMEOUT, KeyboardState};
+    use std::time::{Duration, Instant};
+    let escape = || CtEvent::Key(CtKey::new(KeyCode::Esc, NONE));
+    let names = |events: Vec<Event>| -> Vec<String> {
+        events
+            .into_iter()
+            .map(|event| match event {
+                Event::Key(key) => key.name(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut state = KeyboardState::default();
+    // \x1b, then \x1b in the next read: one key.
+    assert_eq!(names(state.translate_at(escape(), at(0))), ["escape"]);
+    assert_eq!(
+        names(state.translate_at(escape(), at(10))),
+        Vec::<String>::new()
+    );
+    // \x1b\x1ba: one Escape and the a.
+    assert_eq!(names(state.translate_at(escape(), at(200))), ["escape"]);
+    assert_eq!(
+        names(state.translate_at(escape(), at(201))),
+        Vec::<String>::new()
+    );
+    let a = CtEvent::Key(CtKey::new(KeyCode::Char('a'), NONE));
+    assert_eq!(names(state.translate_at(a, at(202))), ["a"]);
+    // Beyond Python's: a pair joined, the next Esc is a key of its own; and
+    // one past the timeout, or after anything else, is a second key.
+    assert_eq!(names(state.translate_at(escape(), at(300))), ["escape"]);
+    assert_eq!(
+        names(state.translate_at(escape(), at(301))),
+        Vec::<String>::new()
+    );
+    assert_eq!(names(state.translate_at(escape(), at(302))), ["escape"]);
+    let later = 400 + ESCAPE_TIMEOUT.as_millis() as u64 + 1;
+    assert_eq!(names(state.translate_at(escape(), at(400))), ["escape"]);
+    assert_eq!(names(state.translate_at(escape(), at(later))), ["escape"]);
+    let b = CtEvent::Key(CtKey::new(KeyCode::Char('b'), NONE));
+    assert_eq!(names(state.translate_at(b, at(1000))), ["b"]);
+    assert_eq!(names(state.translate_at(escape(), at(1001))), ["escape"]);
+    // Under the kitty protocol every Esc is its own `CSI 27u`: none joins.
+    let mut kitty = KeyboardState::default();
+    let release = CtEvent::Key(CtKey::new_with_kind(
+        KeyCode::Esc,
+        NONE,
+        crossterm::event::KeyEventKind::Release,
+    ));
+    kitty.translate_at(release, at(0));
+    let pressed = |events: Vec<Event>| {
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Key(_)))
+            .count()
+    };
+    assert_eq!(pressed(kitty.translate_at(escape(), at(1))), 1);
+    assert_eq!(pressed(kitty.translate_at(escape(), at(2))), 1);
+}
+
 #[test]
 fn modifiers() {
     let cases = [
