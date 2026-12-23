@@ -22,6 +22,8 @@ tokio.workspace = true
 # `navml::MarkupError`: the toolchain is one crate, used at build time and,
 # for a program that wants to read a document, at run time.
 navml-build.workspace = true
+# The local wall clock a date or time picker opens on (`localtime_r`).
+libc.workspace = true
 
 [build-dependencies]
 navml-build.workspace = true

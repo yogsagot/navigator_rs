@@ -1,0 +1,40 @@
+use crate::widgets::dialog::choice_line::ChoiceLine;
+use crate::widgets::dialog::history::History;
+use crate::widgets::layout::horizontal_layout::HorizontalLayout;
+use crate::widgets::dialog::label::Label;
+
+#: A caption, a line chosen into, and the `▐↓▌` that drops the choices.
+#:
+#: `Field`'s shape with a `ChoiceLine` where the input line was: markup
+#: alone, because it paints nothing itself.  The button is always shown -- it
+#: is the one way in that a mouse has -- and `choices` is what it drops;
+#: there is no history.
+ChoiceField(HorizontalLayout):
+    #: The caption, with one `~A~` run.
+    property label_text: ""
+
+    #: How many columns the caption takes before the line begins.
+    property label_width: 12
+
+    #: The text in the line: one of `choices`, or what it was seeded with.
+    alias value: entry.value
+
+    #: What the button drops.
+    alias choices: history.choices
+
+    Label:
+        id: caption
+        inline_style: ::navkit::stylesheet::Declarations::parse(&format!("basis: {}; grow: 0", parent.label_width)).expect("two numbers")
+        text: parent.label_text
+        link: Some(entry)
+        align: "left"
+
+    ChoiceLine:
+        id: entry
+
+    History:
+        id: history
+        link: Some(entry)
+        style:
+            basis: 3
+            grow: 0

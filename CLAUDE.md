@@ -1055,6 +1055,50 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (`QuickSearch`, Ctrl-S) are new entries, and Manager > Quick view gained its command (`QuickView`). The bar closes
   before a command runs, so a search started from the menu keeps the keys typed after it. One test beyond Python's:
   Manager > Quick view opens the quick view.
+- File attributes modal (Python's `bed1d6cee`): **Alt+E is DN's `cmSetFAttr` read for Linux** (nav's
+  `ChangeAttributes` "Attr", Manager's `keys:` block after Alt+T, File > File Attributes, enabled as Copy is; the key
+  bar's Alt row now ends at *E Attr  Z Zoom*). nav's **`crate::fileattr`** is the model: `BITS` (the grid's order),
+  `to_items`/`from_items`, `octal`/`symbolic` with `?` for a mixed bit, `parse_octal`, `survey` (`Survey`: common
+  bits, mixed bits, a lone uid/gid/mtime, the lone entry's `Metadata` and link target), owners through libc
+  (`users`/`groups` walk `getpwent`/`getgrent` under one process-wide lock -- **parallel tests read each other's
+  half-written records without it**, which Python's GIL hides -- the rest the `_r` forms; `can_chown_user`,
+  `assignable_groups`, `parse_user`/`parse_group`), `date_text`/`time_text`/`parse_mtime` (libc `localtime_r`/
+  `mktime`, blank or unchanged is *leave it*), `AttrRequest` (`Recurse` for Python's strings, `RECURSE` the radio
+  order), `AttrJob` (`Deref`s to `Job<Failure, bool>`), `apply_one(path, request, follow)` (chown, then chmod when
+  changed or a chown cleared set-ID bits, then `utimensat` with `UTIME_OMIT` for the access time) and `run` (DN's
+  measure first; recursion touches files, directories or both; a link under a recursion is never followed; a
+  directory that cannot be entered is changed first). Python's monkeypatched `assignable_groups`, `os.chown`,
+  `os.chmod` are `fileattr::hooks`. Markup+Rust **`AttrDialog(Dialog)`** (`widgets/file_ops/attr_dialog/`;
+  `insert_for(tree, frame, entries, here)`, `name_for`, `info_for`, `with_current`): what the effects, the grid's
+  keys and OK share is an `AttrState` of cell handles (touched bits, the grid as last seen, the built request),
+  since effects cannot hold the tree; the grid/octal effects are registered in `mounted`; `Dialog::set_valid` and
+  `set_accept` carry `valid` (an error box spawned through `Tree::waker()`) and `accept` (`Answer::CANCEL` when
+  nothing changes). The grid's R/W/X and the `rwxr-xr-x` click are instance handlers, the grid's calling its own
+  `on_key` for any other key. **`Modal` puts an Alt+letter `KeyEvent` handler on its node, which shadows a derived
+  dialog's `on_key`**, so Up/Down between the lines is a handler set over it that calls `Modal::shortcut_key`
+  itself. The octal line's `base: 8` is **`radix: 8`**: `base` is a name the generated code takes. The `Manager`
+  spawns `manager::change_attributes` over Delete's `DeleteFiles`: the worker on a thread through `watch_job`, the
+  *Erase* box retitled *Attributes* (`DeleteProgress::insert_for` now takes any `JobProgress`, which `EraseJob` and
+  `AttrJob` both are), a failure put as the eraser's *Skip*, `forget_done` after. navml gained the pickers:
+  **`navml::datetime`** (std has no dates and no allowed crate has them: `Date`, `TimeOfDay`, `format`/`parse` over
+  the directives Python's `strftime`/`strptime` use -- `%Y` unpadded and four digits read, `%y` pivoting at 68 --
+  and a thread-local `set_clock` for tests; libc `localtime_r` for `today`/`now`, so navml now depends on libc);
+  `Cluster`'s optional **`TriState`** (`mixed`/`tristate` cells, `toggle` cycling ? -> on -> off -> ?, `mark_states`,
+  Home/End; `CheckBoxes` sets it, `MIXED_MARK` `?`; `RadioButtons`' Home/End choose); `Dialog::set_valid`
+  (`Valid(cmOK)`); `History` gained `choices` and an optional **`Picker`** (`open` and `step` closures, Python's
+  overridden `open`/`step`/`record`; `choose` dispatches on the line's type), `HistoryList` a `chooser` closure,
+  `type_to_search` and a `search` with its footer (`insert_choosing`, `search_for`); `InputLine::drop_history`
+  (Down claimed only when something drops). Rust-only **`MaskedLine`** (`mask_for(format)`, digits only, `radix`,
+  Up/Down/PgUp/PgDn stepping a run as a number unless a picker steps it), **`ChoiceLine`** (any key drops the list,
+  typing searches it, no paste, no caret), **`DateButton`** with its modal **`Calendar`** (24x10, month/year lists
+  through `HistoryList::insert_choosing`), **`TimeButton`** with **`TimePicker`**; markup-only `MaskedField`,
+  `ChoiceField`, `DateField`, `TimeField`, and `Field` gained `alias choices`. The sheet greys an inert control
+  whole and colours `Calendar`/`TimePicker` as the history list (Python's two blocks, the sheet byte for byte).
+  Python's `test_pickers.py` is navml's `tests/test_pickers.rs` (the clock pinned with `set_clock`);
+  `test_fileattr.py` and `test_attr_dialog.py` are `navigator/src/tests/fileattr.rs` and `attr_dialog.rs`, each with
+  one test beyond Python's (clearing a bit under a recursion stays off a link's target; a box pressed back to `[?]`
+  is left alone), which mutations showed Python's leave uncaught; `test_history.py`'s addition is nav's
+  `a_history_list_does_not_search`. On the pty the fixture keeps its times (`cp -a`), since the dialog shows them.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1066,7 +1110,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `cf24e44e7` "Menu entries". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `bed1d6cee` "File attributes modal". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1076,7 +1120,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `bed1d6cee` "File attributes modal".
+Next: `1213dfd7d` "Esc-Esc handling".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

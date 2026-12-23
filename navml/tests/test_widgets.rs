@@ -30,33 +30,42 @@ use navml::widgets::dialog::dialog::Answer;
 use navml::widgets::dialog::static_text::wrapped;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
-    Button, CheckBoxes, Cluster, Control, Dialog, DockLayout, Field, GridLayout, History,
-    HorizontalLayout, InputLine, Label, Layout, ListViewer, MenuBar, MenuBox, MenuItem, MenuLine,
-    Modal, ProgressBar, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, Timer,
-    TreeView, VerticalLayout, Window, WindowList, WindowManagerDialog,
+    Button, Calendar, CheckBoxes, ChoiceField, ChoiceLine, Cluster, Control, DateButton, DateField,
+    Dialog, DockLayout, Field, GridLayout, History, HorizontalLayout, InputLine, Label, Layout,
+    ListViewer, MaskedField, MaskedLine, MenuBar, MenuBox, MenuItem, MenuLine, Modal, ProgressBar,
+    RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, TimeButton, TimeField,
+    TimePicker, Timer, TreeView, VerticalLayout, Window, WindowList, WindowManagerDialog,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 33] = [
+const WIDGETS: [(&str, Insert); 41] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
     ("dialog/check_boxes", CheckBoxes::insert),
+    ("dialog/choice_field", ChoiceField::insert),
+    ("dialog/choice_line", ChoiceLine::insert),
     ("dialog/cluster", Cluster::insert),
     ("dialog/control", Control::insert),
+    ("dialog/date_button", DateButton::insert),
+    ("dialog/date_field", DateField::insert),
     ("dialog/dialog", Dialog::insert),
     ("dialog/field", Field::insert),
     ("dialog/history", History::insert),
     ("dialog/input_line", InputLine::insert),
     ("dialog/label", Label::insert),
     ("dialog/list_viewer", ListViewer::insert),
+    ("dialog/masked_field", MaskedField::insert),
+    ("dialog/masked_line", MaskedLine::insert),
     ("dialog/modal", Modal::insert),
     ("dialog/radio_buttons", RadioButtons::insert),
     ("dialog/scroll_bar", ScrollBar::insert),
     ("dialog/static_text", StaticText::insert),
+    ("dialog/time_button", TimeButton::insert),
+    ("dialog/time_field", TimeField::insert),
     ("dialog/tree_view", TreeView::insert),
     ("layout/dock_layout", DockLayout::insert),
     ("layout/grid_layout", GridLayout::insert),
@@ -76,6 +85,22 @@ const WIDGETS: [(&str, Insert); 33] = [
     ("window_list", WindowList::insert),
     ("window_manager", WindowManagerDialog::insert),
 ];
+
+/// The components a directory publishes beside its namesake: Python's
+/// `__all__` lists `Calendar` and `TimePicker` as it does their buttons.
+const MEMBERS: [(&str, Insert); 2] = [
+    ("dialog/date_button: Calendar", |tree, frame| {
+        Calendar::insert(tree, frame, None, None)
+    }),
+    ("dialog/time_button: TimePicker", |tree, frame| {
+        TimePicker::insert(tree, frame, None, None, true)
+    }),
+];
+
+/// Every widget a paint test goes through: [`WIDGETS`] and [`MEMBERS`].
+fn painted() -> impl Iterator<Item = (&'static str, Insert)> {
+    WIDGETS.into_iter().chain(MEMBERS)
+}
 
 /// Sizes every widget has to survive.  The degenerate ones are the point:
 /// `draw_box` returns early below 2x2 and a painter's arithmetic goes
@@ -125,7 +150,7 @@ fn the_list_is_every_component_directory() {
 /// It renders, at every size, without panicking.
 #[test]
 fn every_widget_paints() {
-    for (_, insert) in WIDGETS {
+    for (_, insert) in painted() {
         for (width, height) in SIZES {
             let mut tree = Tree::new();
             let id = insert(&mut tree, at(0, 0, width, height));
@@ -144,7 +169,7 @@ fn every_widget_paints() {
 /// one it was given: it binds its own size and centres itself.
 #[test]
 fn every_widget_paints_inside_itself() {
-    for (name, insert) in WIDGETS {
+    for (name, insert) in painted() {
         let mut tree = Tree::new();
         let id = insert(&mut tree, at(2, 2, 10, 3));
         let frame = tree.frame(id);
@@ -169,7 +194,7 @@ fn every_widget_paints_inside_itself() {
 /// us so.
 #[test]
 fn every_widget_degrades_to_ascii() {
-    for (name, insert) in WIDGETS {
+    for (name, insert) in painted() {
         let mut tree = Tree::new();
         tree.set_glyphs(GLYPHS_ASCII);
         let id = insert(&mut tree, at(0, 0, 24, 6));
@@ -195,7 +220,7 @@ fn every_widget_degrades_to_ascii() {
 /// carries a `~A~` run so the shortcut branch is reached too.
 #[test]
 fn every_widget_declares_the_parts_it_paints() {
-    for (_, insert) in WIDGETS {
+    for (_, insert) in painted() {
         let mut tree = Tree::new();
         let id = insert(&mut tree, at(0, 0, 24, 6));
         if let Some(text) = tree.get::<StaticText>(id) {

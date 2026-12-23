@@ -1,4 +1,4 @@
-use crate::commands::{About, Calculator, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, InvertSelection, MakeDirectory, MakeLink, NewManager, OpenTreeWindow, QuickSearch, QuickView, Quit, RenameMove, Rescan, SelectGroup, ToggleConsole, ToggleHidden, ToggleShowMode, ToggleTree, UnselectGroup, UserMenu, View, ViewAsHex, ViewAsText};
+use crate::commands::{About, Calculator, ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, InvertSelection, MakeDirectory, MakeLink, NewManager, OpenTreeWindow, QuickSearch, QuickView, Quit, RenameMove, Rescan, SelectGroup, ToggleConsole, ToggleHidden, ToggleShowMode, ToggleTree, UnselectGroup, UserMenu, View, ViewAsHex, ViewAsText};
 use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_item::MenuItem;
@@ -135,6 +135,7 @@ MainMenu(MenuBar):
             key: "F8"
         MenuItem:
             text: "File ~A~ttributes..."
+            command: ChangeAttributes
             key: "Alt-E"
         MenuItem:
             text: "UU E~n~code..."

@@ -1,0 +1,34 @@
+use crate::widgets::dialog::masked_line::MaskedLine;
+use crate::widgets::layout::horizontal_layout::HorizontalLayout;
+use crate::widgets::dialog::label::Label;
+
+#: A caption and a `MaskedLine`: digits in fixed places, and nothing else.
+#: `Field`'s shape without the history button, markup alone.
+MaskedField(HorizontalLayout):
+    #: The caption, with one `~A~` run.
+    property label_text: ""
+
+    #: How many columns the caption takes before the line begins.
+    property label_width: 12
+
+    #: The shape: `9` a digit's place, anything else a literal.
+    property mask: ""
+
+    #: Which digits a place takes, `0` to `radix - 1`: Python's `base`, a
+    #: name the generated code keeps for the embedded component.
+    property radix: 10
+
+    #: The text in the line.
+    alias value: entry.value
+
+    Label:
+        id: caption
+        inline_style: ::navkit::stylesheet::Declarations::parse(&format!("basis: {}; grow: 0", parent.label_width)).expect("two numbers")
+        text: parent.label_text
+        link: Some(entry)
+        align: "left"
+
+    MaskedLine:
+        id: entry
+        mask: parent.mask
+        radix: parent.radix

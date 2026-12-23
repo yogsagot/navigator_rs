@@ -189,7 +189,7 @@ impl InputLine {
 
     /// The index in `value` a click at column `x` lands on, the text starting
     /// in column `origin`.
-    fn index_at(&self, x: i32, origin: i32) -> usize {
+    pub fn index_at(&self, x: i32, origin: i32) -> usize {
         let index = self.first.get_untracked() as i32 + x - origin;
         (index.max(0) as usize).min(self.value.get_untracked().chars().count())
     }
@@ -428,6 +428,25 @@ impl InputLine {
         true
     }
 
+    /// Down or Alt+Down: the button's list, dropped.  Whether it was.
+    ///
+    /// Turbo Vision's THistory took Down from its focused line -- when it
+    /// had a list to drop.  A `Field` with no `history_id` still links its
+    /// (hidden) button, and Down there is the dialog's.  Alt+Down too, the
+    /// drop-down key most toolkits since have used.  The line is out of the
+    /// tree while this runs, so it hands over its own text.
+    pub fn drop_history(&self, tree: &mut Tree, event: &KeyEvent) -> bool {
+        let Some(history) = self.history else {
+            return false;
+        };
+        if !event.matches(&["down", "alt+down"]) || self.control().geometry.inert.get() {
+            return false;
+        }
+        History::handle_of(tree, history)
+            .and_then(|handle| handle.open(tree, Some(self.value.get_untracked())))
+            .is_some()
+    }
+
     /// Scroll just far enough to keep the caret visible.
     fn follow_cursor(&self) -> impl Fn() + 'static {
         let (cursor, first, geometry) = (self.cursor, self.first, self.control().geometry);
@@ -491,16 +510,7 @@ impl Widget for InputLine {
         tree: &'a mut Tree,
         event: &'a KeyEvent,
     ) -> Handled<'a> {
-        if let Some(history) = self.history
-            && event.matches(&["down"])
-            && !self.control().geometry.inert.get()
-        {
-            // Turbo Vision's THistory took Down from its focused line.  The
-            // line is out of the tree while this runs, so it hands over its
-            // own text.
-            if let Some(handle) = History::handle_of(tree, history) {
-                handle.open(tree, Some(self.value.get_untracked()));
-            }
+        if self.drop_history(tree, event) {
             return navkit::handled(true);
         }
         navkit::handled(self.take_key(tree, event))

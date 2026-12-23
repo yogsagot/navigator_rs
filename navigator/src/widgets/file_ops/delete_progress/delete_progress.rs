@@ -4,8 +4,13 @@
 //! the tree's handles, which do not cross to the task that watches the
 //! delete, so the box reads the job itself, on a repeat it registers when it
 //! is mounted -- as `CopyProgress` and `SearchProgress` do.
+//!
+//! File Attributes' recursion shows the same box retitled *Attributes*:
+//! what the box reads is a [`JobProgress`], which both jobs are, where
+//! Python's watcher copies whichever job's four fields across.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
 use navkit::screen::Surface;
@@ -16,6 +21,7 @@ use navml::component::Component;
 use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::dialog::{Answer, Dialog};
 
+use crate::fileattr::AttrJob;
 use crate::fileerase::EraseJob;
 use crate::viewer::group_digits;
 use crate::widgets::viewer::file_window::file_window::PROGRESS_TICK;
@@ -44,11 +50,56 @@ pub fn count(done: i64, total: i64, percent: i64) -> String {
     )
 }
 
+/// What the box reads off a running job: its first line, the entry in hand,
+/// and the gauge's count.
+pub trait JobProgress {
+    fn action(&self) -> &'static str;
+    fn path(&self) -> String;
+    fn done(&self) -> u64;
+    fn total(&self) -> u64;
+}
+
+impl JobProgress for EraseJob {
+    fn action(&self) -> &'static str {
+        EraseJob::action(self)
+    }
+
+    fn path(&self) -> String {
+        EraseJob::path(self)
+    }
+
+    fn done(&self) -> u64 {
+        EraseJob::done(self)
+    }
+
+    fn total(&self) -> u64 {
+        EraseJob::total(self)
+    }
+}
+
+impl JobProgress for AttrJob {
+    fn action(&self) -> &'static str {
+        AttrJob::action(self)
+    }
+
+    fn path(&self) -> String {
+        AttrJob::path(self)
+    }
+
+    fn done(&self) -> u64 {
+        AttrJob::done(self)
+    }
+
+    fn total(&self) -> u64 {
+        AttrJob::total(self)
+    }
+}
+
 /// *Erase*: what is going, a gauge, and *Cancel*.
 pub struct DeleteProgress {
     pub markup: DeleteProgressMarkup,
-    /// The delete the box shows, if one was given.
-    job: Option<EraseJob>,
+    /// The job the box shows, if one was given.
+    job: Option<Rc<dyn JobProgress>>,
     /// The repeat reading it, while the box is up.
     repeat: RefCell<Option<Repeat>>,
 }
@@ -66,14 +117,15 @@ impl DeleteProgress {
         tree.insert_building(frame, DeleteProgress::build)
     }
 
-    /// The box for the delete `job`, kept up to date with it.
-    pub fn insert_for(tree: &mut Tree, frame: Frame, job: EraseJob) -> WidgetId {
+    /// The box for `job`, a delete's or a change of attributes', kept up to
+    /// date with it.
+    pub fn insert_for(tree: &mut Tree, frame: Frame, job: impl JobProgress + 'static) -> WidgetId {
         let id = DeleteProgress::insert(tree, frame);
         let progress = tree
             .get_mut::<DeleteProgress>(id)
             .expect("a DeleteProgress");
         DeleteProgress::show(&progress.markup, &job);
-        progress.job = Some(job);
+        progress.job = Some(Rc::new(job));
         id
     }
 
@@ -93,7 +145,7 @@ impl DeleteProgress {
         }
     }
 
-    fn show(markup: &DeleteProgressMarkup, job: &EraseJob) {
+    fn show(markup: &DeleteProgressMarkup, job: &dyn JobProgress) {
         markup.action.set(job.action().to_string());
         markup.path.set(job.path());
         markup.done.set(job.done() as i64);

@@ -137,6 +137,10 @@ impl std::error::Error for DialogError {}
 /// The dialog that closed, and what it answered.
 type Closed = Result<(WidgetId, Answer), DialogError>;
 
+/// Whether OK may close a dialog, asked with the tree: see
+/// [`Dialog::set_valid`].
+pub type Validator = Box<dyn Fn(&mut Tree) -> bool>;
+
 /// A modal window with an OK and a Cancel, and an answer.
 pub struct Dialog {
     pub markup: DialogMarkup,
@@ -149,6 +153,9 @@ pub struct Dialog {
     /// What OK means here, if a derived dialog said; see
     /// [`Dialog::set_accept`].
     accept: Option<Box<dyn Fn() -> Answer>>,
+    /// Whether OK may close the dialog, if a derived dialog said; see
+    /// [`Dialog::set_valid`].
+    valid: Option<Validator>,
 }
 
 impl std::ops::Deref for Dialog {
@@ -189,6 +196,7 @@ impl Dialog {
             result: Reactive::new(Answer::CANCEL).named("Dialog.result"),
             pending: None,
             accept: None,
+            valid: None,
         }
     }
 
@@ -280,6 +288,25 @@ impl Dialog {
         self.accept = Some(Box::new(accept));
     }
 
+    /// Whether OK may close the dialog: Turbo Vision's `Valid(cmOK)`.
+    ///
+    /// True unless a derived dialog finds something it cannot accept -- a
+    /// date that is not one, say -- in which case it says so itself and the
+    /// dialog stays up with what the user typed still in it.
+    pub fn valid(&self, tree: &mut Tree) -> bool {
+        match &self.valid {
+            Some(valid) => valid(tree),
+            None => true,
+        }
+    }
+
+    /// Say whether OK may close the dialog: Python's overridden `valid()`,
+    /// as [`Dialog::set_accept`] is `accept()`.  The dialog is out of the
+    /// tree while it is asked, so the closure reads its own cells.
+    pub fn set_valid(&mut self, valid: impl Fn(&mut Tree) -> bool + 'static) {
+        self.valid = Some(Box::new(valid));
+    }
+
     // -- focus --------------------------------------------------------------
 
     /// This dialog's own buttons, left to right.  Named rather than listed
@@ -345,6 +372,9 @@ impl Dialog {
 impl DialogEvents for Dialog {
     /// `ok` was clicked, and the generated half said so by name.
     async fn on_ok_click(&mut self, id: WidgetId, tree: &mut Tree, _event: &ClickEvent) -> bool {
+        if !self.valid(tree) {
+            return true;
+        }
         Dialog::record_history(id, tree);
         let answer = self.accept();
         self.close(id, tree, answer);

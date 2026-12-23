@@ -46,12 +46,16 @@ use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, filetypes, icons, parse_arguments, version_banner};
 
+/// Python's `tests/test_attr_dialog.py`.
+mod attr_dialog;
 /// Python's `tests/test_copy_dialog.py`.
 mod copy_dialog;
 /// Python's `tests/test_delete_dialog.py`.
 mod delete_dialog;
 /// Python's `tests/test_editor.py`.
 mod editor;
+/// Python's `tests/test_fileattr.py`.
+mod fileattr;
 /// Python's `tests/test_filecopy.py`.
 mod filecopy;
 /// Python's `tests/test_fileerase.py`.
@@ -4486,9 +4490,10 @@ fn a_click_on_a_greyed_caption_does_nothing_and_goes_nowhere() {
 /// table first -- the file manager's, the desktop's Zoom and Close, the
 /// application's.  At 80 columns the Ctrl row closes before *Show*: the
 /// desktop's F4 Close takes the room, which DOS Navigator's file panel row
-/// did not caption.
+/// did not caption.  The Alt row closes before *Exit* the same way: E Attr,
+/// which DN's row did not carry either, takes its room.
 const ALT_STATUS: &str =
-    " F6 Ren  F7 Find  B Sort  C Drive  S Setup  L List  R Re-read  Z Zoom  X Exit";
+    " F6 Ren  F7 Find  B Sort  C Drive  S Setup  L List  R Re-read  E Attr  Z Zoom";
 const CTRL_STATUS: &str =
     " F3 New Manager  F4 Close  F6 Calc  F9 Print  K Desc  L Info  T Tree  Q Preview";
 const SHIFT_STATUS: &str =
@@ -5086,6 +5091,37 @@ fn down_drops_the_list_on_the_second_entry_and_enter_takes_it() {
         )
     );
     assert_eq!(seen[1], ("MkdirDialog", vec!["newer".to_string()], 0));
+}
+
+/// A history list is not a list of choices: typing in it does not search.
+#[test]
+fn a_history_list_does_not_search() {
+    remember("older");
+    remember("newer");
+    let directory = TempDir::new().unwrap();
+    let mut app = navigator(directory.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            key("f7").into(),
+            Action::call(|_| {}),
+            key("down").into(),
+            letter_key('o').into(),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let list = tree.get::<HistoryList>(tree.modal().unwrap()).unwrap();
+                probe.lock().unwrap().push((
+                    modal_name(tree),
+                    list.search.get(),
+                    list.list.cursor.get(),
+                ));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("HistoryList", None, 1)]);
 }
 
 #[test]

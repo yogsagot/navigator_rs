@@ -13,7 +13,9 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
-use crate::widgets::dialog::cluster::{Cluster, ClusterKind};
+use navkit::reactive::Reactive;
+
+use crate::widgets::dialog::cluster::{Cluster, ClusterKind, TriState};
 use crate::widgets::dialog::control::parse_shortcut;
 
 /// A column of independent on/off boxes.
@@ -23,6 +25,16 @@ use crate::widgets::dialog::control::parse_shortcut;
 /// original readable here.
 pub struct CheckBoxes {
     pub base: Cluster,
+    /// The bits shown `[?]`: neither on nor off, *leave it as it is*.
+    /// Turbo Vision's `TMultiCheckBoxes` idea, for one dialog over several
+    /// things that disagree -- File Attributes over files whose modes differ.
+    /// A bit in here is off in `value` as well, so a caller that knows
+    /// nothing of the third state reads it as off and is no worse for it.
+    pub mixed: Reactive<i64>,
+    /// The bits that may come back to `[?]` once moved off it.  A press
+    /// cycles such a bit `?` -> `X` -> blank -> `?`; every other bit stays
+    /// two-state, which is what a box with no `mixed` start wants.
+    pub tristate: Reactive<i64>,
 }
 
 impl std::ops::Deref for CheckBoxes {
@@ -52,9 +64,23 @@ impl CheckBoxes {
         tree.insert_building(frame, CheckBoxes::build)
     }
 
+    /// The third mark.  ASCII, as the brackets are, so every glyph tier has
+    /// it.
+    pub const MIXED_MARK: char = '?';
+
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> CheckBoxes {
+        let mut base = Cluster::build_kind(tree, id, geometry, CHECK_BOXES);
+        let mixed = Reactive::new(0).named("CheckBoxes.mixed");
+        let tristate = Reactive::new(0).named("CheckBoxes.tristate");
+        base.tri_state = Some(TriState {
+            mixed,
+            tristate,
+            mark: CheckBoxes::MIXED_MARK,
+        });
         CheckBoxes {
-            base: Cluster::build_kind(tree, id, geometry, CHECK_BOXES),
+            base,
+            mixed,
+            tristate,
         }
     }
 

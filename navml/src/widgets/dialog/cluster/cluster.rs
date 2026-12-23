@@ -59,6 +59,20 @@ impl ClusterKind {
     };
 }
 
+/// `CheckBoxes`' third state, which the cluster's toggle and painting
+/// consult: Python's overridden `toggle`, `mark_char` and `mark_states`.  The
+/// cells are the check boxes' own `mixed` and `tristate`, handed down because
+/// a Rust base cannot call a method its embedder defines.
+#[derive(Clone, Copy)]
+pub struct TriState {
+    /// The bits shown with `mark`: neither on nor off.
+    pub mixed: Reactive<i64>,
+    /// The bits that may come back to `mixed` once moved off it.
+    pub tristate: Reactive<i64>,
+    /// The third mark.
+    pub mark: char,
+}
+
 /// A column of captions, each with a mark in front of it.
 pub struct Cluster {
     pub base: Control,
@@ -74,6 +88,8 @@ pub struct Cluster {
     /// radio button column.  The meaning is the [`ClusterKind`]'s.
     pub value: Reactive<i64>,
     pub kind: ClusterKind,
+    /// The third state, for a kind that has one (`CheckBoxes`).
+    pub tri_state: Option<TriState>,
 }
 
 impl std::ops::Deref for Cluster {
@@ -107,6 +123,7 @@ impl Cluster {
             sel: Reactive::new(0).named("Cluster.sel"),
             value: Reactive::new(0).named("Cluster.value"),
             kind,
+            tri_state: None,
         }
     }
 
@@ -115,9 +132,56 @@ impl Cluster {
         (self.kind.chosen)(self.value.get(), index)
     }
 
+    /// Whether item `index` shows the third mark.
+    pub fn is_mixed(&self, index: usize) -> bool {
+        self.tri_state
+            .is_some_and(|tri| index < 63 && tri.mixed.get() & (1 << index) != 0)
+    }
+
     /// Turn item `index` on, or over.
+    ///
+    /// With a third state a press cycles a mixed bit to on, an on bit to
+    /// off, and an off bit back to mixed where `tristate` lets it, else on.
     pub fn toggle(&self, index: usize) {
+        if let Some(tri) = self.tri_state
+            && index < 63
+        {
+            let bit = 1_i64 << index;
+            let (mixed, value) = (tri.mixed.get(), self.value.get());
+            if mixed & bit != 0 {
+                tri.mixed.set(mixed & !bit);
+                self.value.set(value | bit);
+            } else if value & bit != 0 {
+                self.value.set(value & !bit);
+            } else if tri.tristate.get() & bit != 0 {
+                tri.mixed.set(mixed | bit);
+            } else {
+                self.value.set(value | bit);
+            }
+            return;
+        }
         self.value.set((self.kind.toggle)(self.value.get(), index));
+    }
+
+    /// The character between item `index`'s brackets: `off` or `on` by
+    /// [`Cluster::chosen`], or the third state's own mark.
+    pub fn mark_char(&self, index: usize, off: char, on: char) -> char {
+        if let Some(tri) = self.tri_state
+            && self.is_mixed(index)
+        {
+            return tri.mark;
+        }
+        if self.chosen(index) { on } else { off }
+    }
+
+    /// The states the `mark` part is styled by, beyond `selected`: `checked`,
+    /// and `mixed` where there is a third state.
+    pub fn mark_states(&self, index: usize) -> Vec<(&'static str, bool)> {
+        let mut states = vec![("checked", self.chosen(index))];
+        if self.tri_state.is_some() {
+            states.push(("mixed", self.is_mixed(index)));
+        }
+        states
     }
 
     fn move_sel(&self, delta: i32) {
@@ -226,6 +290,10 @@ impl Cluster {
             if (0..self.items.with(|items| items.len()) as i32).contains(&target) {
                 self.sel.set(target);
             }
+        } else if event.key == "home" || event.key == "end" {
+            // The first item and the last, wherever the columns put them.
+            let last = self.items.with(|items| items.len()) as i32 - 1;
+            self.sel.set(if event.key == "home" { 0 } else { last });
         } else if event.matches(&["space"]) {
             self.toggle(self.sel.get().max(0) as usize);
         } else {
@@ -326,15 +394,15 @@ impl Widget for Cluster {
                 break;
             }
             let is_sel = index as i32 == sel;
-            let chosen = self.chosen(index);
             let style = geometry.part_style("item", &[], &[("selected", is_sel && focused)]);
-            let mark =
-                geometry.part_style("mark", &[], &[("checked", chosen), ("selected", is_sel)]);
+            let mut states = self.mark_states(index);
+            states.push(("selected", is_sel));
+            let mark = geometry.part_style("mark", &[], &states);
             if items.len() <= rows {
                 surface.fill(0, row, frame.width, 1, ' ', style);
             }
             surface.set_cell(x, row, opening, mark);
-            surface.set_cell(x + 1, row, if chosen { on } else { off }, mark);
+            surface.set_cell(x + 1, row, self.mark_char(index, off, on), mark);
             surface.set_cell(x + 2, row, closing, mark);
             draw_caption(
                 surface,

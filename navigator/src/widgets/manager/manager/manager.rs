@@ -27,16 +27,18 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection, MakeDirectory,
-    MakeLink, QuickSearch, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel,
-    ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
-    ViewAsText,
+    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection,
+    MakeDirectory, MakeLink, QuickSearch, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup,
+    SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View,
+    ViewAsHex, ViewAsText,
 };
+use crate::fileattr::{self, AttrJob, AttrRequest};
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
 use crate::filelink::{self, LinkRequest};
 use crate::job::Job;
 use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::file_ops::attr_dialog::AttrDialog;
 use crate::widgets::file_ops::copy_dialog::CopyDialog;
 use crate::widgets::file_ops::copy_progress::CopyProgress;
 use crate::widgets::file_ops::delete_dialog::DeleteDialog;
@@ -409,6 +411,20 @@ impl Manager {
                 let found = tree.get::<Panel>(panel).expect("a Panel");
                 let (path, hidden) = (found.path.get(), found.show_hidden.get());
                 let _ = tree.spawn(change_directory(waker, panel, path, hidden));
+            }
+        } else if event.downcast_ref::<ChangeAttributes>().is_some() {
+            // Alt+E `cmSetFAttr`: the File Attributes dialog over the
+            // selection.  Started, for the reason `MakeDirectory` gives.
+            let entries = Manager::selection(tree, panel);
+            if let (Some(waker), false) = (tree.waker(), entries.is_empty()) {
+                let here = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let change = DeleteFiles {
+                    panel,
+                    other: self.passive_panel.get(),
+                    entries,
+                    here,
+                };
+                let _ = tree.spawn(change_attributes(waker, change));
             }
         } else if event.downcast_ref::<Delete>().is_some()
             || event.downcast_ref::<DeleteSingle>().is_some()
@@ -1358,6 +1374,70 @@ async fn answer_erase_question(waker: &Waker, question: &EraseQuestion) -> Erase
     }
 }
 
+// -- attributes ---------------------------------------------------------------
+
+/// Ask what to change, change it on a thread, and let both panels look
+/// again.
+///
+/// [`delete_files`]' shape, over Delete's facts: the dialog, then
+/// [`fileattr::run`] on a thread with [`watch_job`] between the two -- the
+/// progress box, the *Erase* box titled *Attributes*, shows only for a long
+/// recursion -- and each failure put as Copy's *Skip* / *Cancel*.  What was
+/// changed without a failure is untagged.
+pub async fn change_attributes(waker: Waker, change: DeleteFiles) {
+    let DeleteFiles {
+        panel,
+        other,
+        entries,
+        here,
+    } = change;
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        AttrDialog::insert_for(tree, Frame::default(), &entries, &here)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<AttrRequest>().cloned() else {
+        return;
+    };
+    let job = AttrJob::new();
+    let _stop = StopOnDrop((*job).clone());
+    let (finished, work) = oneshot::channel();
+    let worker_job = job.clone();
+    std::thread::spawn(move || {
+        let _ = finished.send(fileattr::run(&request, &worker_job));
+    });
+    let box_job = job.clone();
+    let done = watch_job(
+        &waker,
+        work,
+        &job,
+        move |tree| {
+            // The *Erase* box's lines and gauge fit as they are; only the
+            // title is the document's, and so is assigned after it.
+            let id = DeleteProgress::insert_for(tree, Frame::default(), box_job.clone());
+            let progress = tree.get::<DeleteProgress>(id).expect("a DeleteProgress");
+            progress
+                .markup
+                .base
+                .modal()
+                .title
+                .set("Attributes".to_string());
+            id
+        },
+        async |question| {
+            let failure = EraseQuestion::Failure {
+                path: question.path.clone(),
+                message: question.message.clone(),
+            };
+            answer_erase_question(&waker, &failure).await == EraseReply::Yes
+        },
+    )
+    .await;
+    forget_done(&waker, panel, other, &done);
+}
+
 // -- symbolic links -----------------------------------------------------------
 
 /// Ask where, link each entry there, and let both panels look again.
@@ -1580,6 +1660,7 @@ impl Widget for Manager {
             || command.is::<RenameMove>()
             || command.is::<MakeLink>()
             || command.is::<Delete>()
+            || command.is::<ChangeAttributes>()
         {
             // DN's `GetSelection` answering nil: nothing tagged and the
             // cursor on `..`, or a listing that is not a panel's.
@@ -1627,6 +1708,7 @@ impl Widget for Manager {
             EventType::of::<Copy>(),
             EventType::of::<RenameMove>(),
             EventType::of::<MakeLink>(),
+            EventType::of::<ChangeAttributes>(),
             EventType::of::<Delete>(),
             EventType::of::<DeleteSingle>(),
             EventType::of::<ToggleTree>(),

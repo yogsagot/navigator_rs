@@ -229,6 +229,7 @@ dependencies = [
 name = "navml"
 version = "0.0.4"
 dependencies = [
+ "libc",
  "navkit",
  "navml-build",
  "tokio",

@@ -1,4 +1,4 @@
-use crate::commands::{ChangeDirectory, Copy, Delete, Edit, MakeDirectory, MakeLink, RenameMove};
+use crate::commands::{ChangeAttributes, ChangeDirectory, Copy, Delete, Edit, MakeDirectory, MakeLink, RenameMove};
 use crate::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::commands::{ArchiveFiles, Calculator, ChangeDrive, DeleteSingle, DiskInfo, EditNamed};
 use crate::commands::{ExtractArchive, FastRename, FindFile, MakeList, PanelSetup};
@@ -65,6 +65,7 @@ Manager(Window):
         alt+f7: FindFile
         alt+r: Rescan
         alt+t: ChangeDirectory
+        alt+e: ChangeAttributes
         ctrl+f6: Calculator
         ctrl+f9: PrintFile
         ctrl+k: ToggleDescriptions

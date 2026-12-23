@@ -85,6 +85,13 @@ commands! {
     /// was `cmPanelLongCopy`'s, *Split/combine*, which spread a file too big
     /// for one floppy across several and is not ported.
     MakeLink => "SymLnk";
+    /// Alt+E: *File Attributes*, DN's `cmSetFAttr`, read for Linux.
+    ///
+    /// The mode bits, owner, group and modification time of the selection --
+    /// a departure in what it edits, since DN's were the four DOS attributes.
+    /// On the key bar's Alt row, which `StatusDef hcFilePanel`'s never was --
+    /// and which, at 80 columns, now closes before *Exit*.
+    ChangeAttributes => "Attr";
     MakeDirectory => "MkDir";
     /// Ctrl+O: put the windows away to show the console, or bring them back.
     ToggleConsole => "";

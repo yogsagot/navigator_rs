@@ -220,8 +220,12 @@ fn the_markup_s_tree_is_what_paints() {
 
 // -- what a document imports, and what the generator supplies ---------------
 
-const MARKUP_HALVES: [&str; 11] = [
+const MARKUP_HALVES: [&str; 15] = [
     "field",
+    "choice_field",
+    "date_field",
+    "masked_field",
+    "time_field",
     "static_text",
     "label",
     "button",

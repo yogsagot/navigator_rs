@@ -12,8 +12,12 @@
 
 pub mod button;
 pub mod check_boxes;
+pub mod choice_field;
+pub mod choice_line;
 pub mod cluster;
 pub mod control;
+pub mod date_button;
+pub mod date_field;
 #[allow(clippy::module_inception)]
 pub mod dialog;
 pub mod field;
@@ -21,8 +25,12 @@ pub mod history;
 pub mod input_line;
 pub mod label;
 pub mod list_viewer;
+pub mod masked_field;
+pub mod masked_line;
 pub mod modal;
 pub mod radio_buttons;
 pub mod scroll_bar;
 pub mod static_text;
+pub mod time_button;
+pub mod time_field;
 pub mod tree_view;

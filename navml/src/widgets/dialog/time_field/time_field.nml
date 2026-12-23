@@ -1,0 +1,44 @@
+use crate::widgets::dialog::time_button::TimeButton;
+use crate::widgets::dialog::masked_line::{MaskedLine, mask_for};
+use crate::widgets::layout::horizontal_layout::HorizontalLayout;
+use crate::widgets::dialog::label::Label;
+
+#: A caption, a line holding a time, and the `▐↓▌` that drops a
+#: clock face to pick one from.
+#:
+#: `Field`'s shape with a `TimeButton` where the history was: markup alone.
+#: The line is a `MaskedLine`, digits in the places `time_format` gives
+#: them; the button reads it and writes it in the same format, and Alt+Down
+#: in the line drops it; Up and Down step a digit.
+TimeField(HorizontalLayout):
+    #: The caption, with one `~A~` run.
+    property label_text: ""
+
+    #: How many columns the caption takes before the line begins.
+    property label_width: 12
+
+    #: How the line spells a time, in `strftime`'s directives.
+    property time_format: "%H:%M:%S"
+
+    #: The text in the line.
+    alias value: entry.value
+
+    Label:
+        id: caption
+        inline_style: ::navkit::stylesheet::Declarations::parse(&format!("basis: {}; grow: 0", parent.label_width)).expect("two numbers")
+        text: parent.label_text
+        link: Some(entry)
+        align: "left"
+
+    #: Digits in the places the format gives them, typed over.
+    MaskedLine:
+        id: entry
+        mask: mask_for(&parent.time_format).expect("a format of numbers")
+
+    TimeButton:
+        id: picker
+        link: Some(entry)
+        time_format: parent.time_format
+        style:
+            basis: 3
+            grow: 0

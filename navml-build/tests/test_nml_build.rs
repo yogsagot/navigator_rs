@@ -289,14 +289,18 @@ fn the_shipped_components_build() {
         written,
         [
             "widgets/dialog/button/button_nml.rs",
+            "widgets/dialog/choice_field/choice_field_nml.rs",
+            "widgets/dialog/date_field/date_field_nml.rs",
             "widgets/dialog/dialog/dialog_nml.rs",
             "widgets/dialog/field/field_nml.rs",
             "widgets/dialog/input_line/input_line_nml.rs",
             "widgets/dialog/label/label_nml.rs",
             "widgets/dialog/list_viewer/list_viewer_nml.rs",
+            "widgets/dialog/masked_field/masked_field_nml.rs",
             "widgets/dialog/modal/modal_nml.rs",
             "widgets/dialog/scroll_bar/scroll_bar_nml.rs",
             "widgets/dialog/static_text/static_text_nml.rs",
+            "widgets/dialog/time_field/time_field_nml.rs",
             "widgets/window/window_nml.rs",
             "widgets/window_manager/window_manager_nml.rs",
         ]
@@ -328,6 +332,7 @@ fn the_application_s_components_build() {
         [
             "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/editor/edit_window/edit_window_nml.rs",
+            "widgets/file_ops/attr_dialog/attr_dialog_nml.rs",
             "widgets/file_ops/copy_dialog/copy_dialog_nml.rs",
             "widgets/file_ops/copy_progress/copy_progress_nml.rs",
             "widgets/file_ops/delete_dialog/delete_dialog_nml.rs",

@@ -3,4 +3,6 @@
 #[allow(clippy::module_inception)]
 pub mod history;
 
-pub use history::{BUTTON, DROP, History, HistoryHandle, HistoryList};
+pub use history::{
+    BUTTON, Chooser, DROP, History, HistoryHandle, HistoryList, OpenPicker, Picker, StepText, close,
+};
