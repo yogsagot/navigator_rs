@@ -825,12 +825,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `7de74e08e` "Button redesign". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `f43ce4387` "Tests fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `f43ce4387` "Tests fix" (its key-bar test change was taken early, with Edit window).
+screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tests up to the Edit window step's `no` button and the key bar's
+Edit, which the Rust tests already had but for the parser test's "the other three" handlers. Next: `306c06e5a`
+"Button design".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

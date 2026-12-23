@@ -173,14 +173,18 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
             ("wrap", "true"),
         ]
     );
-    // Only `info` carries a handler: the other two reach the hand-written
+    // Only `info` carries a handler: the other three reach the hand-written
     // half through the `on_<id>_<event>` convention, which is the
     // generator's to emit and says nothing in the markup.
     let info = &blocks["info"].handlers;
     assert_eq!(info.len(), 1);
     assert_eq!(info[0].name, "on_click");
     assert_eq!(info[0].body, "root.show_info(event).await");
-    assert!(blocks["ok"].handlers.is_empty() && blocks["cancel"].handlers.is_empty());
+    assert!(
+        ["ok", "no", "cancel"]
+            .iter()
+            .all(|id| blocks[id].handlers.is_empty())
+    );
 }
 
 /// Every `// x.nml:N` in a generated file names a node, not a blank line.
