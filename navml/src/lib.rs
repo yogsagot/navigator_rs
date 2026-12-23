@@ -63,6 +63,7 @@ extern crate self as navml;
 pub mod commands;
 pub mod component;
 pub mod history;
+pub mod quick_search;
 pub mod widgets;
 
 pub use navml_build::MarkupError;

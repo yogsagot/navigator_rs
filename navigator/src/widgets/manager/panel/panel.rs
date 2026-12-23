@@ -29,6 +29,7 @@ use navkit::style::Style;
 use navkit::stylesheet::{StyleProperty, Value};
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
+use navml::quick_search;
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
 use crate::commands::{InsertName, InsertPath};
@@ -515,18 +516,6 @@ pub fn window_text(text: &str, offset: i32, room: i32) -> String {
         "{ELLIPSIS}{}",
         fit_text(&skip_cells(text, offset + MARKER), room - MARKER)
     )
-}
-
-/// Whether `name` begins with `pattern`, `*` standing for any run of
-/// characters and `?` for any one: Midnight Commander's quick search, as
-/// Python's `re.match` of the translated pattern reads it.
-fn begins_with(name: &[char], pattern: &[char]) -> bool {
-    match pattern.first() {
-        None => true,
-        Some('*') => (0..=name.len()).any(|skip| begins_with(&name[skip..], &pattern[1..])),
-        Some('?') => !name.is_empty() && begins_with(&name[1..], &pattern[1..]),
-        Some(&literal) => name.first() == Some(&literal) && begins_with(&name[1..], &pattern[1..]),
-    }
 }
 
 /// `number` with a comma between each group of three digits: Python's
@@ -1072,19 +1061,16 @@ impl Panel {
     /// The first entry from `start` on, wrapping, whose name `text` begins.
     ///
     /// Case folded, and `*` and `?` are wildcards, as they are in Midnight
-    /// Commander's; everything else is literal.  `..` is never found: it is
-    /// not a name anybody searches for.  Python compiles a regular
-    /// expression; no allowed crate has one, and a prefix with two
-    /// wildcards is a few lines by hand.
+    /// Commander's; everything else is literal (navml's
+    /// [`quick_search::begins_with`], which the tree shares).  `..` is never
+    /// found: it is not a name anybody searches for.
     fn find(&self, text: &str, start: usize) -> Option<usize> {
-        let pattern: Vec<char> = text.to_lowercase().chars().collect();
         let names: Vec<String> = self.entries().into_iter().map(|entry| entry.name).collect();
         (0..names.len())
             .map(|step| (start + step) % names.len())
             .find(|&index| {
                 let name = &names[index];
-                name != ".."
-                    && begins_with(&name.to_lowercase().chars().collect::<Vec<_>>(), &pattern)
+                name != ".." && quick_search::begins_with(name, text)
             })
     }
 

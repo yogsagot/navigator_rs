@@ -10,7 +10,8 @@ use navkit::events::{CustomEvent, Event, MouseAction, MouseButton, MouseClickEve
 use navkit::style::DEFAULT_STYLE;
 use navkit::stylesheet::parse;
 use navkit::testing::{FakeTerminal, NoHooks, awaited, key, settle};
-use navkit::{Application, KeyEvent, ScreenBuffer, Surface, Tree, WidgetId};
+use navkit::{Application, KeyEvent, ScreenBuffer, Surface, Tree, Widget, WidgetId};
+use navml::commands::QuickSearch;
 use navml::widgets::dialog::tree_view::{ChosenEvent, TreeNode, TreeRow, TreeView};
 
 fn node(name: &str, children: Vec<TreeNode>, expanded: bool) -> TreeNode {
@@ -343,20 +344,253 @@ fn typing_searches_forward_and_backspace_and_escape_end_it() {
     tree.press([typed('s')]);
     assert_eq!(
         (selected(&tree), tree.view().search.get()),
-        ("share".into(), "s".into())
+        ("share".into(), Some("s".into()))
     );
     tree.press([typed('v')]); // no "sv": stays put
     assert_eq!(
         (selected(&tree), tree.view().search.get()),
-        ("share".into(), "s".into())
+        ("share".into(), Some("s".into()))
     );
     tree.press([key("backspace")]);
-    assert_eq!(tree.view().search.get(), "");
+    assert_eq!(tree.view().search.get(), Some(String::new()));
     tree.press([typed('u'), key("escape")]);
     assert_eq!(
         (selected(&tree), tree.view().search.get()),
-        ("usr".into(), String::new())
+        ("usr".into(), None)
     );
+}
+
+// -- the quick search: a path, typed through the branches it opens ---------
+
+fn ctrl_s() -> KeyEvent {
+    KeyEvent {
+        ctrl: true,
+        ..key("s")
+    }
+}
+
+type Read = Rc<RefCell<Vec<String>>>;
+
+/// `/` with `usr/local/bin`, `usr/lib` and `var`, nothing read, and the
+/// paths whose children have been read, in order.
+fn counted() -> (TreeNode, Read) {
+    fn lazy(name: &str, read: &Read) -> TreeNode {
+        let read = read.clone();
+        TreeNode::lazy(
+            name,
+            Rc::new(move |parent: &TreeNode| {
+                read.borrow_mut().push(parent.name().to_string());
+                let names: &[&str] = match parent.name() {
+                    "/" => &["usr", "var"],
+                    "usr" => &["lib", "local"],
+                    "local" => &["bin", "share"],
+                    _ => &[],
+                };
+                Ok(names.iter().map(|name| lazy(name, &read)).collect())
+            }),
+            None,
+        )
+    }
+    let read: Read = Rc::new(RefCell::new(Vec::new()));
+    let root = lazy("/", &read);
+    root.set_expanded(true);
+    (root, read)
+}
+
+impl Mounted {
+    fn selected(&self) -> String {
+        self.view().selected_node.get().unwrap().name().to_string()
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.press(text.chars().map(typed));
+    }
+}
+
+#[test]
+fn ctrl_s_starts_the_search_and_again_finds_the_next() {
+    let mut tree = sample_tree();
+    tree.press([ctrl_s()]);
+    assert_eq!(tree.view().search.get(), Some(String::new()));
+    assert_eq!(tree.selected(), "/");
+    tree.press([typed('*'), typed('r')]); // a wildcard, then r
+    assert_eq!(tree.selected(), "usr");
+    assert_eq!(tree.view().search.get(), Some("*r".into()));
+    tree.press([ctrl_s()]); // sha-r-e
+    assert_eq!(tree.selected(), "share");
+    tree.press([ctrl_s()]);
+    assert_eq!(tree.selected(), "var");
+    tree.press([ctrl_s()]); // wrapping round
+    assert_eq!(tree.selected(), "usr");
+}
+
+#[test]
+fn a_slash_opens_the_match_and_confines_the_search_to_its_children() {
+    let (root, read) = counted();
+    let mut tree = mounted_tree(Some(root), 30, 10);
+    tree.type_text("us/l");
+    assert_eq!(tree.selected(), "lib");
+    assert_eq!(tree.view().search_path.get(), "us/l");
+    tree.type_text("o/b");
+    assert_eq!(
+        tree.view().selected_node.get().unwrap().names(),
+        ["/", "usr", "local", "bin"]
+    );
+    assert_eq!(tree.view().search_path.get(), "us/lo/b");
+    // Only the branches the path went through were read.
+    assert_eq!(*read.borrow(), ["/", "usr", "local"]);
+    // "v" names var, but var is not inside local: refused.
+    tree.type_text("v");
+    assert_eq!(tree.selected(), "bin");
+    assert_eq!(tree.view().search.get(), Some("b".into()));
+    // Nor does a fresh segment leave the branch: "l" names lib and local,
+    // outside it, and only bin and share are in scope.  (Python's "v" above
+    // matches nothing anywhere, so it does not tell the scope's rule apart.)
+    tree.press([key("backspace"), typed('l')]);
+    assert_eq!(tree.selected(), "bin");
+    assert_eq!(tree.view().search.get(), Some(String::new()));
+}
+
+#[test]
+fn backspace_climbs_back_out_through_a_slash() {
+    let (root, _) = counted();
+    let mut tree = mounted_tree(Some(root), 30, 10);
+    tree.type_text("us/lo/");
+    assert_eq!(tree.selected(), "bin");
+    tree.press([key("backspace")]);
+    assert_eq!(tree.selected(), "local");
+    assert_eq!(tree.view().search_path.get(), "us/lo");
+    // "us/l", then "us/", then the slash itself: back out of usr, onto it.
+    tree.press([key("backspace"), key("backspace"), key("backspace")]);
+    assert_eq!(tree.view().search_path.get(), "us");
+    assert_eq!(tree.view().search_scope.get(), None);
+    assert_eq!(tree.selected(), "usr");
+    tree.press([key("backspace"), key("backspace"), typed('v')]);
+    assert_eq!(tree.selected(), "var"); // every row is in scope again
+}
+
+#[test]
+fn a_slash_first_searches_from_the_root_and_a_leaf_takes_none() {
+    let (root, _) = counted();
+    let mut tree = mounted_tree(Some(root.clone()), 30, 10);
+    tree.press([ctrl_s(), typed('/')]);
+    assert_eq!(tree.view().search_scope.get(), Some(root));
+    assert_eq!(tree.selected(), "usr");
+    tree.press([typed('v'), typed('/')]); // var is empty
+    assert_eq!(tree.view().search_path.get(), "/v");
+    assert_eq!(tree.selected(), "var");
+}
+
+#[test]
+fn any_other_key_ends_the_search_and_does_its_job() {
+    let mut tree = sample_tree();
+    tree.press([typed('b'), key("down")]);
+    assert_eq!(tree.view().search.get(), None);
+    assert_eq!(tree.selected(), "usr");
+}
+
+#[test]
+fn enter_ends_the_search_and_chooses_as_dns_did() {
+    let mut tree = sample_tree();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let probe = seen.clone();
+    tree.app
+        .context
+        .tree
+        .set_handler::<ChosenEvent, _>(tree.id, move |_tree, event| {
+            probe.borrow_mut().push(event.node.name().to_string());
+            Box::pin(async { true })
+        });
+    tree.press([typed('v'), key("enter")]);
+    assert_eq!(tree.view().search.get(), None);
+    assert_eq!(*seen.borrow(), ["var"]);
+}
+
+#[test]
+fn without_type_to_search_typing_is_declined_and_ctrl_s_searches() {
+    let mut tree = sample_tree();
+    tree.view().type_to_search.set(false);
+    let id = tree.id;
+    assert!(!awaited(
+        tree.app.context.tree.dispatch_key(id, &typed('v'))
+    ));
+    assert_eq!(tree.view().search.get(), None);
+    tree.press([ctrl_s(), typed('v')]);
+    assert_eq!(tree.selected(), "var");
+    assert!(tree.tree().edits_text(id));
+}
+
+#[test]
+fn the_footer_shows_the_path_typed_and_the_caret_follows_it() {
+    let (root, _) = counted();
+    let mut tree = mounted_tree(Some(root), 30, 10);
+    tree.type_text("us/l");
+    let footer = tree.rows().last().unwrap().clone();
+    assert!(footer.contains(" Search: us/l "), "{footer}");
+    let (x, y) = tree
+        .tree()
+        .get::<TreeView>(tree.id)
+        .unwrap()
+        .cursor_position()
+        .unwrap();
+    assert_eq!(y, 9);
+    let cells: Vec<char> = footer.chars().collect();
+    let before: String = cells[(x as usize - 4)..x as usize].iter().collect();
+    assert_eq!(before, "us/l");
+}
+
+#[test]
+fn the_search_ends_when_the_keyboard_leaves_the_tree() {
+    let mut tree = sample_tree();
+    tree.press([typed('v')]);
+    tree.app.context.tree.set_focused(None);
+    settle();
+    assert_eq!(tree.view().search.get(), None);
+}
+
+#[test]
+fn a_press_ends_the_search_and_a_wheel_does_not() {
+    let mut tree = sample_tree();
+    let at = |button, action| MouseClickEvent {
+        x: 10,
+        y: 2,
+        button,
+        action,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    tree.press([typed('v')]);
+    awaited(tree.app.handle_now(Event::MouseClick(at(
+        MouseButton::WheelDown,
+        MouseAction::Press,
+    ))));
+    settle();
+    assert_eq!(tree.view().search.get(), Some("v".into()));
+    awaited(
+        tree.app
+            .handle_now(Event::MouseClick(at(MouseButton::Left, MouseAction::Press))),
+    );
+    settle();
+    assert_eq!(tree.view().search.get(), None);
+}
+
+#[test]
+fn a_disabled_tree_does_not_search() {
+    let tree = sample_tree();
+    assert!(tree.tree().command_enabled(&QuickSearch));
+    tree.tree().geometry(tree.id).disabled.set(true);
+    settle();
+    assert!(!tree.tree().command_enabled(&QuickSearch));
+}
+
+#[test]
+fn a_new_root_ends_the_search() {
+    let mut tree = sample_tree();
+    tree.press([typed('v')]);
+    tree.view().root.set(Some(sample()));
+    settle();
+    assert_eq!(tree.view().search.get(), None);
 }
 
 #[test]

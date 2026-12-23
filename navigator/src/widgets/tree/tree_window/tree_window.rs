@@ -1,7 +1,9 @@
 //! The handlers behind `tree_window.nml`.
 //!
-//! What the window says for itself is little: where it opens, and that
-//! Ctrl+R re-reads its tree.  **Enter is not handled here.**  The tree emits
+//! What the window says for itself is little: where it opens, that Ctrl+R
+//! re-reads its tree, and that the tree's quick search shows on its bottom
+//! frame -- the tree has no frame of its own to put it on.  **Enter is not
+//! handled here.**  The tree emits
 //! `ChosenEvent`, this window's generated stub declines it, and it walks on
 //! up to the screen, which is the one thing that knows where the file manager
 //! is.
@@ -10,8 +12,10 @@ use std::path::{Path, PathBuf};
 
 use navkit::commands::Binding;
 use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
+use navkit::reactive::{Computed, Reactive};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
+use navml::widgets::dialog::tree_view::TreeView;
 use navml::widgets::window::Window;
 
 use crate::commands::Rescan;
@@ -30,6 +34,11 @@ pub use tree_window_nml::{TreeWindowEvents, TreeWindowMarkup};
 /// A directory tree in a window of its own, opened on a start directory.
 pub struct TreeWindow {
     pub markup: TreeWindowMarkup,
+    /// The tree's [`TreeView::search`] and [`TreeView::search_path`], read
+    /// to show the search on this window's frame -- painting has no tree to
+    /// ask.
+    search: Reactive<Option<String>>,
+    search_path: Computed<String>,
 }
 
 impl std::ops::Deref for TreeWindow {
@@ -75,7 +84,35 @@ impl TreeWindow {
         markup.base.set_take_keyboard(move |tree, _| {
             tree.focus(view);
         });
-        TreeWindow { markup }
+        // The search shows on this window's frame, and its caret with it.
+        let directory = tree
+            .get_mut::<DirectoryTree>(view)
+            .expect("a DirectoryTree");
+        directory.view.caret_on_name = false;
+        let (search, search_path) = (directory.search, directory.search_path);
+        TreeWindow {
+            markup,
+            search,
+            search_path,
+        }
+    }
+
+    /// Where the tree's search label sits on the bottom frame, and its text.
+    ///
+    /// Centred as the Ctrl+T tree's footer is, and kept clear of the resize
+    /// grip in the corner.  None while there is no search, or no frame.
+    fn search_label(&self) -> Option<(i32, String)> {
+        self.search.get()?;
+        let (width, height) = (self.geometry.width.get(), self.geometry.height.get());
+        if !self.markup.base.framed || height < 2 {
+            return None;
+        }
+        let label: String = format!("{}{} ", TreeView::SEARCH_LABEL, self.search_path.get())
+            .chars()
+            .take((width - 4).max(0) as usize)
+            .collect();
+        let length = label.chars().count() as i32;
+        Some(((width - length).div_euclid(2).max(1), label))
     }
 }
 
@@ -94,8 +131,24 @@ impl Widget for TreeWindow {
         self.markup.base.unmounting(id, tree);
     }
 
+    /// The frame, and over its bottom edge what the tree's search has typed,
+    /// in the title's colours.
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         self.markup.base.render(frame, surface);
+        if let Some((x, label)) = self.search_label() {
+            let style = self.geometry.part_style("title", &[], &[]);
+            surface.draw_text(x, frame.height - 1, &label, style, None);
+        }
+    }
+
+    /// While the tree searches, the caret after what it has typed, on the
+    /// frame.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        let (x, label) = self.search_label()?;
+        let (width, height) = (self.geometry.width.get(), self.geometry.height.get());
+        // Before the label's closing blank, as the panel's caret is.
+        let length = label.chars().count() as i32;
+        Some(((x + length - 1).min(width - 3), height - 1))
     }
 
     fn render_after(&self, frame: &Frame, surface: &mut dyn Surface) {

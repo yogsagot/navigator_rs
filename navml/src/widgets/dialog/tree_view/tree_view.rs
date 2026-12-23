@@ -39,8 +39,22 @@
 //! down a row when it has none -- where `TTreeView` moved Left and Right up
 //! and down, which duplicated the arrows beside them.  Space, `+` and `-` open
 //! or close the branch under the cursor; `*` opens every branch already read;
-//! typing searches forward for a name starting with what was typed; Enter
-//! emits [`ChosenEvent`].  A click on the `[+]` of a row opens it.
+//! Enter emits [`ChosenEvent`].  A click on the `[+]` of a row opens it.
+//!
+//! **The quick search is a path, not a scan** -- `TTreeView`'s own
+//! (`SearchForMask`).  Ctrl+S, or typing where `type_to_search` is on, starts
+//! it; what is typed moves the cursor to the next row from it whose name
+//! begins so (the panel's rule, [`crate::quick_search`]: case folded, `*` and
+//! `?` wildcards, a character that would name nothing refused), and Ctrl+S
+//! again finds the next.  **`/` descends**, as DN's `\` did: the branch
+//! matched opens, the cursor goes to its first child, and what is typed next
+//! is matched among that branch's children alone -- so `us/lo/bi` walks to
+//! `/usr/local/bin`, reading the three directories it names and no other.
+//! That is the answer to the tree being lazy: the search never needs a branch
+//! nobody has opened, because it opens the one it goes into.  `/` before
+//! anything is typed searches from the root, Backspace past a `/` climbs back
+//! out, Esc ends it where it stands, and any other key ends it and does its
+//! job -- Enter chooses, as it did in DN's.
 //!
 //! What opens, closes and moves the cursor is [`TreeCells`], a `Copy` handle
 //! of the view's cells, so that an effect -- which cannot hold the tree --
@@ -52,6 +66,7 @@ use std::fmt;
 use std::io;
 use std::rc::{Rc, Weak};
 
+use navkit::commands::{Binding, Command, binding};
 use navkit::events::{
     CustomEvent, DoubleClickEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent,
 };
@@ -60,6 +75,8 @@ use navkit::reactive::{Computed, Reactive};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Style, Surface, Tree, Widget, WidgetId};
 
+use crate::commands::QuickSearch;
+use crate::quick_search;
 use crate::widgets::dialog::list_viewer::{
     Item, ListKey, ListPainter, ListViewer, ListViewerMarkup,
 };
@@ -456,6 +473,15 @@ impl TreeCells {
     }
 }
 
+/// One `/` of a quick search: the scope before it, what had been typed, and
+/// the node it went into -- what Backspace climbs back to.
+#[derive(Clone, PartialEq)]
+pub struct SearchStep {
+    pub scope: Option<TreeNode>,
+    pub typed: String,
+    pub node: TreeNode,
+}
+
 /// The rows of a [`TreeNode`] tree, with branches drawn between them.
 pub struct TreeView {
     pub list: ListViewer,
@@ -467,8 +493,27 @@ pub struct TreeView {
     /// Bumped whenever a branch opens, closes or is re-read: the node model
     /// is not reactive, and this one counter stands for all of it.
     pub revision: Reactive<u64>,
-    /// What has been typed of a name being searched for, or "" while not.
-    pub search: Reactive<String>,
+    /// What has been typed of the name being searched for since the last
+    /// `/`, or None while the quick search is off.
+    pub search: Reactive<Option<String>>,
+    /// The node whose children the search is confined to, after a `/`; None
+    /// searches every row.
+    pub search_scope: Reactive<Option<TreeNode>>,
+    /// One [`SearchStep`] per `/`.
+    pub search_trail: Reactive<Vec<SearchStep>>,
+    /// Everything typed: each segment a `/` went through, then the current
+    /// one.
+    pub search_path: Computed<String>,
+    /// Whether a printable key starts a search, as in DOS Navigator's tree.
+    /// Off where typing belongs to a command line, and Ctrl+S starts it
+    /// there.
+    pub type_to_search: Reactive<bool>,
+    /// Whether a frameless tree puts the search's caret on the cursor's
+    /// name.  An owner that shows [`TreeView::search_label`] on a frame of
+    /// its own turns it off and places the caret there itself.
+    pub caret_on_name: bool,
+    /// Whether a search is on: [`Widget::edits_text_now`]'s answer.
+    searching: Computed<bool>,
     pub selected_node: Computed<Option<TreeNode>>,
     /// How far the rows are scrolled sideways: `Delta.X`.
     ///
@@ -513,12 +558,33 @@ impl TreeView {
             (need - inner).max(0).min(level * 3 - 4).max(0)
         })
         .named("TreeView.shift");
+        let search: Reactive<Option<String>> = Reactive::new(None).named("TreeView.search");
+        let search_trail: Reactive<Vec<SearchStep>> =
+            Reactive::new(Vec::new()).named("TreeView.search_trail");
+        let search_path = Computed::new(move || {
+            let mut path: String = search_trail.with(|trail| {
+                trail
+                    .iter()
+                    .map(|step| format!("{}/", step.typed))
+                    .collect()
+            });
+            path.push_str(&search.get().unwrap_or_default());
+            path
+        })
+        .named("TreeView.search_path");
         TreeView {
             list,
             root: Reactive::new(None).named("TreeView.root"),
             collapsible: Reactive::new(true).named("TreeView.collapsible"),
             revision: Reactive::new(0).named("TreeView.revision"),
-            search: Reactive::new(String::new()).named("TreeView.search"),
+            search,
+            search_scope: Reactive::new(None).named("TreeView.search_scope"),
+            search_trail,
+            search_path,
+            type_to_search: Reactive::new(true).named("TreeView.type_to_search"),
+            caret_on_name: true,
+            searching: Computed::new(move || search.with(Option::is_some))
+                .named("TreeView.searching"),
             selected_node,
             shift,
         }
@@ -569,8 +635,6 @@ impl TreeView {
 
     // -- input ------------------------------------------------------------
 
-    /// Move to the next row, from `start` on and round, whose name begins
-    /// with `text`.
     /// Open `node` and put the cursor on its first child, or on the next
     /// row when it has none.
     pub fn descend(&self, node: &TreeNode) {
@@ -591,23 +655,140 @@ impl TreeView {
         }
     }
 
-    fn search_for(&self, text: &str, start: i32) {
-        let wanted = text.to_lowercase();
-        let rows: Vec<String> = self
+    // -- the quick search -------------------------------------------------
+
+    /// What the footer says before the path typed.
+    pub const SEARCH_LABEL: &'static str = " Search: ";
+
+    /// ` Search: us/lo/b ` while searching, else "": what a frame shows.
+    ///
+    /// The tree's own footer when it is framed; a frameless tree's owner may
+    /// put it on a frame of its own, as the tree window does.
+    pub fn search_label(&self) -> String {
+        if self.search.with(Option::is_none) {
+            return String::new();
+        }
+        format!("{}{} ", TreeView::SEARCH_LABEL, self.search_path.get())
+    }
+
+    /// Ctrl+S: start searching, with nothing typed yet.
+    pub fn start_search(&self) {
+        if self.search.get_untracked().is_none() {
+            self.search.set(Some(String::new()));
+        }
+    }
+
+    pub fn end_search(&self) {
+        end_search(self.search, self.search_scope, self.search_trail);
+    }
+
+    /// The first row from `start` on, wrapping, inside the search's scope,
+    /// whose name `text` begins.
+    fn find(&self, text: &str, start: i32) -> Option<i32> {
+        let scope = self.search_scope.get_untracked();
+        let rows: Vec<TreeNode> = self
             .list
             .items
             .get_untracked()
             .iter()
-            .map(|item| item.to_string().to_lowercase())
+            .filter_map(|item| item.get::<TreeRow>().map(|row| row.node.clone()))
             .collect();
         let count = rows.len() as i32;
-        for step in 0..count {
-            let index = (start + step).rem_euclid(count);
-            if rows[index as usize].starts_with(&wanted) {
-                self.search.set(text.to_string());
-                self.list.cursor.set(index);
-                return;
+        (0..count)
+            .map(|step| (start + step).rem_euclid(count))
+            .find(|&index| {
+                let node = &rows[index as usize];
+                (scope.is_none() || node.parent() == scope)
+                    && quick_search::begins_with(node.name(), text)
+            })
+    }
+
+    /// `/`: confine the search to the branch it matched, opened.
+    fn descend_search(&self) {
+        let text = self.search.get_untracked().unwrap_or_default();
+        let node = if !text.is_empty() {
+            self.selected_node.get_untracked()
+        } else if self.search_trail.get_untracked().is_empty()
+            && self.search_scope.get_untracked().is_none()
+        {
+            // `/` first: from the root, as DN's leading `\` was.
+            self.root.get_untracked()
+        } else {
+            return;
+        };
+        let Some(node) = node else {
+            return;
+        };
+        if !node.has_children() {
+            return;
+        }
+        let Some(first) = node.children().first().cloned() else {
+            return;
+        };
+        let mut trail = self.search_trail.get_untracked();
+        trail.push(SearchStep {
+            scope: self.search_scope.get_untracked(),
+            typed: text,
+            node: node.clone(),
+        });
+        self.search_trail.set(trail);
+        self.search_scope.set(Some(node));
+        self.search.set(Some(String::new()));
+        // Selecting a child opens its branch, and re-flattens at once.
+        self.cells().select(&first);
+    }
+
+    /// A key while searching: true if the search took it.
+    ///
+    /// Esc ends the search where it stands.  Any other key that is not the
+    /// search's ends it too and is declined, so it goes on to do what it
+    /// always does -- Down moves, Enter chooses.
+    fn search_key(&self, event: &KeyEvent) -> bool {
+        let text = self.search.get_untracked().unwrap_or_default();
+        if event.char == Some('/') {
+            self.descend_search();
+            return true;
+        }
+        if event.is_printable()
+            && let Some(char) = event.char
+        {
+            let typed = format!("{text}{char}");
+            if let Some(found) = self.find(&typed, self.list.cursor.get_untracked()) {
+                self.list.cursor.set(found);
+                self.search.set(Some(typed));
             }
+            return true;
+        }
+        if event.matches(&["backspace"]) {
+            if !text.is_empty() {
+                let mut shorter = text;
+                shorter.pop();
+                self.search.set(Some(shorter));
+            } else {
+                let mut trail = self.search_trail.get_untracked();
+                if let Some(step) = trail.pop() {
+                    self.search_trail.set(trail);
+                    self.search_scope.set(step.scope);
+                    self.search.set(Some(step.typed));
+                    self.cells().select(&step.node);
+                }
+            }
+            return true;
+        }
+        self.end_search();
+        event.matches(&["escape"])
+    }
+
+    /// Ctrl+S starts the search, and while one is on finds the next match.
+    fn quick_search(&self) {
+        match self.search.get_untracked() {
+            None => self.start_search(),
+            Some(text) if !text.is_empty() => {
+                if let Some(found) = self.find(&text, self.list.cursor.get_untracked() + 1) {
+                    self.list.cursor.set(found);
+                }
+            }
+            Some(_) => {}
         }
     }
 
@@ -621,7 +802,24 @@ impl TreeView {
     }
 }
 
+/// End a quick search over its three cells, for an effect that cannot hold
+/// the view.
+fn end_search(
+    search: Reactive<Option<String>>,
+    scope: Reactive<Option<TreeNode>>,
+    trail: Reactive<Vec<SearchStep>>,
+) {
+    search.set(None);
+    scope.set(None);
+    trail.set(Vec::new());
+}
+
 impl ListPainter for TreeView {
+    /// While searching, the path typed so far; otherwise the list's own.
+    fn footer_text(&self, _list: &ListViewer) -> String {
+        self.search_label()
+    }
+
     /// Never: a tree marks the cursor's name, not the line it is on.
     fn row_selected(&self, _list: &ListViewer, _index: usize) -> bool {
         false
@@ -715,16 +913,45 @@ impl Widget for TreeView {
         tree.effect(id, move || cells.flatten())
             .named("TreeView.flatten");
         self.list.declare_effects(id, tree);
+        let (search, scope, trail) = (self.search, self.search_scope, self.search_trail);
+        // The search ends when the keyboard leaves the tree ...
+        let focus_within = self.list.control().geometry.focus_within;
+        tree.effect(id, move || {
+            if !focus_within.get() && search.get_untracked().is_some() {
+                end_search(search, scope, trail);
+            }
+        })
+        .named("TreeView.end_search_unfocused");
+        // ... and when the tree is read again from a new root: its nodes are
+        // gone.
+        let root = self.root;
+        tree.effect(id, move || {
+            root.with(|_| ());
+            if search.get_untracked().is_some() {
+                end_search(search, scope, trail);
+            }
+        })
+        .named("TreeView.end_search_on_new_root");
     }
 
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         self.list.paint(frame, surface, self);
     }
 
-    /// The caret sits after what has been typed, while a search is on.
+    /// While searching, the caret after what has been typed: on the footer
+    /// when there is a frame to carry one, else on the cursor's name, as
+    /// `TTreeView.Draw` put it.
     fn cursor_position(&self) -> Option<(i32, i32)> {
-        let search = self.search.get();
-        if search.is_empty() {
+        let search = self.search.get()?;
+        let geometry = &self.list.control().geometry;
+        if self.list.framed.get() {
+            let width = geometry.width.get();
+            let x = ListViewer::label_x(width, &self.search_label())
+                + length(TreeView::SEARCH_LABEL)
+                + length(&self.search_path.get());
+            return Some((x.min(width - 2), geometry.height.get() - 1));
+        }
+        if !self.caret_on_name {
             return None;
         }
         let row = self.list.selected.get()?.get::<TreeRow>()?.clone();
@@ -747,8 +974,11 @@ impl Widget for TreeView {
             if self.list.control().geometry.inert.get() {
                 return false;
             }
+            if self.search.get_untracked().is_some() && self.search_key(event) {
+                return true;
+            }
             let cells = self.cells();
-            let searching = !self.search.get_untracked().is_empty();
+            let searching = self.search.get_untracked().is_some();
             let char = event.char.filter(|_| event.is_printable());
             if let Some(char) = char
                 && "+- ".contains(char)
@@ -759,28 +989,16 @@ impl Widget for TreeView {
                 }
                 return true;
             }
-            if event.char == Some('*') && !searching {
+            if char == Some('*') {
                 cells.expand_all();
                 return true;
             }
-            if let Some(char) = char
-                && char != ' '
-            {
-                let text = format!("{}{char}", self.search.get_untracked());
-                self.search_for(&text, self.list.cursor.get_untracked());
-                return true;
-            }
-            if event.matches(&["backspace"]) && searching {
-                let mut text = self.search.get_untracked();
-                text.pop();
-                self.search.set(text);
-                return true;
-            }
-            if searching {
-                self.search.set(String::new());
-                if event.matches(&["escape"]) {
-                    return true;
+            if char.is_some() {
+                if !self.type_to_search.get_untracked() {
+                    return false;
                 }
+                self.start_search();
+                return self.search_key(event);
             }
             let node = cells.selected_node();
             if event.matches(&["left", "backspace"]) {
@@ -815,6 +1033,12 @@ impl Widget for TreeView {
         tree: &'a mut Tree,
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
+        if event.action == MouseAction::Press
+            && !event.is_wheel()
+            && self.search.get_untracked().is_some()
+        {
+            self.end_search();
+        }
         if event.action == MouseAction::Press
             && event.button == MouseButton::Left
             && !self.list.control().geometry.inert.get()
@@ -851,12 +1075,37 @@ impl Widget for TreeView {
         })
     }
 
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        vec![("ctrl+s", binding(QuickSearch))]
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![EventType::of::<QuickSearch>()]
+    }
+
+    fn enables(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> bool {
+        if (command as &dyn Any).is::<QuickSearch>() {
+            return !self.list.control().geometry.inert.get();
+        }
+        true
+    }
+
+    /// True while searching, so a command line's Enter, Home, End and Tab
+    /// step aside and reach the search, which ends on them.
+    fn edits_text_now(&self) -> Option<Computed<bool>> {
+        Some(self.searching)
+    }
+
     fn on_custom_event<'a>(
         &'a mut self,
         id: WidgetId,
         tree: &'a mut Tree,
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
+        if event.downcast_ref::<QuickSearch>().is_some() {
+            self.quick_search();
+            return navkit::handled(true);
+        }
         self.list.on_custom_event(id, tree, event)
     }
 }

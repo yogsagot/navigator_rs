@@ -1036,6 +1036,21 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   entries are now a `Derived` -- `Slot(index)`, an alias as before, or `Colors(fg, bg)`, a DOS pair written as
   colours where no slot fits (`root-title`, 15 on 4). Every theme was regenerated and matches Python's byte for
   byte, as does the sheet.
+- Tree quick search (Python's `2f995ea6b`): **every tree has Ctrl+S quick search, and it is a path** (DN's
+  `SearchForMask`). `QuickSearch` is now navml's command (nav re-exports it), and the matching rule is
+  **`navml::quick_search::begins_with`** (case folded, `*`/`?`), which `Panel::find` uses too. `TreeView` binds
+  Ctrl+S in its own key table and handles it; `search` is a `Reactive<Option<String>>` (None while off),
+  `search_scope`, `search_trail` (`SearchStep { scope, typed, node }`), the computed `search_path`, and
+  `type_to_search` (a field the markup reaches through `DirectoryTree`'s `Deref`; Manager's tree sets it false, so
+  typing there goes to the command line). `/` opens the match and confines the search to its children (first: from
+  the root), Backspace past a `/` climbs back out, Esc ends it, any other key ends it and does its job -- Enter
+  chooses. Its `edits_text_now` follows the search; two effects in `mounted` end it when the keyboard leaves or the
+  root changes, and a press ends it. A framed tree's footer shows ` Search: path `; `caret_on_name` (a plain field)
+  is turned off by `TreeWindow`, which paints the label on its bottom frame in the title's colours and places the
+  caret, reading copies of the two cells taken in `build`. `ChangeDirDialog` grows with the screen (three quarters by
+  four fifths, 49 by 17 the floor): its controls are bound against the dialog's edges in markup, and
+  `modal_width`/`modal_height` are bound in its `build` from the parent geometry, since a Rust document cannot read
+  its root's parent.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1047,7 +1062,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `8ad0852ed` "Root title color". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `2f995ea6b` "Tree quick search". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1057,7 +1072,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `2f995ea6b` "Tree quick search".
+Next: `cf24e44e7` "Menu entries".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

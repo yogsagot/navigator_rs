@@ -74,6 +74,27 @@ impl ChangeDirDialog {
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> ChangeDirDialog {
         let base = Dialog::build(tree, id, geometry);
         let mut markup = ChangeDirDialogMarkup::build(tree, id, base);
+        // Three quarters of the screen's width and four fifths of its
+        // height, never closer than two columns and one row to its edges,
+        // and never less than DOS Navigator's 49 by 17: Python's
+        // `modal_width`/`modal_height` lines, which read the root's parent.
+        let parent = geometry.parent;
+        let size = move |own: fn(&Geometry) -> i32, floor: i32, margin: i32, share: (i32, i32)| {
+            move || {
+                parent.get().map_or(floor, |container| {
+                    let whole = own(&container);
+                    floor.max((whole - margin).min(whole * share.0 / share.1))
+                })
+            }
+        };
+        markup
+            .base
+            .modal_width
+            .bind(size(|g| g.width.get(), 49, 4, (3, 4)));
+        markup
+            .base
+            .modal_height
+            .bind(size(|g| g.height.get(), 17, 2, (4, 5)));
         // Dialog's bottom row and message are not in this layout.
         tree.geometry(markup.base.row).visible.set(false);
         tree.geometry(markup.base.message).visible.set(false);

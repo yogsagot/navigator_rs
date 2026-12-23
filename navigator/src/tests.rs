@@ -5246,6 +5246,68 @@ fn enter_in_the_tree_sends_the_panel_there_now() {
 }
 
 #[test]
+fn typing_in_the_ctrl_t_tree_goes_to_the_command_line() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![ctrl("t").into(), key("tab").into(), letter_key('g').into()],
+    )
+    .unwrap();
+    assert_eq!(command_line(&app).value(), "g");
+    let view = manager(&app).directory_tree;
+    let search = app
+        .context
+        .tree
+        .get::<DirectoryTree>(view)
+        .unwrap()
+        .search
+        .get();
+    assert_eq!(search, None);
+}
+
+/// From the root, every directory down to `alpha` typed whole, `/` between.
+fn walk_to_alpha(root: &Path) -> String {
+    format!("{}/alpha", root.display())
+}
+
+#[test]
+fn ctrl_s_in_the_ctrl_t_tree_walks_a_path_and_enter_sends_the_panel() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    let walk = walk_to_alpha(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    let mut actions: Vec<Action> = vec![ctrl("t").into(), key("tab").into(), ctrl("s").into()];
+    actions.extend(typed(&walk));
+    actions.push(Action::call(move |context| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let view = tree.get::<Manager>(shell.manager).unwrap().directory_tree;
+        let search_path = tree.get::<DirectoryTree>(view).unwrap().search_path.get();
+        probe
+            .lock()
+            .unwrap()
+            .push((search_path, tree.edits_text(view)));
+    }));
+    actions.push(key("enter").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(walk, true)]);
+    // Enter ended the search and chose, as DN's did; the command line kept out.
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+    assert_eq!(command_line(&app).value(), "");
+    let view = manager(&app).directory_tree;
+    let search = app
+        .context
+        .tree
+        .get::<DirectoryTree>(view)
+        .unwrap()
+        .search
+        .get();
+    assert_eq!(search, None);
+}
+
+#[test]
 fn a_cursor_at_rest_in_the_tree_takes_the_panel_with_it() {
     let (_directory, root) = places();
     let mut app = navigator(&root);
@@ -5370,6 +5432,63 @@ fn the_dialog_is_laid_out_as_ttreedialog_lays_it_out() {
         tree.get::<StaticText>(dialog.location).unwrap().text.get(),
         format!(" {}", root.display())
     );
+}
+
+/// The original's 49 by 17 is the floor, and the dialog grows with the
+/// screen, and its controls with it.
+#[test]
+fn the_dialog_takes_its_size_from_the_screen() {
+    for ((columns, lines), (width, height, step)) in
+        [((80, 24), (60, 19, 3)), ((120, 40), (90, 32, 6))]
+    {
+        let (_directory, root) = places();
+        let mut app = Navigator::application(root.clone(), root.clone(), default_scheme())
+            .unwrap()
+            .with_terminal(FakeTerminal::new(columns, lines));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let probe = seen.clone();
+        run_app(
+            &mut app,
+            vec![
+                alt_letter('t').into(),
+                Action::call(|_| {}),
+                Action::call(move |context| {
+                    let tree = &context.tree;
+                    let dialog = change_dir_dialog(tree);
+                    let own = tree.frame(tree.modal().unwrap());
+                    let view = tree.frame(dialog.directory_tree);
+                    let location = tree.frame(dialog.location);
+                    let buttons: Vec<(i32, i32, i32)> = dialog
+                        .buttons_row()
+                        .iter()
+                        .map(|&button| {
+                            let frame = tree.frame(button);
+                            (frame.x, frame.y, frame.width)
+                        })
+                        .collect();
+                    probe.lock().unwrap().push((
+                        (own.width, own.height),
+                        (view.x, view.y, view.width, view.height),
+                        (location.y, location.width),
+                        buttons,
+                    ));
+                }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(
+                (width, height),
+                (1, 1, width - 15, height - 3),
+                (height - 2, width - 16),
+                (0..5)
+                    .map(|index| (width - 13, 2 + index * step, 11))
+                    .collect::<Vec<_>>(),
+            )],
+            "{columns}x{lines}"
+        );
+    }
 }
 
 #[test]
@@ -5658,6 +5777,112 @@ fn closing_the_window_gives_the_keyboard_back_to_the_right_panel() {
     let tree = &app.context.tree;
     assert_eq!(active_window(tree), Some(shell(&app).manager));
     assert_eq!(tree.focused(), Some(manager(&app).right));
+}
+
+// -- the quick search in the dialog and the window ---------------------------
+
+#[test]
+fn the_alt_t_tree_searches_by_typing_or_ctrl_s() {
+    for start in [Vec::new(), vec![Action::from(ctrl("s"))]] {
+        let (_directory, root) = places();
+        let found = Arc::new(Mutex::new(Vec::new()));
+        let after = Arc::new(Mutex::new(Vec::new()));
+        let (first, second) = (found.clone(), after.clone());
+        let mut actions = start;
+        actions.extend(typed(&walk_to_alpha(&root)));
+        actions.push(Action::call(move |context| {
+            let tree = &context.tree;
+            let dialog = change_dir_dialog(tree);
+            let view = tree.get::<TreeView>(dialog.directory_tree).unwrap();
+            first
+                .lock()
+                .unwrap()
+                .push((dialog.accept(), view.search.get().is_some()));
+        }));
+        actions.push(key("escape").into());
+        actions.push(Action::call(move |context| {
+            let tree = &context.tree;
+            let dialog = change_dir_dialog(tree);
+            let view = tree.get::<TreeView>(dialog.directory_tree).unwrap();
+            second.lock().unwrap().push(view.search.get());
+        }));
+        chdir_run(&root, actions);
+        assert_eq!(*found.lock().unwrap(), [(Some(root.join("alpha")), true)]);
+        // Esc ended the search and left the dialog up (`change_dir_dialog`
+        // found it).
+        assert_eq!(*after.lock().unwrap(), [None]);
+    }
+}
+
+#[test]
+fn the_tree_window_searches_and_enter_sends_the_panel() {
+    let (_directory, root) = places();
+    let mut actions = typed(&walk_to_alpha(&root));
+    actions.push(key("enter").into());
+    let app = tree_window_run(&root, actions);
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+}
+
+#[test]
+fn the_tree_window_shows_the_search_on_its_bottom_frame() {
+    let (_directory, root) = places();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let bottom = |seen: &Arc<Mutex<Vec<_>>>| {
+        let probe = seen.clone();
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let window = active_window(tree).unwrap();
+            let frame = tree.frame(window);
+            // render_tree paints a widget where it stands in its parent.
+            let mut buffer =
+                ScreenBuffer::new(frame.x + frame.width, frame.y + frame.height, DEFAULT_STYLE);
+            tree.render_tree(window, &mut buffer);
+            let row: String = (0..frame.width)
+                .map(|x| {
+                    let text = buffer
+                        .get(frame.x + x, frame.y + frame.height - 1)
+                        .text
+                        .to_string();
+                    if text.is_empty() {
+                        " ".to_string()
+                    } else {
+                        text
+                    }
+                })
+                .collect();
+            let view = tree.get::<TreeWindow>(window).unwrap().directory_tree;
+            probe.lock().unwrap().push((
+                row,
+                tree.get::<DirectoryTree>(view).unwrap().cursor_position(),
+                tree.get::<TreeWindow>(window).unwrap().cursor_position(),
+                frame.height,
+            ));
+        })
+    };
+    tree_window_run(
+        &root,
+        vec![
+            ctrl("s").into(),
+            letter_key('/').into(),
+            bottom(&seen),
+            key("escape").into(),
+            bottom(&seen),
+        ],
+    );
+    let seen = seen.lock().unwrap();
+    let (row, tree_caret, window_caret, height) = &seen[0];
+    assert!(row.contains(" Search: / "), "{row}");
+    // The caret is the window's, on the frame right after what was typed.
+    assert_eq!(*tree_caret, None);
+    let (x, y) = window_caret.unwrap();
+    assert_eq!(y, height - 1);
+    let cells: Vec<char> = row.chars().collect();
+    let label = " Search: /";
+    let before: String = cells[x as usize - label.len()..x as usize].iter().collect();
+    assert_eq!(before, label);
+    let (row, _, window_caret, _) = &seen[1];
+    assert!(!row.contains("Search"), "{row}"); // Esc ended it
+    assert_eq!(*window_caret, None);
 }
 
 #[test]
