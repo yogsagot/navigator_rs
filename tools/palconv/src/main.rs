@@ -495,13 +495,34 @@ type Departure = (
 ///   is barely legible on a modern screen.  #D8D8D8 is between light grey
 ///   and white, keeps the ground DN chose, and is the dimmest grey that a
 ///   sixteen-colour terminal rounds to white rather than back to light grey.
-const DEPARTURES: [Departure; 1] = [(
-    "default",
-    117,
-    Some(Shade::Hex("#d8d8d8")),
-    None,
-    "lighter text, for contrast",
-)];
+/// * `default` \[85\], the file panel's *Normal text*: the same light grey on
+///   dark grey in DEFAULT.PAL, lifted to the viewer's #D8D8D8 so a file
+///   listing reads as the viewer does.
+/// * `default` \[76\], the editor's *Normal text*: likewise, so an edit
+///   window reads as the viewer does.
+const DEPARTURES: [Departure; 3] = [
+    (
+        "default",
+        76,
+        Some(Shade::Hex("#d8d8d8")),
+        None,
+        "lighter text, as the viewer's [117]",
+    ),
+    (
+        "default",
+        85,
+        Some(Shade::Hex("#d8d8d8")),
+        None,
+        "lighter text, as the viewer's [117]",
+    ),
+    (
+        "default",
+        117,
+        Some(Shade::Hex("#d8d8d8")),
+        None,
+        "lighter text, for contrast",
+    ),
+];
 
 const CHAINS: [(usize, &str); 23] = [
     (1, "CBackground[1]"),

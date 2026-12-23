@@ -750,7 +750,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   moves between a panel and the replacement (`focus_target`), and the quick view follows the active panel through
   an effect over the kept panel cells. F3, File > View > As Text / As Hex (`ViewAsText`, `ViewAsHex`) spawn
   `view_file` on the window's desktop, or *Cannot view file*. `palconv` gained Python's **`DEPARTURES`** (`default`
-  [117] is `#d8d8d8`, marked in the theme's comment); every theme still matches Python's byte for byte. Tests:
+  [117] is `#d8d8d8`, marked in the theme's comment; [85] and [76], the panel's and the editor's *Normal text*, too
+  since `f4570ef00`); every theme still matches Python's byte for byte. Tests:
   `navigator/src/tests/viewer.rs` (Python's `test_viewer.py`, a child of `tests.rs` to share its helpers);
   Python's monkeypatched slow `_find` is `viewer::slow_searches`, a thread-local hook a `Finder` takes when made.
   Read-only, as Python's is.
@@ -853,14 +854,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d5a6dcc0b` "Panel display mode". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `f4570ef00` "file listing colors". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
 screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tests up to the Edit window step's `no` button and the key bar's
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
-design" only swaps the button's markers. Next: `f4570ef00` "file listing colors".
+design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
+departures, and the `LIVE` marks `d5a6dcc0b` added); the other themes keep their unmarked [86] and [165], as Python's.
+Next: `a24e29f58` "File type marker and select/unselect".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

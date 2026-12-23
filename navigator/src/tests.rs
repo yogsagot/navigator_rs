@@ -1233,8 +1233,12 @@ fn the_scheme_drives_the_panel_rather_than_decorating_it() {
     let (_directory, root) = fixture();
     let (panel, geometry) = panel(&root);
     // $panel-fg, out of themes/default.nss: entry 85 of DEFAULT.PAL is $87,
-    // light gray on dark gray.
-    assert_eq!(geometry.style.get().fg, Some(LIGHT_GRAY));
+    // light gray on dark gray, lifted to the viewer's #D8D8D8 by palconv's
+    // DEPARTURES.
+    assert_eq!(
+        geometry.style.get().fg,
+        Some(navkit::style::Color::Rgb(0xD8, 0xD8, 0xD8))
+    );
     // A theme is a further sheet loaded after the others, redefining a
     // variable the rules already use -- no rule here is repeated or
     // overridden.
