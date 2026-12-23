@@ -109,6 +109,14 @@ impl FileWindow {
             let path = path.get_untracked().unwrap_or_default();
             format!("View - {}", path.display())
         });
+        let viewer = markup.viewer;
+        // The keyboard is handed in when the desktop activates the window,
+        // not from `mounted`: that runs inside `Desktop::open`'s `add`, before
+        // the desktop has saved which panel the window below had, so closing
+        // this one would hand the keyboard to the left panel.
+        markup.base.set_take_keyboard(move |tree, _| {
+            tree.focus(viewer);
+        });
         FileWindow { markup }
     }
 
@@ -344,7 +352,6 @@ impl Widget for FileWindow {
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         self.markup.base.mounted(id, tree);
-        tree.focus(self.viewer);
     }
 
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {

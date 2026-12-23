@@ -643,6 +643,76 @@ fn a_window_that_gains_a_control_hands_it_the_keyboard() {
     assert!(!tree.geometry(bare).can_focus.get());
 }
 
+/// Python's overridable `take_keyboard()`: the desktop asks it after saving
+/// what the window below had, so closing the window gives that back.
+#[test]
+fn a_window_told_how_to_take_the_keyboard_is_asked_on_activation() {
+    let (mut app, desktop) = desk();
+    let back = open_new(&mut app, desktop, (0, 0, 30, 10));
+    let tree = &mut app.context.tree;
+    let other = focusable(tree, at(1, 8, 5, 1));
+    tree.add(back.id, other);
+    tree.focus(other);
+    let front = window(tree, 40, 0, 30, 10);
+    let second = focusable(tree, at(1, 8, 5, 1));
+    tree.add(front.id, second);
+    tree.get_mut::<Window>(front.id)
+        .unwrap()
+        .set_take_keyboard(move |tree, _| {
+            tree.focus(second);
+        });
+    open(&mut app, desktop, front);
+    assert_eq!(app.context.tree.focused(), Some(second));
+    handle(&mut app, [with("f4", |key| key.ctrl = true)]);
+    assert_eq!(active_window(&app, desktop), Some(back.id));
+    assert_eq!(app.context.tree.focused(), Some(other));
+}
+
+/// A window with three controls whose `take_keyboard` picks the last.
+fn window_taking_its_last(tree: &mut Tree, x: i32) -> (Win, WidgetId, WidgetId) {
+    let win = window(tree, x, 0, 30, 10);
+    let third = focusable(tree, at(1, 7, 5, 1));
+    tree.add(win.id, third);
+    let last = focusable(tree, at(1, 8, 5, 1));
+    tree.add(win.id, last);
+    tree.get_mut::<Window>(win.id)
+        .unwrap()
+        .set_take_keyboard(move |tree, _| {
+            tree.focus(last);
+        });
+    (win, third, last)
+}
+
+/// A press activates a window while it is out of the tree, so the desktop
+/// asks the copy it kept when the window was opened.
+#[test]
+fn a_press_asks_the_take_keyboard_of_a_lifted_window() {
+    let (mut app, desktop) = desk();
+    let (back, third, last) = window_taking_its_last(&mut app.context.tree, 0);
+    open(&mut app, desktop, back);
+    app.context.tree.focus(back.inner);
+    open_new(&mut app, desktop, (40, 0, 30, 10));
+    // What it had is gone, so it is asked again.
+    app.context.tree.remove(back.id, back.inner);
+    handle(&mut app, [press(20, 3), release(20, 3)]);
+    assert_eq!(active_window(&app, desktop), Some(back.id));
+    assert_ne!(app.context.tree.focused(), Some(third));
+    assert_eq!(app.context.tree.focused(), Some(last));
+}
+
+/// Leaving move mode with what had the keyboard gone asks the window too.
+#[test]
+fn move_mode_ends_through_the_window_s_take_keyboard() {
+    let (mut app, desktop) = desk();
+    let (win, third, last) = window_taking_its_last(&mut app.context.tree, 0);
+    open(&mut app, desktop, win);
+    app.context.tree.focus(third);
+    handle(&mut app, [with("f5", |key| key.ctrl = true)]);
+    app.context.tree.remove(win.id, third);
+    handle(&mut app, [Event::Key(key("enter"))]);
+    assert_eq!(app.context.tree.focused(), Some(last));
+}
+
 /// Python's `list_name()`: the title, unless the window was told better.
 #[test]
 fn a_window_is_listed_by_its_title_unless_told_otherwise() {

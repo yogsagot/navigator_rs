@@ -1022,6 +1022,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   DN's *List divider* `[86]` is left inert, and palconv's `LIVE` drops 86. Every theme was regenerated and matches
   Python's byte for byte, as does the sheet. Python adds no test; `a_divider_is_drawn_in_the_frame_s_colours` holds
   the rule.
+- View/Edit loosing panel focus fix (Python's `9a7b3afd5`): `EditWindow`, `FileWindow` and `TreeWindow` no longer
+  focus their editor, viewer or tree from `mounted`, which ran inside `Desktop::open`'s `add` before `activate` saved
+  which panel the file manager had, so closing them handed the keyboard to the left panel. Python overrides
+  `Window.take_keyboard()`; here **`Window::set_take_keyboard(closure)`** (as `set_list_name` is `list_name()`), set
+  in each window's `build`, which the desktop asks through `Window::take_keyboard_with` on activation (and `end_move`
+  does), keeping a copy (`Window::keyboard_taker`) from `open` as it keeps `is_holding_keyboard`, since a window may be
+  lifted while it is activated.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1033,7 +1040,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9ca8e54dd` "Divider color style". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `9a7b3afd5` "View/Edit loosing panel focus fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1043,7 +1050,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `9a7b3afd5` "View/Edit loosing panel focus fix".
+Next: `8ad0852ed` "Root title color".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

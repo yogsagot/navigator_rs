@@ -110,6 +110,13 @@ impl EditWindow {
             move |_| modified.get_untracked(),
             move |waker| Box::pin(ask_to_close(waker, editor)),
         );
+        // The keyboard is handed in when the desktop activates the window,
+        // not from `mounted`: that runs inside `Desktop::open`'s `add`, before
+        // the desktop has saved which panel the window below had, so closing
+        // this one would hand the keyboard to the left panel.
+        markup.base.set_take_keyboard(move |tree, _| {
+            tree.focus(editor);
+        });
         EditWindow { markup }
     }
 
@@ -226,7 +233,6 @@ impl Widget for EditWindow {
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         self.markup.base.mounted(id, tree);
-        tree.focus(self.editor);
     }
 
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {

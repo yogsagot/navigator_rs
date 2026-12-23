@@ -5636,6 +5636,30 @@ fn escape_closes_the_window() {
 }
 
 #[test]
+fn closing_the_window_gives_the_keyboard_back_to_the_right_panel() {
+    let (_directory, root) = places();
+    let mut app = navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            key("tab").into(),
+            Action::call(|context| {
+                let tree = &mut context.tree;
+                let origin = tree.origin().unwrap();
+                tree.emit_soon(origin, OpenTreeWindow);
+            }),
+            Action::call(|_| {}),
+            key("escape").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let tree = &app.context.tree;
+    assert_eq!(active_window(tree), Some(shell(&app).manager));
+    assert_eq!(tree.focused(), Some(manager(&app).right));
+}
+
+#[test]
 fn ctrl_r_rereads_the_window_s_tree() {
     let (_directory, root) = places();
     let seen = Arc::new(Mutex::new(Vec::new()));

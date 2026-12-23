@@ -48,6 +48,7 @@ use crate::commands::{
 };
 use crate::widgets::dialog::dialog::Dialog;
 use crate::widgets::window::Window;
+use crate::widgets::window::window::TakeKeyboard;
 use crate::widgets::window_manager::WindowManagerDialog;
 
 /// A window was opened on a desktop.
@@ -78,6 +79,9 @@ pub struct Desktop {
     /// window is out of the tree -- as it is while a press on it activates
     /// it.
     holding: HashMap<WidgetId, Reactive<bool>>,
+    /// Each opened window's [`Window::set_take_keyboard`], kept for the same
+    /// reason.
+    takers: HashMap<WidgetId, TakeKeyboard>,
 }
 
 impl Desktop {
@@ -91,6 +95,7 @@ impl Desktop {
             active_window: Reactive::new(None).named("Desktop.active_window"),
             saved_focus: HashMap::new(),
             holding: HashMap::new(),
+            takers: HashMap::new(),
         }
     }
 
@@ -107,6 +112,15 @@ impl Desktop {
             tree.find::<Window>(window)
                 .map(|window| window.is_holding_keyboard)
         })
+    }
+
+    /// `window`'s [`Window::set_take_keyboard`]: the copy kept when it was
+    /// opened, else the window's own, if it is in the tree.
+    fn taker(&self, tree: &Tree, window: WidgetId) -> Option<TakeKeyboard> {
+        self.takers
+            .get(&window)
+            .cloned()
+            .or_else(|| tree.find::<Window>(window)?.keyboard_taker())
     }
 
     /// Run `call` with desktop `id` taken out of the tree; None if it is
@@ -150,6 +164,9 @@ impl Desktop {
         if let Some(on) = tree.find::<Window>(window) {
             on.desktop.set(Some(self.active_window));
             self.holding.insert(window, on.is_holding_keyboard);
+            if let Some(taker) = on.keyboard_taker() {
+                self.takers.insert(window, taker);
+            }
         }
         tree.add(id, window);
         if tree.is_mounted(id) {
@@ -200,7 +217,10 @@ impl Desktop {
             return;
         }
         match holding {
-            Some(holding) => Window::take_keyboard(tree, window, holding),
+            Some(holding) => {
+                let taker = self.taker(tree, window);
+                Window::take_keyboard_with(tree, window, holding, taker.as_ref());
+            }
             // Not a `Window` at all: the first thing in it that will take
             // the keyboard, else nothing.
             None => match tree.focusable(window).first() {
@@ -220,6 +240,7 @@ impl Desktop {
         let was_active = self.active_window.get_untracked() == Some(window);
         tree.remove(id, window);
         self.holding.remove(&window);
+        self.takers.remove(&window);
         self.saved_focus.remove(&window);
         if !was_active {
             return;

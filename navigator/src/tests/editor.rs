@@ -450,6 +450,23 @@ fn an_unchanged_text_closes_at_once() {
     assert!(editor_window(&app.context.tree).is_none());
 }
 
+/// The window used to take the keyboard as it was mounted, before the desktop
+/// had saved which panel the file manager had, so closing it handed the
+/// keyboard to the left one.
+#[test]
+fn closing_it_gives_the_keyboard_back_to_the_right_panel() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = vec![press("tab")];
+    actions.extend(edit_text());
+    actions.extend([press("escape"), pause()]);
+    run_app(&mut app, actions).unwrap();
+    let tree = &app.context.tree;
+    assert!(editor_window(tree).is_none());
+    let manager = tree.get::<Manager>(shell_in(tree).manager).unwrap();
+    assert_eq!(tree.focused(), Some(manager.right));
+}
+
 #[test]
 fn undo_takes_back_a_word_typed() {
     let (_directory, root) = files();

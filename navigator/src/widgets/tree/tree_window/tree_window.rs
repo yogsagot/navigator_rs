@@ -66,9 +66,16 @@ impl TreeWindow {
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> TreeWindow {
         let base = Window::build(tree, id, geometry);
-        TreeWindow {
-            markup: TreeWindowMarkup::build(tree, id, base),
-        }
+        let mut markup = TreeWindowMarkup::build(tree, id, base);
+        let view = markup.directory_tree;
+        // The keyboard is handed in when the desktop activates the window,
+        // not from `mounted`: that runs inside `Desktop::open`'s `add`, before
+        // the desktop has saved which panel the window below had, so closing
+        // this one would hand the keyboard to the left panel.
+        markup.base.set_take_keyboard(move |tree, _| {
+            tree.focus(view);
+        });
+        TreeWindow { markup }
     }
 }
 
@@ -81,7 +88,6 @@ impl Widget for TreeWindow {
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         self.markup.base.mounted(id, tree);
-        tree.focus(self.directory_tree);
     }
 
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {

@@ -540,6 +540,26 @@ fn escape_closes_it_and_the_panel_has_the_keyboard_again() {
     assert_eq!(tree.focused(), Some(manager(&app).active_panel.get()));
 }
 
+/// The window used to take the keyboard as it was mounted, before the desktop
+/// had saved which panel the file manager had, so closing it handed the
+/// keyboard to the left one.
+#[test]
+fn closing_it_gives_the_keyboard_back_to_the_right_panel() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = vec![press("tab")];
+    actions.extend(view_text());
+    actions.extend([press("escape"), pause()]);
+    run_app(&mut app, actions).unwrap();
+    let tree = &app.context.tree;
+    assert!(
+        Desktop::windows(tree, shell_of_app(&app).desktop)
+            .iter()
+            .all(|window| tree.get::<FileWindow>(*window).is_none())
+    );
+    assert_eq!(tree.focused(), Some(manager(&app).right));
+}
+
 fn shell_of_app(app: &Application<Navigator>) -> &Shell {
     app.hooks.shell(&app.context.tree)
 }

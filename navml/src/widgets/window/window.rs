@@ -57,6 +57,10 @@ use crate::widgets::desktop::Desktop;
 /// What a window list calls a window; see [`Window::set_list_name`].
 pub type ListName = Rc<dyn Fn(&Tree, WidgetId) -> String>;
 
+/// How a window hands out the keyboard when it is activated; see
+/// [`Window::set_take_keyboard`].
+pub type TakeKeyboard = Rc<dyn Fn(&mut Tree, WidgetId)>;
+
 /// Whether closing a window needs its say first; see
 /// [`Window::set_close_question`].
 pub type MustAsk = Rc<dyn Fn(&Tree) -> bool>;
@@ -221,6 +225,9 @@ pub struct Window {
     /// Whether to ask before closing, and what; see
     /// [`Window::set_close_question`].
     close_question: Option<(MustAsk, AskToClose)>,
+    /// How this window hands out the keyboard in place of
+    /// [`Window::take_keyboard`]; see [`Window::set_take_keyboard`].
+    keyboard_taker: Option<TakeKeyboard>,
 }
 
 impl std::ops::Deref for Window {
@@ -258,6 +265,7 @@ impl Window {
             is_holding_keyboard: Reactive::new(false).named("Window.is_holding_keyboard"),
             list_name: None,
             close_question: None,
+            keyboard_taker: None,
         }
     }
 
@@ -294,6 +302,39 @@ impl Window {
         holding.set(true);
         geometry.can_focus.set(true);
         tree.focus(id);
+    }
+
+    /// Hand the keyboard into window `id` on its activation: `taker`, the
+    /// window's [`Window::set_take_keyboard`], if it has one, else
+    /// [`Window::take_keyboard`].  Both are passed in because the window may
+    /// be out of the tree.
+    pub fn take_keyboard_with(
+        tree: &mut Tree,
+        id: WidgetId,
+        holding: Reactive<bool>,
+        taker: Option<&TakeKeyboard>,
+    ) {
+        match taker {
+            Some(take) => take(tree, id),
+            None => Window::take_keyboard(tree, id, holding),
+        }
+    }
+
+    /// Hand the keyboard into this window otherwise than to its first
+    /// control: a derived window's `take_keyboard()`, as
+    /// [`Window::set_list_name`] is its `list_name()`.  The desktop asks it
+    /// on every activation *after* saving which widget the window below had;
+    /// a window that took the keyboard from `mounted` instead would take it
+    /// inside [`Desktop::open`]'s `add`, before that save, and closing it
+    /// would give the keyboard to the wrong widget below.
+    pub fn set_take_keyboard(&mut self, take: impl Fn(&mut Tree, WidgetId) + 'static) {
+        self.keyboard_taker = Some(Rc::new(take));
+    }
+
+    /// The window's [`Window::set_take_keyboard`], for the desktop to keep a
+    /// copy of.
+    pub fn keyboard_taker(&self) -> Option<TakeKeyboard> {
+        self.keyboard_taker.clone()
     }
 
     /// What the window list calls window `id`: DOS Navigator's `cmGetName`.
@@ -704,7 +745,7 @@ impl Window {
             return;
         }
         self.geometry.can_focus.set(holding.get_untracked());
-        Window::take_keyboard(tree, id, holding);
+        Window::take_keyboard_with(tree, id, holding, self.keyboard_taker.as_ref());
     }
 
     /// The window's own keys, which are the move/size mode's alone.  A
