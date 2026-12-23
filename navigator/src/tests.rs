@@ -4819,6 +4819,60 @@ fn a_prompt_printed_in_another_directory_is_not_shown() {
     assert!(row_of(&desktop(&mut app), 22).starts_with("me$ "));
 }
 
+/// The command line's row as painted now, read inside the loop.
+fn note_command_row(seen: &Arc<Mutex<Vec<String>>>) -> Action {
+    let seen = seen.clone();
+    Action::call(move |context| {
+        let root = context.tree.root().unwrap();
+        context.tree.layout(root, 80, 24);
+        settle();
+        let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+        context.tree.render_tree(root, &mut buffer);
+        seen.lock()
+            .unwrap()
+            .push(row_of(&buffer, 22).trim_end().to_string());
+    })
+}
+
+#[test]
+fn the_last_prompt_stays_while_the_shell_follows_the_panel() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    // Python replaces `Subshell.catching_up`.
+    console(&app).pretend_catching_up.set(Some(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let empty = Arc::new(Mutex::new(Vec::new()));
+    let note_empty = empty.clone();
+    let alpha = root.join("alpha");
+    run_app(
+        &mut app,
+        vec![
+            shell_prompt_with(root.clone(), b"old$ "),
+            right_panel_to(alpha.clone()),
+            key("tab").into(),
+            // The silent cd is on its way: no <dir>> flashes up before its prompt.
+            note_command_row(&seen),
+            on_console(|console| console.pretend_catching_up.set(Some(false))),
+            shell_prompt_with(alpha.clone(), b"new$ "),
+            note_command_row(&seen),
+            // A cd that failed prints its prompt where the shell already was.
+            right_panel_to(root.clone()),
+            shell_prompt_with(alpha.clone(), b"new$ "),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                note_empty
+                    .lock()
+                    .unwrap()
+                    .push(shell.command_prompt_cells(tree).is_empty());
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["old$", "new$"]);
+    assert_eq!(*empty.lock().unwrap(), [true]);
+}
+
 #[test]
 fn the_idle_shell_follows_the_active_panel() {
     let (_directory, root) = fixture();

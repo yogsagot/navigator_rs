@@ -90,6 +90,12 @@ pub struct Console {
     /// one.
     pub prompt: Reactive<Vec<ScreenCell>>,
     pub prompt_cwd: Reactive<Option<PathBuf>>,
+    /// Bumped at every prompt, even one identical to the last: a `cd` that
+    /// failed prints the same prompt in the same place, and is still news.
+    pub prompts: Reactive<u64>,
+    /// When set, what [`Console::catching_up`] answers in place of the
+    /// subshell (Python's tests replace `Subshell.catching_up`).
+    pub pretend_catching_up: Cell<Option<bool>>,
     /// What the mouse has selected, or `None`.  Cleared whenever the view
     /// moves under it -- new output, a scroll -- since the cells it named are
     /// then somewhere else.
@@ -160,6 +166,8 @@ impl Console {
             synced: RefCell::new(None),
             prompt: Reactive::new(Vec::new()).named("Console.prompt"),
             prompt_cwd: Reactive::new(None).named("Console.prompt_cwd"),
+            prompts: Reactive::new(0).named("Console.prompts"),
+            pretend_catching_up: Cell::new(None),
             selection: Reactive::new(None).named("Console.selection"),
             drag_from: Cell::new(None),
             completer: RefCell::new(None),
@@ -329,6 +337,16 @@ impl Console {
     pub fn prompted(&self, data: &[u8], cwd: Option<PathBuf>) {
         self.prompt.set(prompt_cells(data));
         self.prompt_cwd.set(cwd);
+        self.prompts.update(|prompts| prompts + 1);
+    }
+
+    /// A sync is on its way: the shell's next prompt is printed where it
+    /// asked ([`Subshell::catching_up`]).
+    pub fn catching_up(&self) -> bool {
+        match self.pretend_catching_up.get() {
+            Some(answer) => answer,
+            None => self.subshell.borrow().catching_up(),
+        }
     }
 
     /// Send the idle shell to `cwd`, so its next prompt names it; recorded

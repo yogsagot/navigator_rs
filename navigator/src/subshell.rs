@@ -119,6 +119,8 @@ enum Mode {
     Command,
     /// Nothing shown until the prompt.
     Silent,
+    /// A silent `cd` from [`Subshell::sync`]: its prompt ends the catching up.
+    Follow,
     /// Nothing shown until the `O` mark: the line that ran it stays hidden,
     /// what it draws does not.
     Reveal,
@@ -589,6 +591,11 @@ pub struct Subshell {
     is_zle: bool,
     /// Where [`Subshell::sync`] last asked the shell to be, until it is sent.
     wanted: Option<PathBuf>,
+    /// Where the silent `cd` [`Subshell::sync`] sent is taking the shell,
+    /// until the prompt it prints; and whether that `cd` is the line the
+    /// shell is running now.
+    following: Option<PathBuf>,
+    is_following_sent: bool,
     /// Variables set (`Some`) or removed (`None`) in the shell's environment
     /// on top of Navigator's own -- what a test gives a `HOME` of its own
     /// with, where Python's monkeypatches the process's.
@@ -625,6 +632,8 @@ impl Subshell {
             paste: false,
             is_zle: false,
             wanted: None,
+            following: None,
+            is_following_sent: false,
             environment: Vec::new(),
         }
     }
@@ -883,6 +892,12 @@ impl Subshell {
     /// command owns the shell, and one that has not started yet has no
     /// prompt to print.  The prompt that follows is what [`Report::prompt`]
     /// carries.
+    /// A [`Subshell::sync`] is on its way: the next prompt is printed where
+    /// it asked.
+    pub fn catching_up(&self) -> bool {
+        self.is_running() && (self.wanted.is_some() || self.following.is_some())
+    }
+
     pub fn sync(&mut self, cwd: &Path) -> Report {
         self.wanted = Some(cwd.to_path_buf());
         self.follow()
@@ -904,7 +919,10 @@ impl Subshell {
         if Some(wanted.as_path()) == self.cwd.as_deref() {
             return Report::default();
         }
-        self.queue_cd(&wanted);
+        let quoted = shell_quote(&wanted.to_string_lossy());
+        self.following = Some(wanted);
+        self.queue
+            .push_back((format!(" cd -- {quoted}"), Mode::Follow));
         self.send_next()
     }
 
@@ -920,6 +938,7 @@ impl Subshell {
         let silent = mode != Mode::Command;
         self.silent = silent;
         self.is_revealing = mode == Mode::Reveal;
+        self.is_following_sent = mode == Mode::Follow;
         if !silent {
             // The prompt the shell printed and we kept back, so the command
             // it is about to echo lands after it, as it would have typed.
@@ -1109,6 +1128,10 @@ impl Subshell {
             _ => {
                 self.in_prompt = false;
                 self.ready = true;
+                if self.is_following_sent {
+                    self.following = None;
+                    self.is_following_sent = false;
+                }
                 let mut report = Report {
                     prompt: Some((self.prompt.clone(), self.cwd.clone())),
                     ..Report::default()
@@ -1133,6 +1156,8 @@ impl Subshell {
         drop(process);
         self.forget_questions();
         self.ready = false;
+        self.following = None;
+        self.is_following_sent = false;
         self.queue.clear();
         self.cleanup();
         let was_busy = self.busy.get_untracked();

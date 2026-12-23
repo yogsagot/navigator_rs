@@ -788,6 +788,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   this one: `SearchProgress` unbinds the OK caption before renaming it *Stop* (`7de74e08e`; at `b8188b33b` Python's
   Search Progress raised and its long-search test hangs), and the key-bar test counts Edit as enabled (`f43ce4387`
   "Tests fix"; Python's fails at `b8188b33b`). Tests: `navigator/src/tests/editor.rs` (Python's `test_editor.py`).
+- Shell prompt flashing fix (Python's `83d2a5a7f`): `Subshell::sync`'s silent `cd` is queued as `Mode::Follow`, and
+  the shell is **`catching_up()`** (running, with a sync wanted or that `cd` not yet answered by its prompt). While
+  it is, `Shell::command_prompt_cells` keeps the last prompt instead of `<dir>>` flashing up for a frame; a `cd` that
+  fails still falls back to `<dir>>`, since `Console::prompts` (bumped at every prompt) makes the next one re-decide.
+  `Console::pretend_catching_up` stands in for Python's monkeypatched property. On the pty the flash shows only in
+  the raw stream (`tree/alpha>` written twice without the fix, never with it, nor by Python).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -799,12 +805,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `b8188b33b` "Edit window". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `83d2a5a7f` "Shell prompt flashing fix". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
-screenshot tool and its docs.) Next: `83d2a5a7f` "Shell prompt flashing fix".
+screenshot tool and its docs.) Next: `7de74e08e` "Button redesign" (its `SearchProgress` caption change was taken early, with Edit window).
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
