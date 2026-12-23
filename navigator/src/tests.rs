@@ -1338,6 +1338,96 @@ fn the_list_mode_marks_a_name_cut_at_the_edge() {
     assert!(row.ends_with(" za...│"), "{row}");
 }
 
+// -- dividers meeting the frame ---------------------------------------------
+
+/// The panel's own paint at its own size.
+fn painted_panel(panel: &Panel) -> ScreenBuffer {
+    let frame = panel.geometry.frame();
+    let mut buffer = ScreenBuffer::new(frame.width, frame.height, DEFAULT_STYLE);
+    panel.render(&frame, &mut buffer);
+    buffer
+}
+
+/// Where the dividers stand: after every column but the last.
+fn divider_columns(panel: &Panel) -> Vec<i32> {
+    let spans = panel.column_spans();
+    spans[..spans.len().saturating_sub(1)]
+        .iter()
+        .map(|&(_, x, width)| x + width)
+        .collect()
+}
+
+#[test]
+fn a_divider_meets_the_frame_in_a_tee_matching_the_frame() {
+    let (_directory, root) = fixture();
+    // Wide enough that the path leaves a divider clear.
+    let mut app = Navigator::application(root.clone(), root.clone(), default_scheme())
+        .unwrap()
+        .with_terminal(FakeTerminal::new(200, 24));
+    run_app(&mut app, vec![]).unwrap();
+    left(&app).cycle_view_mode();
+    right(&app).cycle_view_mode();
+    settle();
+    // The active panel's frame is double, the other's single.
+    for (panel, tees) in [(left(&app), ["╤", "╧"]), (right(&app), ["┬", "┴"])] {
+        let buffer = painted_panel(panel);
+        let columns = divider_columns(panel);
+        assert!(!columns.is_empty());
+        let bottom = panel.geometry.height.get() - 1;
+        let title = panel.title_text();
+        for &x in &columns {
+            // The top edge carries the path, which may stand on the cell.
+            let top = char_at(&buffer, x, 0);
+            assert!(top == tees[0] || title.contains(&top), "{top}");
+            assert_eq!(char_at(&buffer, x, bottom), tees[1]);
+        }
+        assert!(columns.iter().any(|&x| char_at(&buffer, x, 0) == tees[0]));
+    }
+}
+
+#[test]
+fn the_list_mode_has_no_tee_after_its_last_column() {
+    let (_directory, root) = six_letter_files(10);
+    let panel = list_panel(&root, 60, 10);
+    let buffer = painted_panel(&panel);
+    let columns = panel.list_columns.get();
+    let between = columns[0].1 + columns[0].2;
+    let last = columns.last().unwrap();
+    let after = last.1 + last.2;
+    assert_eq!(char_at(&buffer, between, 9), "┴");
+    assert_eq!(char_at(&buffer, after, 9), "─");
+}
+
+#[test]
+fn a_tee_leaves_the_footer_standing_on_its_cell() {
+    let name = "a_long_name_crossing_the_divider";
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::write(root.join(name), "").unwrap();
+    let (panel, _) = sized_panel(&root, 40, 10);
+    panel.cycle_view_mode();
+    settle();
+    panel.cursor.set(1);
+    settle();
+    let buffer = painted_panel(&panel);
+    let footer = row_of(&buffer, 9);
+    assert!(footer.contains(name), "{footer}");
+    assert!(!footer.contains('┴') && !footer.contains('╧'), "{footer}");
+}
+
+#[test]
+fn an_ascii_terminal_joins_the_divider_with_a_plus() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_ASCII);
+    run_app(&mut app, vec![]).unwrap();
+    let panel = right(&app);
+    panel.cycle_view_mode();
+    settle();
+    let buffer = painted_panel(panel);
+    let x = divider_columns(panel)[0];
+    assert_eq!(char_at(&buffer, x, panel.geometry.height.get() - 1), "+");
+}
+
 #[test]
 fn left_and_right_move_a_column_in_the_list_mode() {
     let (_directory, root) = six_letter_files(30);

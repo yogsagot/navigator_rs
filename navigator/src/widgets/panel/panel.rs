@@ -1219,7 +1219,7 @@ impl Panel {
     }
 
     /// `(heading, x, width)` for the columns of the current mode.
-    fn column_spans(&self) -> Vec<(&'static str, i32, i32)> {
+    pub(crate) fn column_spans(&self) -> Vec<(&'static str, i32, i32)> {
         match self.view_mode.get() {
             ShowMode::Simple => Vec::new(),
             ShowMode::Detailed => self
@@ -1438,7 +1438,10 @@ impl ListPainter for Panel {
     ///
     /// Drawn before the rows, so the cursor bar covers a divider it crosses
     /// -- DN's did.  Nothing in the simple mode, and nothing over an error.
-    fn render_header(&self, list: &ListViewer, _frame: &Frame, surface: &mut dyn Surface) {
+    /// A divider meets the frame in a tee at each end, `┬`/`┴` or `╤`/`╧` as
+    /// the frame is single or double, except where the title or the footer
+    /// already stands on that cell.
+    fn render_header(&self, list: &ListViewer, frame: &Frame, surface: &mut dyn Surface) {
         if self.view_mode.get() == ShowMode::Simple || list.error.get().is_some() {
             return;
         }
@@ -1448,6 +1451,8 @@ impl ListPainter for Panel {
         let glyph = self.divider_glyph();
         let heading = self.geometry.part_style("heading", &[], &[]);
         let divider = self.geometry.part_style("divider", &[], &[]);
+        let horizontal = self.geometry.box_charset()[4];
+        let [_, _, top_tee, bottom_tee, _] = self.geometry.box_joins();
         let spans = self.column_spans();
         for (index, &(text, x, width)) in spans.iter().enumerate() {
             let shown = width.min(right - x);
@@ -1468,6 +1473,14 @@ impl ListPainter for Panel {
             if index + 1 < spans.len() && edge < right {
                 for y in top..bottom {
                     surface.draw_text(edge, y, &glyph, divider, Some(1));
+                }
+                if list.framed.get() {
+                    for (y, tee) in [(0, top_tee), (frame.height - 1, bottom_tee)] {
+                        let cell = surface.get(edge, y);
+                        if cell.text.chars().eq([horizontal]) {
+                            surface.set_cell(edge, y, tee, cell.style);
+                        }
+                    }
                 }
             }
         }
