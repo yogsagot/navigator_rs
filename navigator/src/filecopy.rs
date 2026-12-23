@@ -449,7 +449,7 @@ impl Destination {
 }
 
 /// `os.path.expanduser` for `~` and `~/...`.
-fn expand_user(text: &str) -> String {
+pub fn expand_user(text: &str) -> String {
     match text.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => match std::env::var("HOME") {
             Ok(home) => format!("{}{rest}", home.trim_end_matches('/')),
@@ -527,7 +527,11 @@ fn is_root() -> bool {
 }
 
 /// `error` as Python's `_message` words it: the file's name and the reason.
-fn message(path: &Path, error: &io::Error) -> String {
+/// `name: reason`, as an error box shows an `io::Error` about `path`.
+///
+/// Python's `error_message(error)` reads the name off the `OSError`; a Rust
+/// error does not carry its path, so the caller passes it.
+pub fn error_message(path: &Path, error: &io::Error) -> String {
     let reason = error_text(error);
     match path.file_name() {
         Some(name) => format!("{}: {reason}", name.to_string_lossy()),
@@ -724,7 +728,7 @@ impl<'a> Copier<'a> {
             if let Err(error) = fs::create_dir_all(&destination.directory) {
                 self.fail(
                     &destination.directory,
-                    message(&destination.directory, &error),
+                    error_message(&destination.directory, &error),
                 )?;
                 return Ok(());
             }
@@ -774,7 +778,7 @@ impl<'a> Copier<'a> {
         self.checkpoint()?;
         let metadata = match self.stat(source) {
             Ok(metadata) => metadata,
-            Err(error) => return self.fail(source, message(source, &error)),
+            Err(error) => return self.fail(source, error_message(source, &error)),
         };
         let kind = metadata.file_type();
         if kind.is_dir() {
@@ -838,7 +842,7 @@ impl<'a> Copier<'a> {
                     return Ok(true);
                 }
                 Err(error) if error.raw_os_error() != Some(libc::EXDEV) => {
-                    return self.fail(source, message(source, &error));
+                    return self.fail(source, error_message(source, &error));
                 }
                 // Every directory under this one is across the same line.
                 Err(_) => self.cross_device = true,
@@ -865,13 +869,13 @@ impl<'a> Copier<'a> {
                 .mode((mode & 0o7777) | 0o700)
                 .create(dest);
             if let Err(error) = made_now {
-                return self.fail(dest, message(dest, &error));
+                return self.fail(dest, error_message(dest, &error));
             }
             made = true;
         }
         let mut children: Vec<_> = match fs::read_dir(source) {
             Ok(entries) => entries.flatten().map(|entry| entry.file_name()).collect(),
-            Err(error) => return self.fail(source, message(source, &error)),
+            Err(error) => return self.fail(source, error_message(source, &error)),
         };
         children.sort();
         let mut complete = true;
@@ -891,7 +895,7 @@ impl<'a> Copier<'a> {
             && complete
             && let Err(error) = fs::remove_dir(source)
         {
-            return self.fail(source, message(source, &error));
+            return self.fail(source, error_message(source, &error));
         }
         Ok(complete)
     }
@@ -926,7 +930,7 @@ impl<'a> Copier<'a> {
             match rename(source, &dest) {
                 Ok(()) => return Ok(true),
                 Err(error) if error.raw_os_error() != Some(libc::EXDEV) => {
-                    return self.fail(source, message(source, &error));
+                    return self.fail(source, error_message(source, &error));
                 }
                 Err(_) => {}
             }
@@ -938,7 +942,7 @@ impl<'a> Copier<'a> {
             std::os::unix::fs::symlink(target, &dest)
         });
         if let Err(error) = made {
-            return self.fail(source, message(source, &error));
+            return self.fail(source, error_message(source, &error));
         }
         if self.preserve {
             set_times(&dest, metadata, false);
@@ -950,7 +954,7 @@ impl<'a> Copier<'a> {
         if self.is_move
             && let Err(error) = fs::remove_file(source)
         {
-            return self.fail(source, message(source, &error));
+            return self.fail(source, error_message(source, &error));
         }
         Ok(true)
     }
@@ -983,7 +987,7 @@ impl<'a> Copier<'a> {
                     return Ok((Resolution::New, dest));
                 }
                 Err(error) => {
-                    self.fail(&dest, message(&dest, &error))?;
+                    self.fail(&dest, error_message(&dest, &error))?;
                     return Ok((Resolution::Skip, dest));
                 }
             };
@@ -1083,7 +1087,7 @@ impl<'a> Copier<'a> {
                 }
                 Err(error) if error.raw_os_error() != Some(libc::EXDEV) => {
                     job.add_done(size);
-                    return self.fail(source, message(source, &error));
+                    return self.fail(source, error_message(source, &error));
                 }
                 Err(_) => {}
             }
@@ -1097,7 +1101,7 @@ impl<'a> Copier<'a> {
         if self.is_move
             && let Err(error) = fs::remove_file(source)
         {
-            return self.fail(source, message(source, &error));
+            return self.fail(source, error_message(source, &error));
         }
         Ok(true)
     }
@@ -1169,7 +1173,7 @@ impl<'a> Copier<'a> {
                 job.inner
                     .done_bytes
                     .store(start_done + metadata.len(), Ordering::Relaxed);
-                self.fail(source, message(&path, &error))
+                self.fail(source, error_message(&path, &error))
             }
         }
     }

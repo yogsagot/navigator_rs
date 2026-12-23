@@ -52,6 +52,8 @@ mod copy_dialog;
 mod editor;
 /// Python's `tests/test_filecopy.py`.
 mod filecopy;
+/// Python's `tests/test_link_dialog.py`.
+mod link_dialog;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::OpenTreeWindow;
@@ -4367,7 +4369,7 @@ const ALT_STATUS: &str =
 const CTRL_STATUS: &str =
     " F3 New Manager  F4 Close  F6 Calc  F9 Print  K Desc  L Info  T Tree  Q Preview";
 const SHIFT_STATUS: &str =
-    " F1 Arc  F2 Ext  F3 Phones  F4 Edit...  F5 Split/Combine  F6 Reanimate  F8 Del";
+    " F1 Arc  F2 Ext  F3 Phones  F4 Edit...  F5 SymLnk  F6 Reanimate  F8 Del";
 
 /// Row `y` of the screen, painted on the loop.
 fn screen_row(context: &mut AppContext, y: i32) -> String {

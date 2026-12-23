@@ -27,11 +27,12 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Copy, Edit, GoParent, InvertSelection, MakeDirectory, QuickSearch, QuickView,
-    RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark,
+    ChangeDirectory, Copy, Edit, GoParent, InvertSelection, MakeDirectory, MakeLink, QuickSearch,
+    QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark,
     ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
+use crate::filelink::{self, LinkRequest};
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::command_line::CommandLine;
 use crate::widgets::copy_dialog::CopyDialog;
@@ -42,6 +43,7 @@ use crate::widgets::edit_window::EditWindow;
 use crate::widgets::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::file_window::FileWindow;
 use crate::widgets::file_window::file_window::{PROGRESS_DELAY, PROGRESS_TICK, close_box};
+use crate::widgets::link_dialog::LinkDialog;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::overwrite_query::OverwriteQuery;
 use crate::widgets::panel::panel::error_text;
@@ -393,10 +395,12 @@ impl Manager {
             }
         } else if event.downcast_ref::<Copy>().is_some()
             || event.downcast_ref::<RenameMove>().is_some()
+            || event.downcast_ref::<MakeLink>().is_some()
         {
             // F5 `cmCopyFiles`, F6 `cmMoveFiles`: the same dialog, F6's with
-            // *Remove source* ticked.  Started, for the reason
-            // `MakeDirectory` gives.
+            // *Remove source* ticked; Shift+F5 its own, cut down from it.
+            // Started, for the reason `MakeDirectory` gives.
+            let is_link = event.downcast_ref::<MakeLink>().is_some();
             let is_move = event.downcast_ref::<RenameMove>().is_some();
             let entries = Manager::selection(tree, panel);
             if let (Some(waker), false) = (tree.waker(), entries.is_empty()) {
@@ -413,7 +417,11 @@ impl Manager {
                     hidden,
                     is_move,
                 };
-                let _ = tree.spawn(copy_files(waker, copy));
+                if is_link {
+                    let _ = tree.spawn(make_links(waker, copy));
+                } else {
+                    let _ = tree.spawn(copy_files(waker, copy));
+                }
             }
         } else if event.downcast_ref::<MakeDirectory>().is_some() {
             // **Started, not awaited.**  A handler that waits for a dialog
@@ -1170,24 +1178,121 @@ async fn answer_copy_question(waker: &Waker, question: &Question) -> Reply {
             );
             yes(ask_yes_no(waker, prompt, "Warning").await)
         }
-        Question::Failure { message, .. } => {
-            let prompt = escape_caption(message);
-            let answer = Dialog::execute(waker, move |tree| {
-                let id = Dialog::insert(tree, Frame::default());
-                let dialog = tree.get::<Dialog>(id).expect("a Dialog");
-                dialog.modal().title.set("Error".to_string());
-                dialog.prompt.set(prompt);
-                dialog.buttons.set("ok-cancel".to_string());
-                let ok = dialog.ok;
-                let text = tree.get::<Button>(ok).expect("a Button").text;
-                text.unbind();
-                text.set("~S~kip".to_string());
-                id
-            })
+        Question::Failure { message, .. } => yes(ask_skip(waker, message).await),
+    }
+}
+
+/// An error with *Skip* and *Cancel*: true to go on without this file.
+async fn ask_skip(waker: &Waker, message: &str) -> bool {
+    let prompt = escape_caption(message);
+    let answer = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Error".to_string());
+        dialog.prompt.set(prompt);
+        dialog.buttons.set("ok-cancel".to_string());
+        let ok = dialog.ok;
+        let text = tree.get::<Button>(ok).expect("a Button").text;
+        text.unbind();
+        text.set("~S~kip".to_string());
+        id
+    })
+    .await;
+    answer.is_ok_and(|answer| answer.get::<bool>() == Some(&true))
+}
+
+// -- symbolic links -----------------------------------------------------------
+
+/// Ask where, link each entry there, and let both panels look again.
+///
+/// [`copy_files`]' shape without the worker: the target is read as Copy's
+/// is, a directory that is not there yet is offered as Copy offers it, and a
+/// link that cannot be made puts Copy's *Skip* / *Cancel*.  What was linked
+/// is untagged.  `copy.is_move` is not read.
+pub async fn make_links(waker: Waker, copy: CopyFiles) {
+    let CopyFiles {
+        panel,
+        other,
+        entries,
+        here,
+        there,
+        hidden,
+        ..
+    } = copy;
+    let dialog_here = here.clone();
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        LinkDialog::insert_for(
+            tree,
+            Frame::default(),
+            &entries,
+            &dialog_here,
+            Some(&there),
+            hidden,
+        )
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<LinkRequest>().cloned() else {
+        return;
+    };
+    let linked = link_each(&waker, &request, &here).await;
+    waker.call(move |context| {
+        let tree = &context.tree;
+        if let Some(found) = tree.get::<Panel>(panel) {
+            if !linked.is_empty() {
+                let mut marked = found.marked.get();
+                marked.retain(|name| !linked.contains(name));
+                found.marked.set(marked);
+            }
+            found.reload();
+        }
+        if let Some(found) = tree.get::<Panel>(other) {
+            found.reload();
+        }
+    });
+}
+
+/// Make the links `request` asks for; answer the names of the sources
+/// linked.
+async fn link_each(
+    waker: &Waker,
+    request: &LinkRequest,
+    here: &std::path::Path,
+) -> HashSet<String> {
+    let mut linked = HashSet::new();
+    let destination = filecopy::resolve_target(&request.target, &request.sources, here);
+    if destination.create {
+        let prompt = format!(
+            "Would you like to create directory {}?",
+            escape_caption(&destination.directory.display().to_string())
+        );
+        if !ask_yes_no(waker, prompt, "Confirm").await {
+            return linked;
+        }
+        if let Err(error) = std::fs::create_dir_all(&destination.directory) {
+            ask_skip(
+                waker,
+                &filecopy::error_message(&destination.directory, &error),
+            )
             .await;
-            yes(answer.is_ok_and(|answer| answer.get::<bool>() == Some(&true)))
+            return linked;
         }
     }
+    for source in &request.sources {
+        let dest = destination.path_for(source);
+        if let Err(error) = filelink::make_link(source, &dest, request.relative) {
+            if !ask_skip(waker, &filecopy::error_message(&dest, &error)).await {
+                break;
+            }
+            continue;
+        }
+        if let Some(name) = source.file_name() {
+            linked.insert(name.to_string_lossy().into_owned());
+        }
+    }
+    linked
 }
 
 /// Say that a directory could not be made, and why, and wait for OK.
@@ -1297,7 +1402,7 @@ impl Widget for Manager {
     /// and the panel is meant.
     fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
         let command = command as &dyn std::any::Any;
-        if command.is::<Copy>() || command.is::<RenameMove>() {
+        if command.is::<Copy>() || command.is::<RenameMove>() || command.is::<MakeLink>() {
             // DN's `GetSelection` answering nil: nothing tagged and the
             // cursor on `..`, or a listing that is not a panel's.
             return !(tree.geometry(self.directory_tree).focus_within.get()
@@ -1343,6 +1448,7 @@ impl Widget for Manager {
             EventType::of::<MakeDirectory>(),
             EventType::of::<Copy>(),
             EventType::of::<RenameMove>(),
+            EventType::of::<MakeLink>(),
             EventType::of::<ToggleTree>(),
             EventType::of::<ToggleShowMode>(),
             EventType::of::<ToggleHidden>(),

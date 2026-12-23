@@ -32,7 +32,7 @@ use navml::widgets::dialog::label::Label;
 use navml::widgets::dialog::radio_buttons::RadioButtons;
 
 use crate::commands::ChooseTarget;
-use crate::filecopy::{ASK, CopyRequest, MOVE, PRESERVE};
+use crate::filecopy::{ASK, CopyRequest, MOVE, PRESERVE, expand_user};
 use crate::widgets::change_dir_dialog::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::panel::DirEntry;
 
@@ -78,7 +78,7 @@ pub fn prompt_for(entries: &[DirEntry], is_move: bool) -> String {
 }
 
 /// `path` with one `/` after it, as Python's `str(path).rstrip("/") + "/"`.
-fn with_slash(path: &Path) -> String {
+pub fn with_slash(path: &Path) -> String {
     format!("{}/", path.display().to_string().trim_end_matches('/'))
 }
 
@@ -241,34 +241,43 @@ impl CopyDialog {
 
     /// `ExecTree`: *Choose Directory*, started rather than awaited -- the
     /// dialog needs the loop this handler holds.
-    ///
-    /// The tree opens on the directory the line names, if there is one, and
-    /// on the panel's otherwise.
-    fn choose_target(&self, id: WidgetId, tree: &mut Tree) {
-        let Some(waker) = tree.waker() else {
-            return;
-        };
-        let typed = tree.get::<Field>(self.target).expect("a Field").value.get();
-        let typed = typed.trim();
-        let typed = PathBuf::from(if typed.is_empty() { "." } else { typed });
-        let mut start = if typed.is_absolute() {
-            typed
-        } else {
-            self.here.join(typed)
-        };
-        while !start.is_dir() {
-            match start.parent() {
-                Some(parent) if parent != start => start = parent.to_path_buf(),
-                _ => break,
-            }
-        }
-        let _ = tree.spawn(choose_target(waker, id, start, self.hidden));
+    fn choose_target(&self, tree: &mut Tree) {
+        choose_target_line(tree, self.target, &self.here, self.hidden);
     }
 }
 
-/// Ask *Choose Directory*, and put where it points on the line of the Copy
-/// dialog `dialog`, selected; the keyboard goes back to the line either way.
-async fn choose_target(waker: Waker, dialog: WidgetId, start: PathBuf, hidden: bool) {
+/// `ExecTree`: *Choose Directory*, and the `Field` `target`'s line becomes
+/// where it points.  Started, not awaited.
+///
+/// The tree opens on the directory the line names, if there is one, and on
+/// `here` otherwise.  Shared with Create symlink, whose line means the same.
+pub fn choose_target_line(tree: &mut Tree, target: WidgetId, here: &Path, hidden: bool) {
+    let Some(waker) = tree.waker() else {
+        return;
+    };
+    let Some(field) = tree.get::<Field>(target) else {
+        return;
+    };
+    let typed = field.value.get();
+    let typed = typed.trim();
+    let typed = PathBuf::from(expand_user(if typed.is_empty() { "." } else { typed }));
+    let mut start = if typed.is_absolute() {
+        typed
+    } else {
+        here.join(typed)
+    };
+    while !start.is_dir() {
+        match start.parent() {
+            Some(parent) if parent != start => start = parent.to_path_buf(),
+            _ => break,
+        }
+    }
+    let _ = tree.spawn(choose_target(waker, target, start, hidden));
+}
+
+/// Ask *Choose Directory*, and put where it points on the line of the
+/// `Field` `target`, selected; the keyboard goes back to the line either way.
+async fn choose_target(waker: Waker, target: WidgetId, start: PathBuf, hidden: bool) {
     let answer = Dialog::execute(&waker, move |tree| {
         ChangeDirDialog::insert_at(tree, Frame::default(), &start, hidden)
     })
@@ -278,10 +287,9 @@ async fn choose_target(waker: Waker, dialog: WidgetId, start: PathBuf, hidden: b
         .and_then(|answer| answer.get::<PathBuf>().cloned());
     waker.call(move |context| {
         let tree = &mut context.tree;
-        let Some(found) = tree.get::<CopyDialog>(dialog) else {
+        let Some(field) = tree.get::<Field>(target) else {
             return;
         };
-        let field = tree.get::<Field>(found.target).expect("a Field");
         let (value, entry) = (field.value, field.entry);
         if let Some(chosen) = chosen {
             value.set(with_slash(&chosen));
@@ -303,11 +311,11 @@ impl CopyDialogEvents for CopyDialog {
 
     async fn on_tree_button_click(
         &mut self,
-        id: WidgetId,
+        _id: WidgetId,
         tree: &mut Tree,
         _event: &ClickEvent,
     ) -> bool {
-        self.choose_target(id, tree);
+        self.choose_target(tree);
         true
     }
 }
@@ -379,7 +387,7 @@ impl Widget for CopyDialog {
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
         if event.downcast_ref::<ChooseTarget>().is_some() {
-            self.choose_target(id, tree);
+            self.choose_target(tree);
             return navkit::handled(true);
         }
         self.markup.base.on_custom_event(id, tree, event)

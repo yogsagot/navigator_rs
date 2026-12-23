@@ -39,7 +39,7 @@ use crate::widgets::overwrite_query::OverwriteQuery;
 use crate::widgets::panel::{DirEntry, Panel};
 use crate::widgets::{Manager, Shell};
 
-fn entry(name: &str, is_dir: bool) -> DirEntry {
+pub(super) fn entry(name: &str, is_dir: bool) -> DirEntry {
     DirEntry {
         name: name.to_string(),
         is_dir,
@@ -47,7 +47,7 @@ fn entry(name: &str, is_dir: bool) -> DirEntry {
     }
 }
 
-fn file(name: &str) -> DirEntry {
+pub(super) fn file(name: &str) -> DirEntry {
     entry(name, false)
 }
 
@@ -401,7 +401,7 @@ fn radio_buttons_choose_as_they_move_across() {
 // -- end to end ---------------------------------------------------------------
 
 /// Directories `a` (holding `one.txt` and `two.txt`) and `b`, empty.
-fn two() -> (TempDir, PathBuf, PathBuf) {
+pub(super) fn two() -> (TempDir, PathBuf, PathBuf) {
     let directory = TempDir::new().unwrap();
     let root = fs::canonicalize(directory.path()).unwrap();
     let (a, b) = (root.join("a"), root.join("b"));
@@ -412,27 +412,27 @@ fn two() -> (TempDir, PathBuf, PathBuf) {
     (directory, a, b)
 }
 
-fn navigator_on(left: &Path, right: &Path) -> Application<Navigator> {
+pub(super) fn navigator_on(left: &Path, right: &Path) -> Application<Navigator> {
     Navigator::application(left.to_path_buf(), right.to_path_buf(), default_scheme())
         .unwrap()
         .with_terminal(FakeTerminal::new(80, 24))
 }
 
-fn manager_of(tree: &Tree) -> &Manager {
+pub(super) fn manager_of(tree: &Tree) -> &Manager {
     let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
     tree.get::<Manager>(shell.manager).unwrap()
 }
 
-fn left_of(tree: &Tree) -> &Panel {
+pub(super) fn left_of(tree: &Tree) -> &Panel {
     tree.get::<Panel>(manager_of(tree).left).unwrap()
 }
 
-fn right_of(tree: &Tree) -> &Panel {
+pub(super) fn right_of(tree: &Tree) -> &Panel {
     tree.get::<Panel>(manager_of(tree).right).unwrap()
 }
 
 /// Put the left panel's cursor on `name`.
-fn cursor_on(name: &'static str) -> Action {
+pub(super) fn cursor_on(name: &'static str) -> Action {
     Action::call(move |context| {
         let panel = left_of(&context.tree);
         let index = panel
@@ -445,7 +445,7 @@ fn cursor_on(name: &'static str) -> Action {
 }
 
 /// The whole screen as text, painted on the loop.
-fn screen_text(context: &mut AppContext) -> String {
+pub(super) fn screen_text(context: &mut AppContext) -> String {
     let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
     let root = context.tree.root().unwrap();
     context.tree.render_tree(root, &mut buffer);
@@ -455,7 +455,7 @@ fn screen_text(context: &mut AppContext) -> String {
         .join("\n")
 }
 
-fn record<T: Send + 'static>(
+pub(super) fn record<T: Send + 'static>(
     seen: &Arc<Mutex<Vec<T>>>,
     read: impl FnOnce(&mut AppContext) -> T + Send + 'static,
 ) -> Action {
@@ -466,13 +466,13 @@ fn record<T: Send + 'static>(
     })
 }
 
-fn modal_is<T: Widget>(context: &AppContext) -> bool {
+pub(super) fn modal_is<T: Widget>(context: &AppContext) -> bool {
     let tree = &context.tree;
     tree.modal()
         .is_some_and(|modal| tree.get::<T>(modal).is_some())
 }
 
-const SETTLE: Duration = Duration::from_millis(100);
+pub(super) const SETTLE: Duration = Duration::from_millis(100);
 
 #[test]
 fn f5_copies_what_is_tagged_to_the_other_panel() {

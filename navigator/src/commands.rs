@@ -75,6 +75,12 @@ commands! {
     Edit => "Edit";
     Copy => "Copy";
     RenameMove => "Ren";
+    /// Shift+F5: a symbolic link to each selected entry.  A departure.
+    ///
+    /// DOS Navigator had no such command -- DOS had no links -- and the key
+    /// was `cmPanelLongCopy`'s, *Split/combine*, which spread a file too big
+    /// for one floppy across several and is not ported.
+    MakeLink => "SymLnk";
     MakeDirectory => "MkDir";
     Delete => "Del";
     /// Ctrl+O: put the windows away to show the console, or bring them back.
@@ -199,8 +205,6 @@ commands! {
     PhoneBook => "Phones";
     /// Shift+F4, `cmXEditFile`: edit a file whose name is asked for.
     EditNamed => "Edit...";
-    /// Shift+F5, `cmPanelLongCopy`.
-    SplitCombine => "Split/Combine";
     /// Shift+F6, `cmReanimator`.
     Reanimate => "Reanimate";
     /// Shift+F8, `cmSingleDel`: the file under the cursor, not the selection.

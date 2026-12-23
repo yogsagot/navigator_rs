@@ -26,6 +26,7 @@ pub mod file_viewer;
 pub mod file_window;
 pub mod goto_dialog;
 pub mod keybar;
+pub mod link_dialog;
 pub mod main_menu;
 pub mod manager;
 pub mod mkdir_dialog;

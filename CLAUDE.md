@@ -969,6 +969,20 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (`widgets/progress_bar/`: `value`, `total`, computed `fraction`/`percent`, `done` part, `chars` sharing navkit's new
   `glyphs::gauge` set with the scroll bar), which `SearchProgress` now uses for its gauge (`gauge_text`, `percent`
   and `GAUGE` gone). The sheet's `ProgressBar` rule is *Label normal*, and the golden desktop's key bar shows Copy and Ren enabled.
+- Create symlink dialog (Python's `899146cc1`): **Shift+F5 is *Create symlink*** (nav's `MakeLink` "SymLnk", File >
+  Create symlink...), a departure: DN had no links, and the key was Split/combine's (`SplitCombine`, gone). nav's
+  **`crate::filelink`** is the model (`LinkRequest`, `link_path`, `make_link`, refusing any existing `dest`, a dangling
+  link included); Python's `os.path.abspath`/`relpath` are **`filelink::absolute`/`relative_path`**, by hand over path
+  components (std has neither; no link is followed). The target is read by `filecopy::resolve_target`, and
+  `filecopy::error_message(path, error)` is public (Python's `error_message(error)` reads the name off the `OSError`;
+  a Rust error carries no path, so the caller passes it). Markup+Rust **`LinkDialog(Dialog)`** (`widgets/link_dialog/`:
+  Copy's dialog cut down, `insert_for(tree, frame, entries, here, other, hidden)`, `prompt_for`, `RELATIVE`, one
+  session-remembered box, history `"link"`, button `tree_button`). Python's shared `choose_target_line(dialog, ..)` is
+  `copy_dialog::choose_target_line(tree, target, here, hidden)`, taking the target `Field`'s id, which either dialog
+  has; it now expands `~` as Python's does (`filecopy::expand_user`, public). The `Manager` enables `MakeLink` as it
+  does Copy, spawns `manager::make_links` (Copy's facts in a `CopyFiles`, `is_move` unread), which makes the links on
+  the loop with no worker, offering a missing directory, and shares Copy's *Skip* box (`ask_skip`, split out of the
+  `Failure` answer).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -980,7 +994,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4df253f19` "Copy/Move". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `899146cc1` "Create symlink dialog". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -990,7 +1004,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `899146cc1` "Create symlink dialog".
+Next: `36cf754ba` "Symlink display target".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

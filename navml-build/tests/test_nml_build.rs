@@ -334,6 +334,7 @@ fn the_application_s_components_build() {
             "widgets/edit_window/edit_window_nml.rs",
             "widgets/file_window/file_window_nml.rs",
             "widgets/goto_dialog/goto_dialog_nml.rs",
+            "widgets/link_dialog/link_dialog_nml.rs",
             "widgets/main_menu/main_menu_nml.rs",
             "widgets/manager/manager_nml.rs",
             "widgets/mkdir_dialog/mkdir_dialog_nml.rs",

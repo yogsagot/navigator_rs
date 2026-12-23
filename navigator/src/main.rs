@@ -557,6 +557,7 @@ mod about;
 mod commands;
 mod editor;
 mod filecopy;
+mod filelink;
 mod filetypes;
 mod icons;
 mod scheme;

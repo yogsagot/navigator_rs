@@ -1,0 +1,85 @@
+use crate::commands::ChooseTarget;
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+
+#: Shift+F5: where symbolic links to the selected entries are made.
+#:
+#: A departure with no resource behind it, so it is the Copy dialog cut down:
+#: the prompt and the line in the same rows, one check box where the copy
+#: modes stood, and the same OK / Cancel / Tree / Help along the bottom.
+#:
+#: Python's button `tree` is `tree_button`: the name every generated `build`
+#: takes.
+LinkDialog(Dialog):
+    modal_width: 61
+    modal_height: 10
+    title: "Create symlink"
+
+    #: F10 opens the tree, as it does in the Copy dialog.
+    keys:
+        f10: ChooseTarget
+
+    #: `Create symlink to file NAME in`: the hand-written half's, as Copy's
+    #: is, and linked to the field's line by it too.
+    Label:
+        id: prompt_caption
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+
+    Field:
+        id: target
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: ""
+        label_width: 0
+        history_id: "link"
+
+    #: Bit 1: point at the source relative to the link's directory.
+    CheckBoxes:
+        id: options
+        x: 3
+        y: 4
+        width: (parent.width - 6).max(0)
+        height: 1
+        items: vec!["~R~elative link".to_string()]
+
+    Button:
+        id: pick
+        text: "O~K~"
+        default: true
+        x: 5
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: abandon
+        text: "Cancel"
+        x: 18
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: tree_button
+        text: "~T~ree"
+        x: 31
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: help
+        text: "Help"
+        disabled: true
+        x: 44
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
