@@ -1042,7 +1042,7 @@ impl Panel {
 
     /// The divider between columns: always single, whatever the frame, as
     /// DN's were.
-    fn divider_glyph(&self) -> String {
+    pub(crate) fn divider_glyph(&self) -> String {
         glyphs::charset("single", self.geometry.glyphs())[5].to_string()
     }
 
@@ -1293,7 +1293,8 @@ impl ListPainter for Panel {
         let glyph = self.divider_glyph();
         let heading = self.geometry.part_style("heading", &[], &[]);
         let divider = self.geometry.part_style("divider", &[], &[]);
-        for (text, x, width) in self.column_spans() {
+        let spans = self.column_spans();
+        for (index, &(text, x, width)) in spans.iter().enumerate() {
             let shown = width.min(right - x);
             if shown <= 0 {
                 break;
@@ -1307,8 +1308,9 @@ impl ListPainter for Panel {
                 heading,
                 Some(shown),
             );
+            // Dividers go between columns: none after the last one.
             let edge = x + width;
-            if edge < right {
+            if index + 1 < spans.len() && edge < right {
                 for y in top..bottom {
                     surface.draw_text(edge, y, &glyph, divider, Some(1));
                 }

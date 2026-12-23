@@ -1158,6 +1158,26 @@ fn the_list_mode_lays_names_out_in_columns() {
 }
 
 #[test]
+fn the_list_mode_draws_no_divider_after_the_last_column() {
+    let (_directory, root) = six_letter_files(10);
+    let panel = list_panel(&root, 60, 10);
+    let columns = panel.list_columns.get();
+    assert_eq!(columns.len(), 2);
+    let buffer = panel_paint(&panel, 60, 10);
+    let glyph = panel.divider_glyph();
+    let between = (columns[0].1 + columns[0].2) as usize;
+    let last = columns.last().unwrap();
+    let after = last.1 + last.2;
+    assert!(after < panel.inset.get() + panel.inner_width.get());
+    let top = panel.inset.get();
+    for y in top..top + panel.header.get() + panel.rows.get() {
+        let row: Vec<String> = (0..60).map(|x| buffer.get(x, y).text.to_string()).collect();
+        assert_eq!(row[between], glyph, "row {y}");
+        assert_ne!(row[after as usize], glyph, "row {y}");
+    }
+}
+
+#[test]
 fn left_and_right_move_a_column_in_the_list_mode() {
     let (_directory, root) = six_letter_files(30);
     let mut panel = list_panel(&root, 40, 10);

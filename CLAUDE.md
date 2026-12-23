@@ -928,6 +928,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   here**: navkit gained the opt-in **`Widget::edits_text_now() -> Option<Computed<bool>>`**, read down `base()` at
   insert and kept on the node beside the fixed answer, so `Tree::edits_text` follows the panel's `searching` cell
   while it is lifted, and the command line's Enter, Home, End and Tab step aside during a search.
+- List view last column (Python's `4f6613d5d`): `Panel`'s list-mode heading draws a divider only between columns,
+  none after the last, even when room is left after it (`divider_glyph` is `pub(crate)` for the test).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -939,7 +941,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `55395eaad` "Quick search". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `4f6613d5d` "List view last column". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -949,7 +951,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `4f6613d5d` "List view last column".
+Next: `dca65875f` "File name scrolling".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
