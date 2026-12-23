@@ -45,6 +45,15 @@ pub struct SubMenu {
     pub node: MenuNode,
     /// The caption, with its hotkey marked: `~F~ile`.
     pub text: Reactive<String>,
+    /// Where this submenu goes when it is *contributed* to a bar -- a child
+    /// of the widget a [`MenuBar`] holds as its `context` -- rather than
+    /// being one of the bar's own: before or after the bar entry with this
+    /// caption (tildes and case ignored), or at the end with neither.  Read
+    /// nowhere else.
+    ///
+    /// [`MenuBar`]: crate::widgets::menu::menu_bar::MenuBar
+    pub before: Reactive<String>,
+    pub after: Reactive<String>,
 }
 
 impl SubMenu {
@@ -52,6 +61,8 @@ impl SubMenu {
         tree.insert_with(frame, |geometry| SubMenu {
             node: MenuNode::new(geometry),
             text: Reactive::new(String::new()).named("SubMenu.text"),
+            before: Reactive::new(String::new()).named("SubMenu.before"),
+            after: Reactive::new(String::new()).named("SubMenu.after"),
         })
     }
 
@@ -339,7 +350,8 @@ fn put(
     entry
 }
 
-fn find(tree: &Tree, menu: WidgetId, anchor: &Anchor<'_>) -> Result<WidgetId, MenuError> {
+/// The entry `anchor` names in `menu`, or the error naming what it has.
+pub fn find(tree: &Tree, menu: WidgetId, anchor: &Anchor<'_>) -> Result<WidgetId, MenuError> {
     entry(tree, menu, anchor).ok_or_else(|| {
         let captions: Vec<String> = all_entries(tree, menu)
             .into_iter()

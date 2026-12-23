@@ -1,10 +1,13 @@
 use crate::commands::{AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode};
-use crate::commands::{ReverseSearch, SearchAgain, SearchFor, Unwrap};
-use crate::widgets::viewer::file_viewer::FileViewer;
+use crate::commands::{ReverseSearch, SearchAgain, SearchFor, SetViewFilter, SetViewMode, Unwrap};
+use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::viewer::file_viewer::file_viewer::bar_units;
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
 use navml::widgets::dialog::static_text::StaticText;
+use navml::widgets::menu::menu_item::MenuItem;
+use navml::widgets::menu::menu_line::MenuLine;
+use navml::widgets::menu::sub_menu::SubMenu;
 use navml::widgets::window::Window;
 
 #: F3: DOS Navigator's `TFileWindow` (`FVIEWER.PAS`).
@@ -69,3 +72,63 @@ FileWindow(Window):
         width: (viewer.info_text.chars().count() as i32).min((parent.width - 3).max(0))
         height: 1
         text: viewer.info_text
+
+    #: The viewer's own menu, on the main menu bar after *File* while this
+    #: window is the active one: a `SubMenu` among a window's children is
+    #: one the shell's `MenuBar::context` binding puts there.  DOS Navigator's
+    #: viewer had none -- everything here is on the viewer's keys, gathered in
+    #: one place.  The three `StatusDef hcView` keys Navigator cannot do yet
+    #: are shown greyed, as the main menu shows every feature still to come.
+    SubMenu:
+        id: view_menu
+        text: "~V~iew"
+        after: "File"
+        MenuItem:
+            text: "~T~ext"
+            command: SetViewMode(ViewMode::Text)
+        MenuItem:
+            text: "~H~ex"
+            command: SetViewMode(ViewMode::Hex)
+        MenuItem:
+            text: "~D~ump"
+            command: SetViewMode(ViewMode::Dump)
+        MenuLine:
+        MenuItem:
+            text: "~W~rap lines"
+            command: Unwrap
+        MenuItem:
+            text: "~N~o filter"
+            command: SetViewFilter(0)
+        MenuItem:
+            text: "~A~SCII filter"
+            command: SetViewFilter(1)
+        MenuItem:
+            text: "~3~2-255 filter"
+            command: SetViewFilter(2)
+        MenuLine:
+        MenuItem:
+            text: "~S~earch..."
+            command: SearchFor
+        MenuItem:
+            text: "Search a~g~ain"
+            command: ContinueSearch
+        MenuItem:
+            text: "Re~v~erse search"
+            command: ReverseSearch
+        MenuItem:
+            text: "Go to add~r~ess..."
+            command: GotoAddress
+        MenuLine:
+        MenuItem:
+            text: "St~o~re"
+            key: "Shift-F2"
+        MenuItem:
+            text: "Sav~e~ as..."
+            key: "Shift-F5"
+        MenuItem:
+            text: "~X~Lat"
+            key: "Shift-F6"
+        MenuLine:
+        MenuItem:
+            text: "~C~lose"
+            command: CloseWindow

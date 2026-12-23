@@ -15,11 +15,15 @@ use navkit::testing::{Action, run_app, run_app_settling};
 use navkit::{KeyEvent, WidgetId};
 use navkit::{Surface, Widget};
 use navml::widgets::desktop::Desktop;
+use navml::widgets::dialog::control::parse_shortcut;
+use navml::widgets::menu::menu_bar::MenuBar;
+use navml::widgets::menu::sub_menu;
 use navml::widgets::progress_bar::ProgressBar;
 use tempfile::TempDir;
 
 use super::{Captions, desktop, key_bar, manager, quiet_navigator, row_of, typed};
 use crate::Navigator;
+use crate::commands::{SetViewFilter, SetViewMode, Unwrap};
 use crate::viewer::{
     CHUNK, LINE_LIMIT, SearchJob, ViewSearch, ViewSource, compile_search, cp437, dump_row,
     dump_row_bytes, group_digits, hex_row, hex_row_bytes, last_search, set_last_search,
@@ -973,4 +977,140 @@ fn as_root_the_quick_view_title_is_dark_red_while_it_has_the_keyboard() {
     let seen = seen.lock().unwrap();
     assert_ne!(seen[0].1, super::ROOT_TITLE.1);
     assert_eq!(seen[1], super::ROOT_TITLE);
+}
+
+// -- the View menu -------------------------------------------------------------
+
+/// What the main menu bar shows, a window's menus spliced in.
+fn bar_captions(context: &AppContext) -> Vec<String> {
+    let tree = &context.tree;
+    MenuBar::entries(tree, shell_in(context).menu)
+        .into_iter()
+        .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+        .collect()
+}
+
+#[test]
+fn the_view_menu_is_on_the_bar_after_file_only_while_the_viewer_is_active() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<_>>>| {
+        record(seen, |context| {
+            vec![
+                bar_captions(context)
+                    .contains(&"View".to_string())
+                    .to_string(),
+            ]
+        })
+    };
+    let mut actions = vec![look(&seen)];
+    actions.extend(view_text());
+    actions.extend([
+        record(&seen, |context| bar_captions(context)[..4].to_vec()),
+        press("f9"), // the file manager comes forward
+        look(&seen),
+        press("f9"), // and the viewer again
+        look(&seen),
+        with("o", true, false), // the windows put away
+        look(&seen),
+        with("o", true, false),
+        look(&seen),
+        press("escape"), // closed
+        look(&seen),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    let flags: Vec<&str> = seen
+        .iter()
+        .filter(|row| row.len() == 1)
+        .map(|row| row[0].as_str())
+        .collect();
+    assert_eq!(flags, ["false", "false", "true", "false", "true", "false"]);
+    assert_eq!(seen[1], ["≡", "File", "View", "Disk"]);
+}
+
+#[test]
+fn the_view_menu_switches_the_mode_and_ticks_the_one_in_force() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = view_text();
+    actions.extend([
+        super::alt_letter('v').into(),
+        record(&seen, |context| {
+            let menu = shell_in(context).menu;
+            let open = context.tree.find::<MenuBar>(menu).unwrap().is_open();
+            (open, None, Vec::new(), [None, None], false)
+        }),
+        super::letter_key('h').into(),
+        pause(),
+        record(&seen, |context| {
+            let tree = &context.tree;
+            let ticks: Vec<Option<bool>> = [ViewMode::Text, ViewMode::Hex, ViewMode::Dump]
+                .into_iter()
+                .map(|mode| tree.command_checked(&SetViewMode(mode)))
+                .collect();
+            let menu = shell_in(context).menu;
+            (
+                tree.find::<MenuBar>(menu).unwrap().is_open(),
+                Some(viewer(context).mode.get()),
+                ticks,
+                [0, 1].map(|filter| tree.command_checked(&SetViewFilter(filter))),
+                tree.command_enabled(&Unwrap),
+            )
+        }),
+        // Beyond Python's: Text from hex is not the next mode F4 would give.
+        super::alt_letter('v').into(),
+        super::letter_key('t').into(),
+        pause(),
+        record(&seen, |context| {
+            (
+                false,
+                Some(viewer(context).mode.get()),
+                Vec::new(),
+                [None, None],
+                false,
+            )
+        }),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].0, "Alt+V drops the View menu");
+    let (open, mode, ticks, filter, wrap) = &seen[1];
+    assert_eq!(*mode, Some(ViewMode::Hex));
+    assert_eq!(*ticks, [Some(false), Some(true), Some(false)]);
+    // No filter is ticked, ASCII is not.
+    assert_eq!(*filter, [Some(true), Some(false)]);
+    // F2 wraps text only, so its entry is greyed in hex as its key is.
+    assert!(!wrap);
+    assert!(!open);
+    assert_eq!(seen[2].1, Some(ViewMode::Text));
+}
+
+#[test]
+fn set_mode_keeps_the_offset_on_top() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = view_text();
+    actions.push(record(&seen, |context| {
+        let viewer = viewer(context);
+        viewer.top.set(90);
+        viewer.set_mode(ViewMode::Hex);
+        viewer.set_filter(2);
+        (viewer.mode.get(), viewer.cursor.get(), viewer.filter.get())
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (ViewMode::Hex, 90, 2));
+}
+
+/// Python's `ValueError` for a mode the viewer lacks is the type's: a
+/// [`ViewMode`] has no fourth value.  A filter past the three panics.
+#[test]
+#[should_panic(expected = "3 is not a viewer filter; there are 3")]
+fn set_filter_refuses_a_filter_it_lacks() {
+    let mut tree = navkit::Tree::new();
+    let id = FileViewer::insert(&mut tree, navkit::Frame::default());
+    tree.get::<FileViewer>(id).unwrap().set_filter(3);
 }

@@ -28,10 +28,10 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::widgets::dialog::control::parse_shortcut;
-use crate::widgets::menu::menu_bar::menu_bar::{BarState, MenuBar};
+use crate::widgets::menu::menu_bar::menu_bar::BarState;
 use crate::widgets::menu::menu_box::MenuBox;
 use crate::widgets::menu::menu_item::MenuItem;
-use crate::widgets::menu::sub_menu::{Entry, entries, kind_of, text_of};
+use crate::widgets::menu::sub_menu::{Entry, kind_of, text_of};
 
 /// Re-exported: what a menu box casts, which tests read here.
 pub use navkit::style::SHADOW;
@@ -45,7 +45,7 @@ pub struct Session {
     pub behind: Option<WidgetId>,
 }
 
-/// The open menu of one [`MenuBar`].
+/// The open menu of one [`MenuBar`](crate::widgets::menu::menu_bar::MenuBar).
 pub struct MenuSession {
     pub geometry: Geometry,
     pub session: Session,
@@ -101,7 +101,7 @@ impl Session {
 
     /// Highlight bar entry `index`, closing every box; `drop` opens its box.
     pub fn select(self, tree: &mut Tree, id: WidgetId, index: i32, drop: bool) {
-        let entries = entries(tree, self.bar.bar);
+        let entries = self.bar.entries(tree);
         if entries.is_empty() {
             return;
         }
@@ -113,7 +113,7 @@ impl Session {
         let entry = entries[index as usize];
         if drop && kind_of(tree, entry) == Some(Entry::Sub) && !tree.geometry(entry).disabled.get()
         {
-            let (start, _) = MenuBar::item_span(tree, self.bar.bar, index);
+            let (start, _) = self.bar.item_span(tree, index);
             let (x, y) = self.bar_origin(tree);
             self.drop_box(tree, id, entry, x + start - 1, y + 1);
         }
@@ -202,7 +202,7 @@ impl Session {
 
     /// Enter on a bar entry: drop a submenu, run an item.
     async fn choose_bar(self, tree: &mut Tree, id: WidgetId, index: i32) {
-        let Some(&entry) = entries(tree, self.bar.bar).get(index as usize) else {
+        let Some(&entry) = self.bar.entries(tree).get(index as usize) else {
             return;
         };
         if tree.geometry(entry).disabled.get() {
@@ -227,7 +227,7 @@ impl Session {
             return true;
         }
         if event.alt && event.key.chars().count() == 1 {
-            let index = MenuBar::hotkey(tree, bar.bar, &event.key);
+            let index = bar.hotkey(tree, &event.key);
             if index >= 0 {
                 self.select(tree, id, index, true);
             }
@@ -296,7 +296,7 @@ impl Session {
         } else if let Some(char) = event.char
             && !event.ctrl
         {
-            let index = MenuBar::hotkey(tree, bar.bar, &char.to_string());
+            let index = bar.hotkey(tree, &char.to_string());
             if index >= 0 {
                 bar.current.set(index);
                 self.choose_bar(tree, id, index).await;
@@ -314,7 +314,7 @@ impl Session {
         let (x, y) = self.bar_origin(tree);
         let bar_width = tree.geometry(self.bar.bar).width.get();
         if event.y == y && x <= event.x && event.x < x + bar_width {
-            let index = MenuBar::entry_at(tree, self.bar.bar, event.x - x);
+            let index = self.bar.entry_at(tree, event.x - x);
             let releasing = event.action == MouseAction::Release;
             if index >= 0
                 && !releasing
@@ -323,7 +323,7 @@ impl Session {
             {
                 self.select(tree, id, index, true);
             } else if index >= 0 && releasing {
-                let entry = entries(tree, self.bar.bar)[index as usize];
+                let entry = self.bar.entries(tree)[index as usize];
                 if kind_of(tree, entry) != Some(Entry::Sub) {
                     self.choose_bar(tree, id, index).await;
                 }

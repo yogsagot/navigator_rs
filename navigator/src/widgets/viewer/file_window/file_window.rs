@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 
 use crate::commands::{
     AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode, ReverseSearch, SearchAgain,
-    SearchFor, Unwrap,
+    SearchFor, SetViewFilter, SetViewMode, Unwrap,
 };
 use crate::viewer::{Finder, SearchJob, ViewSearch, ViewSource, last_search, set_last_search};
 use crate::widgets::viewer::file_viewer::ViewMode;
@@ -136,6 +136,10 @@ impl FileWindow {
             self.viewer(tree).cycle_mode();
         } else if event.is::<AddFilter>() {
             self.viewer(tree).cycle_filter();
+        } else if let Some(SetViewMode(mode)) = event.downcast_ref::<SetViewMode>() {
+            self.viewer(tree).set_mode(*mode);
+        } else if let Some(SetViewFilter(filter)) = event.downcast_ref::<SetViewFilter>() {
+            self.viewer(tree).set_filter(*filter);
         } else if event.is::<GotoAddress>() {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(goto_address(waker, viewer));
@@ -431,12 +435,30 @@ impl Widget for FileWindow {
             EventType::of::<Unwrap>(),
             EventType::of::<HexMode>(),
             EventType::of::<AddFilter>(),
+            EventType::of::<SetViewMode>(),
+            EventType::of::<SetViewFilter>(),
             EventType::of::<GotoAddress>(),
             EventType::of::<SearchFor>(),
             EventType::of::<ContinueSearch>(),
             EventType::of::<SearchAgain>(),
             EventType::of::<ReverseSearch>(),
         ]
+    }
+
+    /// The *View* menu ticks the mode, the filter and wrapping in force.
+    fn checks(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> Option<bool> {
+        let viewer = self.viewer(tree);
+        let any = command as &dyn std::any::Any;
+        if let Some(SetViewMode(mode)) = any.downcast_ref::<SetViewMode>() {
+            return Some(viewer.mode.get() == *mode);
+        }
+        if let Some(SetViewFilter(filter)) = any.downcast_ref::<SetViewFilter>() {
+            return Some(viewer.filter.get() == *filter);
+        }
+        if any.is::<Unwrap>() {
+            return Some(viewer.wrap.get());
+        }
+        None
     }
 
     /// F5 is hex and dump only, and F2 text only, as `Draw` switched them.

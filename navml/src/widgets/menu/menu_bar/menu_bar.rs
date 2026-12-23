@@ -13,6 +13,16 @@
 //! second**, so the command starts from the widget that had the keyboard
 //! before the menu took it -- exactly where its key would have.
 //!
+//! **A window can put menus of its own on the bar** while it is the one in
+//! use: [`MenuBar::context`] holds a widget, and every [`SubMenu`] among its
+//! children joins the bar at the place its `before`/`after` names.  Whoever
+//! owns the bar binds `context` -- Navigator's shell binds it to the
+//! desktop's active window -- so the entries come and go with the
+//! activation.  They are shown and chosen like the bar's own, and their
+//! commands start from the focus as every menu command does, which is inside
+//! that window.  Only [`BarState::entries`] carries them: `all_entries` and
+//! everything that changes the bar stay the bar's own.
+//!
 //! What the bar and its session share is a [`BarState`] of `Copy` cells, so
 //! that either can open or close the menu while the other is the widget
 //! running -- a widget is out of the tree while its own handler runs.
@@ -27,7 +37,7 @@ use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 
 use crate::widgets::dialog::control::parse_shortcut;
 use crate::widgets::menu::menu_bar::menu_session::{MenuSession, Session};
-use crate::widgets::menu::sub_menu::{entries, text_of};
+use crate::widgets::menu::sub_menu::{Anchor, MenuError, SubMenu, entries, find, text_of};
 
 /// A row of menu captions, and the menus they open.
 ///
@@ -40,14 +50,18 @@ pub struct MenuBar {
     pub current: Reactive<i32>,
     /// The open menu, if any.
     pub session: Reactive<Option<WidgetId>>,
+    /// The widget whose own [`SubMenu`] children join the bar, or `None`.
+    pub context: Reactive<Option<WidgetId>>,
 }
 
-/// A bar's id and its two cells: everything opening and closing it needs.
+/// A bar's id and its cells: everything opening, closing and listing it
+/// needs.
 #[derive(Debug, Clone, Copy)]
 pub struct BarState {
     pub bar: WidgetId,
     pub current: Reactive<i32>,
     pub session: Reactive<Option<WidgetId>>,
+    pub context: Reactive<Option<WidgetId>>,
 }
 
 impl MenuBar {
@@ -61,6 +75,7 @@ impl MenuBar {
             geometry,
             current: Reactive::new(-1).named("MenuBar.current"),
             session: Reactive::new(None).named("MenuBar.session"),
+            context: Reactive::new(None).named("MenuBar.context"),
         }
     }
 
@@ -70,6 +85,7 @@ impl MenuBar {
             bar: id,
             current: self.current,
             session: self.session,
+            context: self.context,
         }
     }
 
@@ -78,39 +94,33 @@ impl MenuBar {
         tree.find::<MenuBar>(id).map(|bar| bar.state(id))
     }
 
+    // -- what it shows ----------------------------------------------------
+
+    /// The entries bar `id` shows: [`BarState::entries`], or a plain menu's
+    /// own for anything that is not a bar.
+    pub fn entries(tree: &Tree, bar: WidgetId) -> Vec<WidgetId> {
+        match MenuBar::state_of(tree, bar) {
+            Some(state) => state.entries(tree),
+            None => entries(tree, bar),
+        }
+    }
+
     // -- geometry ----------------------------------------------------------
 
     /// Where entry `index` sits on the bar: `(start, width)`, as
     /// `TMenuBar.GetItemRect` -- the caption plus a space either side.
     pub fn item_span(tree: &Tree, bar: WidgetId, index: i32) -> (i32, i32) {
-        let mut x = 1;
-        for (position, entry) in entries(tree, bar).into_iter().enumerate() {
-            let length = parse_shortcut(&text_of(tree, entry)).0.chars().count() as i32 + 2;
-            if position as i32 == index {
-                return (x, length);
-            }
-            x += length;
-        }
-        (x, 0)
+        span(tree, &MenuBar::entries(tree, bar), index)
     }
 
     /// The entry under `column` of the bar, or -1.
     pub fn entry_at(tree: &Tree, bar: WidgetId, column: i32) -> i32 {
-        (0..entries(tree, bar).len() as i32)
-            .find(|&index| {
-                let (start, length) = MenuBar::item_span(tree, bar, index);
-                start <= column && column < start + length
-            })
-            .unwrap_or(-1)
+        at(tree, &MenuBar::entries(tree, bar), column)
     }
 
     /// The entry whose marked letter is `letter`, or -1.
     pub fn hotkey(tree: &Tree, bar: WidgetId, letter: &str) -> i32 {
-        let letter = letter.to_lowercase();
-        entries(tree, bar)
-            .into_iter()
-            .position(|entry| parse_shortcut(&text_of(tree, entry)).2 == letter)
-            .map_or(-1, |index| index as i32)
+        hotkey(tree, &MenuBar::entries(tree, bar), letter)
     }
 
     // -- opening and closing -----------------------------------------------
@@ -154,10 +164,111 @@ impl MenuBar {
     }
 }
 
+/// Where entry `index` of `shown` sits on a bar.
+fn span(tree: &Tree, shown: &[WidgetId], index: i32) -> (i32, i32) {
+    let mut x = 1;
+    for (position, &entry) in shown.iter().enumerate() {
+        let length = parse_shortcut(&text_of(tree, entry)).0.chars().count() as i32 + 2;
+        if position as i32 == index {
+            return (x, length);
+        }
+        x += length;
+    }
+    (x, 0)
+}
+
+/// The entry of `shown` under `column`, or -1.
+fn at(tree: &Tree, shown: &[WidgetId], column: i32) -> i32 {
+    (0..shown.len() as i32)
+        .find(|&index| {
+            let (start, length) = span(tree, shown, index);
+            start <= column && column < start + length
+        })
+        .unwrap_or(-1)
+}
+
+/// The entry of `shown` whose marked letter is `letter`, or -1.
+fn hotkey(tree: &Tree, shown: &[WidgetId], letter: &str) -> i32 {
+    let letter = letter.to_lowercase();
+    shown
+        .iter()
+        .position(|&entry| parse_shortcut(&text_of(tree, entry)).2 == letter)
+        .map_or(-1, |index| index as i32)
+}
+
 impl BarState {
+    /// The entries the bar shows: its own, with the context's spliced in.
+    ///
+    /// A contributed menu that is `hidden` is left out.  An anchor naming no
+    /// entry of the bar, or a menu naming both a `before` and an `after`, is
+    /// a mistake in whoever wrote the window, and panics -- Python raises,
+    /// at the same moment: the first paint.  [`BarState::try_entries`] says
+    /// so instead.
+    pub fn entries(self, tree: &Tree) -> Vec<WidgetId> {
+        self.try_entries(tree)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// [`BarState::entries`], or what is wrong with a contributed menu.
+    pub fn try_entries(self, tree: &Tree) -> Result<Vec<WidgetId>, MenuError> {
+        let mut shown = entries(tree, self.bar);
+        let Some(context) = self.context.get() else {
+            return Ok(shown);
+        };
+        if !tree.contains(context) {
+            return Ok(shown);
+        }
+        for &child in tree.children(context) {
+            let Some(menu) = tree.get::<SubMenu>(child) else {
+                continue;
+            };
+            if menu.node.hidden.get() {
+                continue;
+            }
+            let (before, after) = (menu.before.get(), menu.after.get());
+            if !before.is_empty() && !after.is_empty() {
+                return Err(MenuError(format!(
+                    "'{}' goes before one entry or after one, not both",
+                    menu.text.get()
+                )));
+            }
+            let anchor = if before.is_empty() { &after } else { &before };
+            if anchor.is_empty() {
+                shown.push(child);
+                continue;
+            }
+            let target = find(tree, self.bar, &Anchor::Caption(anchor))?;
+            match shown.iter().position(|&entry| entry == target) {
+                Some(index) => {
+                    let after = usize::from(!menu.after.get().is_empty());
+                    shown.insert(index + after, child);
+                }
+                // A hidden anchor: the end.
+                None => shown.push(child),
+            }
+        }
+        Ok(shown)
+    }
+
+    /// [`MenuBar::item_span`], with the cells in hand: a bar out of the tree
+    /// while its own handler runs still knows its context.
+    pub fn item_span(self, tree: &Tree, index: i32) -> (i32, i32) {
+        span(tree, &self.entries(tree), index)
+    }
+
+    /// [`MenuBar::entry_at`], with the cells in hand.
+    pub fn entry_at(self, tree: &Tree, column: i32) -> i32 {
+        at(tree, &self.entries(tree), column)
+    }
+
+    /// [`MenuBar::hotkey`], with the cells in hand.
+    pub fn hotkey(self, tree: &Tree, letter: &str) -> i32 {
+        hotkey(tree, &self.entries(tree), letter)
+    }
+
     /// [`MenuBar::open`], with the cells in hand.
     pub fn open(self, tree: &mut Tree, index: i32, drop: bool) {
-        if tree.root().is_none() || entries(tree, self.bar).is_empty() {
+        if tree.root().is_none() || self.entries(tree).is_empty() {
             return;
         }
         let session = match self.session.get_untracked() {
@@ -220,8 +331,9 @@ impl Widget for MenuBar {
     fn render_in_tree(&self, id: WidgetId, tree: &Tree, frame: &Frame, surface: &mut dyn Surface) {
         surface.fill(0, 0, frame.width, 1, ' ', frame.style);
         let current = self.current.get();
-        for (index, entry) in entries(tree, id).into_iter().enumerate() {
-            let (start, length) = MenuBar::item_span(tree, id, index as i32);
+        let shown = self.state(id).entries(tree);
+        for (index, &entry) in shown.iter().enumerate() {
+            let (start, length) = span(tree, &shown, index as i32);
             if start + length > frame.width {
                 break;
             }
@@ -256,7 +368,7 @@ impl Widget for MenuBar {
         if event.action != MouseAction::Press || event.button != MouseButton::Left {
             return handled(false);
         }
-        let index = MenuBar::entry_at(tree, id, event.x);
+        let index = self.state(id).entry_at(tree, event.x);
         if index < 0 {
             return handled(false);
         }

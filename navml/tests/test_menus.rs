@@ -19,7 +19,7 @@ use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::menu::menu_bar::{MenuBar, MenuSession};
 use navml::widgets::menu::menu_box::MenuBox;
 use navml::widgets::menu::menu_item::{MenuCommand, MenuItem, MenuNode};
-use navml::widgets::menu::sub_menu::{self, Anchor, MenuError, Place};
+use navml::widgets::menu::sub_menu::{self, Anchor, MenuError, Place, SubMenu};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Save;
@@ -97,6 +97,8 @@ struct Menus {
     app: Application<NoHooks>,
     bar: WidgetId,
     editor: WidgetId,
+    /// What the application painted.
+    terminal: FakeTerminal,
 }
 
 impl Menus {
@@ -120,7 +122,8 @@ impl Menus {
 
 /// A bar with File (Save, a line, Burn, a submenu) and Edit, over an editor.
 fn build() -> Menus {
-    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 12));
+    let terminal = FakeTerminal::new(40, 12);
+    let mut app = Application::new(NoHooks).with_terminal(terminal.clone());
     let tree = &mut app.context.tree;
     let root = tree.insert(Container, Frame::default());
     let bar = MenuBar::insert(tree, Frame::default());
@@ -148,7 +151,12 @@ fn build() -> Menus {
     app.set_root(Some(root));
     app.context.tree.focus(editor);
     settle();
-    Menus { app, bar, editor }
+    Menus {
+        app,
+        bar,
+        editor,
+        terminal,
+    }
 }
 
 /// The open boxes, in the order they opened.
@@ -853,4 +861,156 @@ fn an_open_menu_dims_nothing() {
     )
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), [(true, false)]);
+}
+
+// -- a context's menus, contributed to the bar --------------------------------
+
+/// What the bar shows, with a context's menus spliced in.
+fn bar_captions(tree: &Tree, bar: WidgetId) -> Vec<String> {
+    MenuBar::entries(tree, bar)
+        .into_iter()
+        .map(|entry| parse_shortcut(&sub_menu::text_of(tree, entry)).0)
+        .collect()
+}
+
+/// A submenu `text` among `owner`'s children, placed before or after a bar
+/// caption.
+fn contribute(tree: &mut Tree, owner: WidgetId, text: &str, before: &str, after: &str) -> WidgetId {
+    let menu = SubMenu::with(tree, text);
+    let sub = tree.get::<SubMenu>(menu).unwrap();
+    sub.before.set(before.to_string());
+    sub.after.set(after.to_string());
+    tree.add(owner, menu);
+    menu
+}
+
+fn set_context(tree: &Tree, bar: WidgetId, context: Option<WidgetId>) {
+    tree.get::<MenuBar>(bar).unwrap().context.set(context);
+}
+
+#[test]
+fn a_context_s_submenus_join_the_bar_where_their_anchors_say() {
+    let mut menus = build();
+    let (bar, editor) = (menus.bar, menus.editor);
+    let tree = &mut menus.app.context.tree;
+    let tools = contribute(tree, editor, "~T~ools", "", "file");
+    sub_menu::add_item(tree, tools, "~S~ave", Save.into(), "", Place::End).unwrap();
+    contribute(tree, editor, "~H~elp", "", ""); // no anchor: the end
+    contribute(tree, editor, "~Z~ero", "~F~ile", "");
+    assert_eq!(bar_captions(tree, bar), ["File", "Edit"]);
+    set_context(tree, bar, Some(editor));
+    assert_eq!(
+        bar_captions(tree, bar),
+        ["Zero", "File", "Tools", "Edit", "Help"]
+    );
+    // Only the shown list carries them: the bar's own stay its own.
+    let own: Vec<String> = sub_menu::all_entries(tree, bar)
+        .into_iter()
+        .map(|entry| sub_menu::text_of(tree, entry))
+        .collect();
+    assert_eq!(own, ["~F~ile", "~E~dit"]);
+    assert_eq!(sub_menu::entry(tree, bar, &Anchor::Caption("Tools")), None);
+    set_context(tree, bar, None);
+    assert_eq!(bar_captions(tree, bar), ["File", "Edit"]);
+}
+
+#[test]
+fn a_contributed_menu_drops_by_its_letter_and_runs_from_the_focus() {
+    let mut menus = build();
+    let (bar, editor) = (menus.bar, menus.editor);
+    let tree = &mut menus.app.context.tree;
+    let tools = contribute(tree, editor, "~T~ools", "", "File");
+    sub_menu::add_item(tree, tools, "~S~ave", Save.into(), "", Place::End).unwrap();
+    set_context(tree, bar, Some(editor));
+    assert_eq!(MenuBar::item_span(tree, bar, 1), (7, 7));
+    run_app(
+        &mut menus.app,
+        vec![open(bar, 0, false), alt('t').into(), key("enter").into()],
+    )
+    .unwrap();
+    assert_eq!(menus.editor().saved, 1);
+}
+
+/// Beyond Python's: Enter on a highlighted contributed menu drops it, as it
+/// does one of the bar's own -- asked of the entry shown there, not of the
+/// bar's own second entry, disabled here so that the two tell apart.
+#[test]
+fn enter_on_a_highlighted_contributed_menu_drops_it() {
+    let mut menus = build();
+    let (bar, editor) = (menus.bar, menus.editor);
+    let edit = menus.entry("Edit");
+    let tree = &mut menus.app.context.tree;
+    tree.geometry(edit).disabled.set(true);
+    let tools = contribute(tree, editor, "~T~ools", "", "File");
+    sub_menu::add_item(tree, tools, "~S~ave", Save.into(), "", Place::End).unwrap();
+    set_context(tree, bar, Some(editor));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut menus.app,
+        vec![
+            open(bar, 1, false),
+            key("enter").into(),
+            probe(&seen, |tree| {
+                boxes(tree)
+                    .iter()
+                    .map(|&id| tree.get::<MenuBox>(id).unwrap().menu)
+                    .collect::<Vec<_>>()
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [vec![Some(tools)]]);
+}
+
+#[test]
+fn a_hidden_contributed_menu_is_left_out_and_a_bad_anchor_is_refused() {
+    let mut menus = build();
+    let (bar, editor) = (menus.bar, menus.editor);
+    let tree = &mut menus.app.context.tree;
+    let tools = contribute(tree, editor, "~T~ools", "", "File");
+    set_context(tree, bar, Some(editor));
+    let state = MenuBar::state_of(tree, bar).unwrap();
+    let sub = tree.get::<SubMenu>(tools).unwrap();
+    sub.node.hidden.set(true);
+    assert_eq!(bar_captions(tree, bar), ["File", "Edit"]);
+    sub.node.hidden.set(false);
+    sub.after.set("Nope".to_string());
+    let error = state.try_entries(tree).unwrap_err();
+    assert!(error.0.starts_with("no entry 'Nope'"), "{error}");
+    sub.before.set("Edit".to_string());
+    let error = state.try_entries(tree).unwrap_err();
+    assert!(error.0.ends_with("not both"), "{error}");
+}
+
+#[test]
+#[should_panic(expected = "no entry 'Nope'")]
+fn a_bad_anchor_panics_where_the_bar_is_listed() {
+    let mut menus = build();
+    let (bar, editor) = (menus.bar, menus.editor);
+    let tree = &mut menus.app.context.tree;
+    contribute(tree, editor, "~T~ools", "", "Nope");
+    set_context(tree, bar, Some(editor));
+    MenuBar::entries(tree, bar);
+}
+
+#[test]
+fn the_bar_repaints_when_its_context_changes() {
+    let mut menus = build();
+    let (bar, editor) = (menus.bar, menus.editor);
+    contribute(&mut menus.app.context.tree, editor, "~T~ools", "", "File");
+    let terminal = menus.terminal.clone();
+    let painted = Arc::new(Mutex::new(Vec::new()));
+    let count = terminal.clone();
+    run_app(
+        &mut menus.app,
+        vec![
+            probe(&painted, move |_| count.state().frames.len()),
+            Action::call(move |context| set_context(&context.tree, bar, Some(editor))),
+        ],
+    )
+    .unwrap();
+    let from = painted.lock().unwrap()[0];
+    let written = terminal.state().frames[from..].concat();
+    // The frame after the assignment is the loop's own, not a forced one.
+    assert!(written.contains("Tools"), "{written:?}");
 }

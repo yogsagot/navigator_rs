@@ -475,7 +475,17 @@ impl FileViewer {
 
     /// F4: text, hex, dump.  The offset shown on top stays on top.
     pub fn cycle_mode(&self) {
-        let mode = self.mode.get().next();
+        self.set_mode(self.mode.get().next());
+    }
+
+    /// Show the file in `mode`.  The offset shown on top stays on top.
+    ///
+    /// Python refuses a mode it lacks with `ValueError`; a [`ViewMode`] has
+    /// no other value.
+    pub fn set_mode(&self, mode: ViewMode) {
+        if mode == self.mode.get() {
+            return;
+        }
         let offset = self.top.get();
         self.mode.set(mode);
         match mode {
@@ -501,9 +511,23 @@ impl FileViewer {
         }
     }
 
+    /// F6: no filter, `{ASCII}`, `{32-255}`.
     pub fn cycle_filter(&self) {
-        self.filter
-            .set((self.filter.get() + 1) % FILTER_TAGS.len() as u8);
+        self.set_filter((self.filter.get() + 1) % FILTER_TAGS.len() as u8);
+    }
+
+    /// Filter by `FILTER_TAGS[filter]`.
+    ///
+    /// # Panics
+    ///
+    /// On an index past `FILTER_TAGS`, where Python raises `ValueError`.
+    pub fn set_filter(&self, filter: u8) {
+        assert!(
+            usize::from(filter) < FILTER_TAGS.len(),
+            "{filter} is not a viewer filter; there are {}",
+            FILTER_TAGS.len()
+        );
+        self.filter.set(filter);
     }
 
     /// Put a search hit on screen and mark it.

@@ -16,6 +16,8 @@
 use navkit::commands::Command;
 use navkit::events::CustomEvent;
 
+use crate::widgets::viewer::file_viewer::ViewMode;
+
 // The panel's quick search and the tree's are one command, so it is the
 // library's: re-exported here, where the panel's key tables name it.
 pub use navml::commands::QuickSearch;
@@ -158,6 +160,32 @@ commands! {
     ///
     /// DOS Navigator's `cmDirTree`, Manager > Directory tree.
     ToggleTree => "Tree";
+}
+
+/// View > Text, Hex or Dump: one of the modes F4 cycles through.  A menu
+/// entry each, ticked while it is the viewer's mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SetViewMode(pub ViewMode);
+
+impl CustomEvent for SetViewMode {}
+
+impl Command for SetViewMode {
+    fn title(&self) -> &'static str {
+        ""
+    }
+}
+
+/// View > No filter, ASCII or 32-255: one of the filters F6 cycles
+/// through, by its index in `FILTER_TAGS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SetViewFilter(pub u8);
+
+impl CustomEvent for SetViewFilter {}
+
+impl Command for SetViewFilter {
+    fn title(&self) -> &'static str {
+        ""
+    }
 }
 
 // The file panel's modifier rows: the `-` (Alt), `+` (Ctrl) and `:` (Shift)
