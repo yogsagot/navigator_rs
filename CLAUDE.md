@@ -824,6 +824,24 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   nav's `CompletionList`, which embeds it, as Python's subclass inherits it). `MenuSession`'s
   `render_before_child` shadow is gone; navkit keeps the hook. The modal's dim now restyles through the parent's
   surface, which a view forwards to the whole screen as before.
+- Panel display mode (Python's `d5a6dcc0b`): **Ctrl+Y is DN's `cmToggleShowMode`**, per panel:
+  `Panel::view_mode: Reactive<ShowMode>` (`Simple`/`Detailed`/`List`; Python's `view_mode` strings, the enum named
+  for the command since the file viewer's `ViewMode` is another thing), `cycle_view_mode` (the heading row, `header`,
+  comes and goes with it), handled by the `Manager` on the active panel. *Detailed*: Name taking the rest │ Size │
+  Attr (`DirEntry::display_attributes`, `stat.filemode` less the type letter, by hand) │ Date (`display_date`, the
+  modification time as `DD-MM-YY hh:mm` through libc `localtime_r`); Attr and then Date are dropped while the name
+  would be under `MIN_NAME_WIDTH` (`detail_columns`, a free function and a computed). *List*: names alone in columns,
+  each as wide as its longest name (characters, as Python's `len`) capped at half the panel (`list_columns`), Left
+  and Right moving a column, the scroll a whole column at a time. `DirEntry` gained `mode` and `mtime` (`Default`
+  for the rest; a dangling link describes the link itself). Both modes title their columns in the new `heading`
+  part (*Column title* `[165]`) with single `│` rules in the list's `divider` (*List divider* `[86]`). navml's
+  `ListViewer` grew Python's hooks the Rust way: the markup property **`capacity`** (bound to `rows`, read by the
+  bar's `visible` and `page`; the panel rebinds it), **`ListPainter::index_at`** and **`render_items`** (default
+  `ListViewer::render_rows`), `take_press_with`/`take_double_click_with`/`take_key_paging` taking them, and the
+  follow effect split out (`declare_clamp`, `declare_follow`, `follow_rows`) so an embedder declares its own in
+  place of Python's overridden `_follow_cursor`. palconv's `LIVE` gained 86 and 165, but the themes were not
+  regenerated (Python's were not either), so they still match Python's byte for byte. The pty driver's
+  `showmode`/`showmany` modes (`FIXTURE=fixture_many`, forty files) cover both modes.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -835,14 +853,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `5cf49aa12` "Shadows". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `d5a6dcc0b` "Panel display mode". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
 screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tests up to the Edit window step's `no` button and the key bar's
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
-design" only swaps the button's markers. Next: `d5a6dcc0b` "Panel display mode".
+design" only swaps the button's markers. Next: `f4570ef00` "file listing colors".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

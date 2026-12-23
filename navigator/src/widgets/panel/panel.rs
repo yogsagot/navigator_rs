@@ -19,13 +19,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use navkit::events::{CustomEvent, EventType, KeyEvent, MouseButton, MouseClickEvent};
+use navkit::glyphs;
 use navkit::glyphs::GLYPHS_NERD;
 use navkit::reactive::{Computed, Reactive};
 use navkit::style::Style;
 use navkit::stylesheet::{StyleProperty, Value};
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
-use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer};
+use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
 use crate::commands::{InsertName, InsertPath};
 use crate::icons;
@@ -48,12 +49,18 @@ impl CustomEvent for ExecuteFile {}
 /// under the cursor, the cursor and the scroll.
 type Kept = (PathBuf, String, i32, i32);
 
-/// One line in a panel: a name, whether it is a directory, and its size.
-#[derive(Debug, Clone, PartialEq)]
+/// One line in a panel: a name, whether it is a directory, its size, its
+/// permission bits and when it was last modified.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DirEntry {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
+    /// `st_mode`: the type and permission bits.  0 when it could not be read.
+    pub mode: u32,
+    /// The modification time in seconds since the epoch, as Python's
+    /// `st_mtime`.  0 when it could not be read.
+    pub mtime: f64,
 }
 
 impl DirEntry {
@@ -82,6 +89,227 @@ impl DirEntry {
         }
         format!("{:>8}", self.size)
     }
+
+    /// `rwxr-xr-x`: `ls -l`'s permission string, less the type letter --
+    /// Python's `stat.filemode(mode)[1:]`.
+    ///
+    /// DOS Navigator showed the four DOS attributes here; a POSIX file has
+    /// permissions instead, and the type is already the size column's.
+    pub fn display_attributes(&self) -> String {
+        let mode = self.mode;
+        let bit = |mask: u32, letter: char| if mode & mask != 0 { letter } else { '-' };
+        // The execute place, which setuid, setgid or sticky turn into a
+        // letter: lower case over an execute bit, upper case without one.
+        let special =
+            |execute: u32, flag: u32, set: char| match (mode & flag != 0, mode & execute != 0) {
+                (true, true) => set,
+                (true, false) => set.to_ascii_uppercase(),
+                (false, true) => 'x',
+                (false, false) => '-',
+            };
+        [
+            bit(0o400, 'r'),
+            bit(0o200, 'w'),
+            special(0o100, 0o4000, 's'),
+            bit(0o040, 'r'),
+            bit(0o020, 'w'),
+            special(0o010, 0o2000, 's'),
+            bit(0o004, 'r'),
+            bit(0o002, 'w'),
+            special(0o001, 0o1000, 't'),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// The modification time, `DD-MM-YY hh:mm` as DN's default country drew
+    /// it, in the user's timezone -- the edge where a time is shown.
+    ///
+    /// Modification, not creation: a DOS directory entry held one date, and
+    /// Linux cannot report a creation time portably.
+    pub fn display_date(&self) -> String {
+        let Some(local) = local_time(self.mtime.floor() as i64) else {
+            return String::new();
+        };
+        format!(
+            "{:02}-{:02}-{:02} {:02}:{:02}",
+            local.tm_mday,
+            local.tm_mon + 1,
+            local.tm_year.rem_euclid(100),
+            local.tm_hour,
+            local.tm_min
+        )
+    }
+
+    /// What one detailed-mode column shows of this entry.
+    fn column_text(&self, column: Column) -> String {
+        match column {
+            Column::Name => self.name.clone(),
+            Column::Size => self.display_size(),
+            Column::Attributes => self.display_attributes(),
+            Column::Date => self.display_date(),
+        }
+    }
+}
+
+/// `seconds` since the epoch in the user's timezone: Python's
+/// `time.localtime`.  std has no local time, hence libc's `localtime_r`, as
+/// the clock's.
+fn local_time(seconds: i64) -> Option<libc::tm> {
+    let time = libc::time_t::try_from(seconds).ok()?;
+    // SAFETY: `localtime_r` reads `time` and writes into `local`, both ours.
+    unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&time, &mut local).is_null()).then_some(local)
+    }
+}
+
+/// An entry for `name` from what `stat` said of it.
+fn entry_of(name: String, metadata: &std::fs::Metadata) -> DirEntry {
+    use std::os::unix::fs::MetadataExt;
+    let is_dir = metadata.is_dir();
+    DirEntry {
+        name,
+        is_dir,
+        size: if is_dir { 0 } else { metadata.len() },
+        mode: metadata.mode(),
+        mtime: metadata.mtime() as f64 + f64::from(metadata.mtime_nsec() as u32) / 1e9,
+    }
+}
+
+/// How a panel lays its listing out: DN's `ShowFlags`, which Ctrl+Y
+/// (`cmToggleShowMode`) steps through.  Python's `view_mode` strings; named
+/// for the command, since the file viewer's `ViewMode` is another thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShowMode {
+    /// Name and size: the panel as it always was.
+    #[default]
+    Simple,
+    /// Name, size, permissions and date, in columns.
+    Detailed,
+    /// Names alone, in as many columns as fit.
+    List,
+}
+
+impl ShowMode {
+    /// Every mode, in the order Ctrl+Y steps through them: Python's
+    /// `VIEW_MODES`.
+    pub const ALL: [ShowMode; 3] = [ShowMode::Simple, ShowMode::Detailed, ShowMode::List];
+
+    /// The mode after this one, the last wrapping to the first.
+    pub fn next(self) -> ShowMode {
+        let at = ShowMode::ALL
+            .iter()
+            .position(|&mode| mode == self)
+            .unwrap_or(0);
+        ShowMode::ALL[(at + 1) % ShowMode::ALL.len()]
+    }
+}
+
+/// A detailed-mode column: Python's keys into `DETAIL_COLUMNS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Size,
+    Attributes,
+    Date,
+}
+
+impl Column {
+    /// The heading over the column.
+    pub fn heading(self) -> &'static str {
+        match self {
+            Column::Name => "Name",
+            Column::Size => "Size",
+            Column::Attributes => "Attr",
+            Column::Date => "Date",
+        }
+    }
+
+    /// How wide the column is; the name's takes what is left.
+    pub fn width(self) -> i32 {
+        match self {
+            Column::Name => 0,
+            Column::Size => 8,
+            Column::Attributes => 9,
+            Column::Date => 14,
+        }
+    }
+}
+
+/// The detailed mode's columns after the name, left to right.
+pub const DETAIL_ORDER: [Column; 3] = [Column::Size, Column::Attributes, Column::Date];
+
+/// The columns given up, in this order, when the name would get too narrow.
+pub const DROP_ORDER: [Column; 2] = [Column::Attributes, Column::Date];
+
+/// The narrowest the detailed mode lets the name column get before it gives
+/// up a column to widen it.
+pub const MIN_NAME_WIDTH: i32 = 12;
+
+/// `(column, x, width)` for every detailed-mode column, the name's first.
+///
+/// Each column after the name has a divider in the cell before it.  The name
+/// takes whatever is left; when that is under [`MIN_NAME_WIDTH`], the
+/// attributes go, and then the date.
+pub fn detail_columns(inset: i32, inner: i32) -> Vec<(Column, i32, i32)> {
+    let mut shown = DETAIL_ORDER.to_vec();
+    let rest =
+        |shown: &[Column]| inner - shown.iter().map(|column| column.width() + 1).sum::<i32>();
+    for column in DROP_ORDER {
+        if rest(&shown) >= MIN_NAME_WIDTH {
+            break;
+        }
+        shown.retain(|&kept| kept != column);
+    }
+    let name_width = rest(&shown).max(1);
+    let mut columns = vec![(Column::Name, inset, name_width)];
+    let mut x = inset + name_width + 1;
+    for column in shown {
+        columns.push((column, x, column.width()));
+        x += column.width() + 1;
+    }
+    columns
+}
+
+/// `(first index, x, width)` for every list-mode column on show, from
+/// `scroll`.
+///
+/// Columns hold `rows` items each; each is as wide as its longest name (and
+/// the icon gutter), capped at half the panel so that a long name cannot push
+/// the second column off it.  The last may run past the right edge and be
+/// clipped.  A name's length is its characters, as Python's `len`.
+pub fn list_columns(
+    names: &[usize],
+    scroll: i32,
+    rows: i32,
+    inset: i32,
+    inner: i32,
+    gutter: i32,
+) -> Vec<(usize, i32, i32)> {
+    if rows <= 0 || inner <= 0 {
+        return Vec::new();
+    }
+    let (count, scroll, step) = (names.len(), scroll.max(0) as usize, rows as usize);
+    let cap = if count.saturating_sub(scroll) <= step {
+        inner
+    } else {
+        ((inner - 1).div_euclid(2)).max(1)
+    };
+    let mut columns = Vec::new();
+    let (mut first, mut x) = (scroll, inset);
+    while first < count && x < inset + inner {
+        let longest = names[first..(first + step).min(count)]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0) as i32;
+        let width = cap.min(gutter + longest.max(1));
+        columns.push((first, x, width));
+        first += step;
+        x += width + 1;
+    }
+    columns
 }
 
 /// The text of an I/O error without Rust's " (os error N)" suffix.
@@ -111,26 +339,40 @@ fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
     let mut entries = Vec::new();
     let mut error = None;
     if has_parent(path) {
-        entries.push(DirEntry {
-            name: "..".to_string(),
-            is_dir: true,
-            size: 0,
-        });
+        // pathlib's parent of a relative name is ".", where Rust's is "".
+        let parent = match path.parent() {
+            Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+            Some(parent) => parent,
+            None => path,
+        };
+        let up = std::fs::metadata(parent).map_or_else(
+            |_| DirEntry {
+                name: "..".to_string(),
+                is_dir: true,
+                ..DirEntry::default()
+            },
+            |metadata| DirEntry {
+                is_dir: true,
+                size: 0,
+                ..entry_of("..".to_string(), &metadata)
+            },
+        );
+        entries.push(up);
     }
     match std::fs::read_dir(path) {
         Ok(scan) => {
             for item in scan.flatten() {
-                // Follow symbolic links, as os.scandir's is_dir() and stat()
-                // do.
-                let (is_dir, size) = match std::fs::metadata(item.path()) {
-                    Ok(metadata) if metadata.is_dir() => (true, 0),
-                    Ok(metadata) => (false, metadata.len()),
-                    Err(_) => (false, 0),
-                };
-                entries.push(DirEntry {
-                    name: item.file_name().to_string_lossy().into_owned(),
-                    is_dir,
-                    size,
+                let name = item.file_name().to_string_lossy().into_owned();
+                // Follow symbolic links, as os.scandir's stat() does; a
+                // dangling link describes the link itself.
+                let metadata = std::fs::metadata(item.path())
+                    .or_else(|_| std::fs::symlink_metadata(item.path()));
+                entries.push(match metadata {
+                    Ok(metadata) => entry_of(name, &metadata),
+                    Err(_) => DirEntry {
+                        name,
+                        ..DirEntry::default()
+                    },
                 });
             }
         }
@@ -166,6 +408,17 @@ pub struct Panel {
     pub title_margin: Reactive<i32>,
     /// How much of a listing line is left once the size column is taken.
     pub name_width: Computed<i32>,
+    /// How the listing is laid out; Ctrl+Y steps through the modes.  Per
+    /// panel, as DN's `ShowFlags` were.
+    pub view_mode: Reactive<ShowMode>,
+    /// The icon gutter's width, as [`Panel::gutter`] says, read reactively.
+    pub gutter_width: Computed<i32>,
+    /// `(column, x, width)` for every detailed-mode column; see
+    /// [`detail_columns`].
+    pub detail_columns: Computed<Vec<(Column, i32, i32)>>,
+    /// `(first index, x, width)` for every list-mode column on show; see
+    /// [`list_columns`].
+    pub list_columns: Computed<Vec<(usize, i32, i32)>>,
     /// Set by [`Panel::enter`] for the rescan that is about to happen, so
     /// the cursor can land on the directory we just climbed out of.
     pub return_to: Rc<RefCell<Option<String>>>,
@@ -209,6 +462,39 @@ impl Panel {
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry, path: PathBuf) -> Panel {
         let base = ListViewer::build(tree, id, geometry);
+        let view_mode = Reactive::new(ShowMode::Simple).named("Panel.view_mode");
+        let gutter_width = Computed::new(move || gutter_of(&geometry)).named("Panel.gutter_width");
+        let (inset, inner) = (base.inset, base.inner_width);
+        let detail = Computed::new(move || detail_columns(inset.get(), inner.get()))
+            .named("Panel.detail_columns");
+        let (items, scroll, rows) = (base.items, base.scroll, base.rows);
+        let listed = Computed::new(move || {
+            let names = items.with(|items| name_lengths(items));
+            list_columns(
+                &names,
+                scroll.get(),
+                rows.get(),
+                inset.get(),
+                inner.get(),
+                gutter_width.get(),
+            )
+        })
+        .named("Panel.list_columns");
+        // In the list mode, the items in every column shown whole: Python's
+        // `capacity` override, rebinding the list's markup property.
+        base.capacity.bind(move || {
+            if view_mode.get() != ShowMode::List {
+                return rows.get();
+            }
+            let right = inset.get() + inner.get();
+            let whole = listed.with(|columns| {
+                columns
+                    .iter()
+                    .filter(|column| column.1 + column.2 <= right)
+                    .count()
+            });
+            rows.get() * (whole.max(1) as i32)
+        });
         Panel {
             base,
             path: Reactive::new(path).named("Panel.path"),
@@ -216,6 +502,10 @@ impl Panel {
             title_margin: Reactive::new(0).named("Panel.title_margin"),
             name_width: Computed::new(move || (geometry.width.get() - 12).max(1))
                 .named("Panel.name_width"),
+            view_mode,
+            gutter_width,
+            detail_columns: detail,
+            list_columns: listed,
             return_to: Rc::new(RefCell::new(None)),
             keep: Rc::new(RefCell::new(None)),
         }
@@ -325,9 +615,9 @@ impl Panel {
     /// Both halves have to agree, the way a terminal's mouse support and the
     /// caller's wish for it do: the sheet says whether icons are wanted and
     /// the terminal says whether its font could draw one.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn show_icons(&self) -> bool {
-        self.geometry.property(&Panel::ICONS) != Value::Keyword("none".to_string())
-            && self.geometry.glyphs() >= GLYPHS_NERD
+        show_icons_of(&self.geometry)
     }
 
     /// Columns held back at the left of a row for the icon.
@@ -336,7 +626,146 @@ impl Panel {
     /// cell but the plain build does not, and the difference is invisible
     /// until a name starts one column late on somebody else's terminal.
     pub fn gutter(&self) -> i32 {
-        if self.show_icons() { 2 } else { 0 }
+        gutter_of(&self.geometry)
+    }
+
+    // -- show modes ---------------------------------------------------------
+
+    /// Ctrl+Y: the next of [`ShowMode::ALL`], the last wrapping to the first.
+    ///
+    /// The heading row comes and goes with it: the simple mode is the panel
+    /// as it always was, and the other two title their columns.
+    pub fn cycle_view_mode(&self) {
+        let mode = self.view_mode.get_untracked().next();
+        self.view_mode.set(mode);
+        self.header
+            .set(if mode == ShowMode::Simple { 0 } else { 1 });
+    }
+
+    /// How far PageUp and PageDown move: a screenful of columns in the list
+    /// mode, a screen less a row otherwise.
+    pub fn page(&self) -> i32 {
+        if self.view_mode.get() == ShowMode::List {
+            self.capacity.get().max(1)
+        } else {
+            self.base.page()
+        }
+    }
+
+    /// In the list mode Left and Right move a column, as DN's `kbLeft` and
+    /// `kbRight` did.  Otherwise they are declined, and reach the command
+    /// line.
+    fn column_key(&self, event: &KeyEvent) -> bool {
+        let rows = self.rows.get();
+        if self.view_mode.get() != ShowMode::List || self.geometry.inert.get() || rows == 0 {
+            return false;
+        }
+        let cursor = self.cursor.get();
+        let last = self.items.with(Vec::len) as i32 - 1;
+        match event.key.as_str() {
+            "left" => self.move_cursor(-rows.min(cursor)),
+            "right" => self.move_cursor(rows.min(last - cursor)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The follow-the-cursor effect: the list's, unless in the list mode,
+    /// which scrolls a whole column at a time.
+    ///
+    /// `scroll` then stays a multiple of `rows`, so a column's contents --
+    /// and so its width -- do not change as the cursor moves through it.
+    /// Python's override of `_follow_cursor`.
+    fn follow(&self) -> impl Fn() + 'static {
+        let (view_mode, cursor, scroll, rows) =
+            (self.view_mode, self.cursor, self.scroll, self.rows);
+        let (items, inset, inner, gutter) =
+            (self.items, self.inset, self.inner_width, self.gutter_width);
+        move || {
+            if view_mode.get() != ShowMode::List {
+                follow_rows(cursor, scroll, rows);
+                return;
+            }
+            let rows = rows.get();
+            if rows <= 0 {
+                return;
+            }
+            let current = cursor.get();
+            let names = items.with(|items| name_lengths(items));
+            let (inset, inner, gutter) = (inset.get(), inner.get(), gutter.get());
+            let right = inset + inner;
+            let mut offset = scroll.get_untracked();
+            offset -= offset.rem_euclid(rows);
+            if current < offset {
+                offset = current - current.rem_euclid(rows);
+            }
+            // Advance a column at a time until the cursor's is shown whole.
+            // The columns depend on the scroll, so each step lays them out
+            // again.
+            let within = |first: usize| (first as i32) <= current && current < first as i32 + rows;
+            loop {
+                let columns = list_columns(&names, offset, rows, inset, inner, gutter);
+                if columns.is_empty()
+                    || columns
+                        .iter()
+                        .any(|&(first, x, width)| within(first) && x + width <= right)
+                    || within(columns[0].0)
+                {
+                    break;
+                }
+                offset += rows;
+            }
+            scroll.set(offset);
+        }
+    }
+
+    /// The divider between columns: always single, whatever the frame, as
+    /// DN's were.
+    fn divider_glyph(&self) -> String {
+        glyphs::charset("single", self.geometry.glyphs())[5].to_string()
+    }
+
+    /// The icon, if the gutter is kept, and the name, in `width` cells.
+    fn draw_name(
+        &self,
+        surface: &mut dyn Surface,
+        x: i32,
+        y: i32,
+        width: i32,
+        entry: &DirEntry,
+        style: Style,
+    ) {
+        let gutter = self.gutter().min(width);
+        if gutter > 0 {
+            let icon = icons::icon_for(&entry.name, entry.is_dir).to_string();
+            surface.draw_text(x, y, &icon, style, Some(gutter));
+        }
+        if width > gutter {
+            surface.draw_text(x + gutter, y, &entry.name, style, Some(width - gutter));
+        }
+    }
+
+    /// `(heading, x, width)` for the columns of the current mode.
+    fn column_spans(&self) -> Vec<(&'static str, i32, i32)> {
+        match self.view_mode.get() {
+            ShowMode::Simple => Vec::new(),
+            ShowMode::Detailed => self
+                .detail_columns
+                .get()
+                .into_iter()
+                .map(|(column, x, width)| (column.heading(), x, width))
+                .collect(),
+            ShowMode::List => {
+                let columns = self.list_columns.get();
+                if columns.is_empty() {
+                    return vec![("Name", self.inset.get(), self.inner_width.get())];
+                }
+                columns
+                    .into_iter()
+                    .map(|(_, x, width)| ("Name", x, width))
+                    .collect()
+            }
+        }
     }
 
     /// The path across the top frame, clipped to fit.
@@ -424,20 +853,119 @@ impl ListPainter for Panel {
             return;
         };
         let style = self.row_style(list, index, item);
-        let gutter = self.gutter();
+        if self.view_mode.get() == ShowMode::Detailed {
+            let selected = self.row_selected(list, index);
+            for (column, x, width) in self.detail_columns.get() {
+                if column == Column::Name {
+                    self.draw_name(surface, x, y, width, entry, style);
+                    continue;
+                }
+                if selected {
+                    // The cursor bar covers the dividers; draw them back in it.
+                    surface.draw_text(x - 1, y, &self.divider_glyph(), style, Some(1));
+                }
+                let text: String = entry
+                    .column_text(column)
+                    .chars()
+                    .take(width as usize)
+                    .collect();
+                surface.draw_text(x, y, &text, style, Some(width));
+            }
+            return;
+        }
         // Still an explicit limit: the name stops where the size column
         // begins, which is nearer than the edge the surface would clip at.
-        let name_width = (self.name_width.get() - gutter).max(1);
-        if gutter > 0 {
-            let icon = icons::icon_for(&entry.name, entry.is_dir).to_string();
-            surface.draw_text(1, y, &icon, style, Some(gutter));
-        }
-        surface.draw_text(1 + gutter, y, &entry.name, style, Some(name_width));
+        self.draw_name(surface, 1, y, self.name_width.get().max(1), entry, style);
         surface.draw_text(frame.width - 9, y, &entry.display_size(), style, Some(8));
+    }
+
+    fn index_at(&self, list: &ListViewer, x: i32, y: i32) -> Option<usize> {
+        if self.view_mode.get() != ShowMode::List {
+            return list.row_at(y);
+        }
+        let row = y - list.inset.get() - list.header.get();
+        if !(0..list.rows.get()).contains(&row) {
+            return None;
+        }
+        let count = list.items.with(Vec::len);
+        self.list_columns
+            .get()
+            .into_iter()
+            .find(|&(_, left, width)| left <= x && x < left + width)
+            .map(|(first, _, _)| first + row as usize)
+            .filter(|&index| index < count)
+    }
+
+    fn render_items(&self, list: &ListViewer, frame: &Frame, surface: &mut dyn Surface) {
+        if self.view_mode.get() != ShowMode::List {
+            list.render_rows(frame, surface, self);
+            return;
+        }
+        let top = list.inset.get() + list.header.get();
+        let items = list.items.get();
+        for (first, x, width) in self.list_columns.get() {
+            for row in 0..list.rows.get() {
+                let index = first + row as usize;
+                let Some(item) = items.get(index) else {
+                    break;
+                };
+                let Some(entry) = item.get::<DirEntry>() else {
+                    continue;
+                };
+                let style = self.row_style(list, index, item);
+                if self.row_selected(list, index) {
+                    surface.fill(x, top + row, width, 1, ' ', style);
+                }
+                self.draw_name(surface, x, top + row, width, entry, style);
+            }
+        }
+    }
+
+    /// The column titles, and the dividers from them down to the last row.
+    ///
+    /// Drawn before the rows, so the cursor bar covers a divider it crosses
+    /// -- DN's did.  Nothing in the simple mode, and nothing over an error.
+    fn render_header(&self, list: &ListViewer, _frame: &Frame, surface: &mut dyn Surface) {
+        if self.view_mode.get() == ShowMode::Simple || list.error.get().is_some() {
+            return;
+        }
+        let top = list.inset.get();
+        let bottom = top + list.header.get() + list.rows.get();
+        let right = list.inset.get() + list.inner_width.get();
+        let glyph = self.divider_glyph();
+        let heading = self.geometry.part_style("heading", &[], &[]);
+        let divider = self.geometry.part_style("divider", &[], &[]);
+        for (text, x, width) in self.column_spans() {
+            let shown = width.min(right - x);
+            if shown <= 0 {
+                break;
+            }
+            let text: String = text.chars().take(shown as usize).collect();
+            let length = text.chars().count() as i32;
+            surface.draw_text(
+                x + (shown - length).div_euclid(2),
+                top,
+                &text,
+                heading,
+                Some(shown),
+            );
+            let edge = x + width;
+            if edge < right {
+                for y in top..bottom {
+                    surface.draw_text(edge, y, &glyph, divider, Some(1));
+                }
+            }
+        }
     }
 }
 
 impl Widget for Panel {
+    /// The column-titles row the detailed and list modes draw; the rules
+    /// between their columns are the list's `divider`.
+    fn parts(&self) -> &'static [&'static str] {
+        &["heading"]
+    }
+
     fn base(&self) -> Option<&dyn Widget> {
         Some(&self.base)
     }
@@ -456,7 +984,8 @@ impl Widget for Panel {
     /// very list they are about to clamp a cursor onto.
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         tree.effect(id, self.rescan()).named("Panel.rescan");
-        self.base.declare_effects(id, tree);
+        self.base.declare_clamp(id, tree);
+        tree.effect(id, self.follow()).named("Panel.follow_cursor");
     }
 
     /// Enter on an executable, going up to whoever runs commands.
@@ -471,7 +1000,10 @@ impl Widget for Panel {
         event: &'a KeyEvent,
     ) -> Handled<'a> {
         Box::pin(async move {
-            let answer = self.base.take_key(event);
+            if self.column_key(event) {
+                return true;
+            }
+            let answer = self.base.take_key_paging(event, self.page());
             self.choose(id, tree, answer).await
         })
     }
@@ -482,7 +1014,7 @@ impl Widget for Panel {
         tree: &'a mut Tree,
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
-        handled(self.base.take_press(id, tree, event))
+        handled(self.base.take_press_with(id, tree, event, self))
     }
 
     /// Ctrl+double click is Ctrl+Enter, as in DOS Navigator; a plain one
@@ -494,7 +1026,10 @@ impl Widget for Panel {
         event: &'a DoubleClickEvent,
     ) -> Handled<'a> {
         Box::pin(async move {
-            if event.ctrl && event.button == MouseButton::Left && self.row_at(event.y).is_some() {
+            if event.ctrl
+                && event.button == MouseButton::Left
+                && self.index_at(&self.base, event.x, event.y).is_some()
+            {
                 if event.shift {
                     tree.emit_above(id, InsertPath).await;
                 } else {
@@ -502,7 +1037,7 @@ impl Widget for Panel {
                 }
                 return true;
             }
-            let answer = self.base.take_double_click(event);
+            let answer = self.base.take_double_click_with(event, self);
             self.choose(id, tree, answer).await
         })
     }
@@ -525,6 +1060,31 @@ impl Widget for Panel {
         names.extend(self.base.type_names());
         names
     }
+}
+
+/// Whether `geometry`'s panel shows a Nerd Font glyph beside each name: the
+/// sheet wants icons and the terminal's font can draw one.
+fn show_icons_of(geometry: &Geometry) -> bool {
+    geometry.property(&Panel::ICONS) != Value::Keyword("none".to_string())
+        && geometry.glyphs() >= GLYPHS_NERD
+}
+
+/// Columns held back for the icon: see [`Panel::gutter`].
+fn gutter_of(geometry: &Geometry) -> i32 {
+    if show_icons_of(geometry) { 2 } else { 0 }
+}
+
+/// Each item's name length in characters, as Python's `len(item.name)`.
+fn name_lengths(items: &[Item]) -> Vec<usize> {
+    items
+        .iter()
+        .map(|item| {
+            item.get::<DirEntry>().map_or_else(
+                || item.to_string().chars().count(),
+                |entry| entry.name.chars().count(),
+            )
+        })
+        .collect()
 }
 
 /// Whether the user may execute `path`: Python's `os.access(path, os.X_OK)`.

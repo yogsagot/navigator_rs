@@ -24,8 +24,8 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Edit, MakeDirectory, QuickView, Rescan, SwitchPanel, ToggleTree, View,
-    ViewAsHex, ViewAsText,
+    ChangeDirectory, Edit, MakeDirectory, QuickView, Rescan, SwitchPanel, ToggleShowMode,
+    ToggleTree, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::directory_tree::DirectoryTree;
@@ -291,6 +291,12 @@ impl Manager {
             }
         } else if event.downcast_ref::<ToggleTree>().is_some() {
             self.toggle_tree(tree);
+        } else if event.downcast_ref::<ToggleShowMode>().is_some() {
+            // Ctrl+Y: the active panel's next show mode -- simple, detailed,
+            // list.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.cycle_view_mode();
+            }
         } else if event.downcast_ref::<QuickView>().is_some() {
             self.toggle_quick_view(tree);
         } else if event.downcast_ref::<View>().is_some()
@@ -801,6 +807,7 @@ impl Widget for Manager {
             EventType::of::<Rescan>(),
             EventType::of::<MakeDirectory>(),
             EventType::of::<ToggleTree>(),
+            EventType::of::<ToggleShowMode>(),
             EventType::of::<ChangeDirectory>(),
             EventType::of::<QuickView>(),
             EventType::of::<View>(),

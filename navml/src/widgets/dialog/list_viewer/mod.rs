@@ -4,5 +4,5 @@
 pub mod list_viewer;
 
 pub use list_viewer::{
-    Item, ListItem, ListKey, ListPainter, ListViewer, ListViewerMarkup, WHEEL_ROWS,
+    Item, ListItem, ListKey, ListPainter, ListViewer, ListViewerMarkup, WHEEL_ROWS, follow_rows,
 };

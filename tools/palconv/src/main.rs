@@ -463,7 +463,7 @@ const HAND_NAMED: [(usize, &str); 23] = [
     (174, "archive"),
 ];
 
-const LIVE: [usize; 8] = [1, 2, 4, 85, 88, 90, 91, 172];
+const LIVE: [usize; 10] = [1, 2, 4, 85, 86, 88, 90, 91, 165, 172];
 
 /// One colour of a departure: a DOS colour index, or a `#rrggbb` a VGA
 /// never had.

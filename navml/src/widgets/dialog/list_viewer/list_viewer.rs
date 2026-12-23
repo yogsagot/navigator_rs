@@ -20,7 +20,11 @@
 //! `footer_text` and `choose`; a Rust base cannot call a method its embedder
 //! defines, so the painting ones are a trait the embedder implements and
 //! hands to [`ListViewer::paint`], and `choose` is what [`ListKey::Choose`]
-//! asks the embedder to do.
+//! asks the embedder to do.  How a list lays its items out other than one
+//! per row is the same trait's ([`ListPainter::index_at`],
+//! [`ListPainter::render_items`]), the scroll's follow is an effect the
+//! embedder may declare in place of [`ListViewer::declare_follow`], and how
+//! many items show at once is the markup property `capacity`, rebound.
 
 use std::any::Any;
 use std::fmt;
@@ -29,7 +33,7 @@ use std::rc::Rc;
 use navkit::events::{
     CustomEvent, DoubleClickEvent, KeyEvent, MouseAction, MouseButton, MouseClickEvent,
 };
-use navkit::reactive::Computed;
+use navkit::reactive::{Computed, Reactive};
 use navkit::screen::Surface;
 use navkit::style::Style;
 use navkit::widget::Geometry;
@@ -155,6 +159,16 @@ pub trait ListPainter {
 
     /// The band between the top frame and the rows.  Empty by default.
     fn render_header(&self, _list: &ListViewer, _frame: &Frame, _surface: &mut dyn Surface) {}
+
+    /// Which item is painted at `x`, `y`.  The row's, unless told otherwise.
+    fn index_at(&self, list: &ListViewer, _x: i32, y: i32) -> Option<usize> {
+        list.row_at(y)
+    }
+
+    /// Paint the items on show: one per row, unless told otherwise.
+    fn render_items(&self, list: &ListViewer, frame: &Frame, surface: &mut dyn Surface) {
+        list.render_rows(frame, surface, self);
+    }
 }
 
 /// A list that says nothing differently.
@@ -208,7 +222,14 @@ impl ListViewer {
     /// The two invariants, in flush order: what `mounted` declares, and what
     /// a derived list declares after an effect of its own.
     pub fn declare_effects(&self, id: WidgetId, tree: &mut Tree) {
-        let (items, cursor, scroll, rows) = (self.items, self.cursor, self.scroll, self.rows);
+        self.declare_clamp(id, tree);
+        self.declare_follow(id, tree);
+    }
+
+    /// The first invariant: keep the cursor on a row that exists.  A list
+    /// that follows the cursor its own way declares this, then its follow.
+    pub fn declare_clamp(&self, id: WidgetId, tree: &mut Tree) {
+        let (items, cursor) = (self.items, self.cursor);
         // Keep the cursor on a row that exists, however the list changed.
         // Assigning what it also reads is allowed here: an effect's own
         // writes are part of the run it is in and do not wake it again.
@@ -218,19 +239,14 @@ impl ListViewer {
             cursor.set(if last >= 0 { current.clamp(0, last) } else { 0 });
         })
         .named("ListViewer.clamp_cursor");
-        // Scroll just far enough to keep the cursor on screen.  `scroll` is
-        // read untracked because this is the effect that assigns it;
-        // subscribing to it would be a loop.
-        tree.effect(id, move || {
-            let (current, rows) = (cursor.get(), rows.get());
-            let offset = scroll.get_untracked();
-            if current < offset {
-                scroll.set(current);
-            } else if rows > 0 && current >= offset + rows {
-                scroll.set(current - rows + 1);
-            }
-        })
-        .named("ListViewer.follow_cursor");
+    }
+
+    /// The second invariant: scroll just far enough to keep the cursor on
+    /// screen -- Python's `_follow_cursor`, which a subclass overrides.
+    pub fn declare_follow(&self, id: WidgetId, tree: &mut Tree) {
+        let (cursor, scroll, rows) = (self.cursor, self.scroll, self.rows);
+        tree.effect(id, move || follow_rows(cursor, scroll, rows))
+            .named("ListViewer.follow_cursor");
     }
 
     pub fn move_cursor(&self, delta: i32) {
@@ -243,7 +259,7 @@ impl ListViewer {
 
     /// How far PageUp and PageDown move.
     pub fn page(&self) -> i32 {
-        (self.rows.get() - 1).max(1)
+        (self.capacity.get() - 1).max(1)
     }
 
     /// Whether row `index` is the one under the cursor, showing.
@@ -271,6 +287,12 @@ impl ListViewer {
 
     /// The list's keys.  Enter asks the embedder to choose.
     pub fn take_key(&self, event: &KeyEvent) -> ListKey {
+        self.take_key_paging(event, self.page())
+    }
+
+    /// [`ListViewer::take_key`] with PageUp and PageDown moving `page`: what
+    /// a list that pages other than by its rows hands in.
+    pub fn take_key_paging(&self, event: &KeyEvent, page: i32) -> ListKey {
         if self.control().geometry.inert.get() {
             return ListKey::Declined;
         }
@@ -278,8 +300,8 @@ impl ListViewer {
         match event.key.as_str() {
             "up" => self.move_cursor(-1),
             "down" => self.move_cursor(1),
-            "pageup" => self.move_cursor(-self.page()),
-            "pagedown" => self.move_cursor(self.page()),
+            "pageup" => self.move_cursor(-page),
+            "pagedown" => self.move_cursor(page),
             "home" => self.move_cursor(-count),
             "end" => self.move_cursor(count),
             // A bare Enter only: Ctrl+Enter and Alt+Enter are other
@@ -293,6 +315,18 @@ impl ListViewer {
 
     /// The press: take the keyboard, then the wheel or the row under it.
     pub fn take_press(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) -> bool {
+        self.take_press_with(id, tree, event, &Plain)
+    }
+
+    /// [`ListViewer::take_press`], the item under the pointer as `painter`
+    /// lays them out.
+    pub fn take_press_with(
+        &self,
+        id: WidgetId,
+        tree: &mut Tree,
+        event: &MouseClickEvent,
+        painter: &dyn ListPainter,
+    ) -> bool {
         self.control().press_focus(id, tree, event);
         if self.control().geometry.inert.get() {
             return false;
@@ -309,7 +343,7 @@ impl ListViewer {
         if event.action != MouseAction::Press || event.button != MouseButton::Left {
             return false;
         }
-        match self.row_at(event.y) {
+        match painter.index_at(self, event.x, event.y) {
             Some(index) => {
                 self.cursor.set(index as i32);
                 true
@@ -324,7 +358,17 @@ impl ListViewer {
     /// double click *as well*, and that press has already moved the cursor
     /// onto this row -- which is what the additive delivery is for.
     pub fn take_double_click(&self, event: &DoubleClickEvent) -> ListKey {
-        if event.button != MouseButton::Left || self.row_at(event.y).is_none() {
+        self.take_double_click_with(event, &Plain)
+    }
+
+    /// [`ListViewer::take_double_click`], the item under the pointer as
+    /// `painter` lays them out.
+    pub fn take_double_click_with(
+        &self,
+        event: &DoubleClickEvent,
+        painter: &dyn ListPainter,
+    ) -> ListKey {
+        if event.button != MouseButton::Left || painter.index_at(self, event.x, event.y).is_none() {
             return ListKey::Declined;
         }
         ListKey::Choose
@@ -376,6 +420,18 @@ impl ListViewer {
             );
             return;
         }
+        painter.render_items(self, frame, surface);
+    }
+
+    /// Paint the items on show, one per row: what
+    /// [`ListPainter::render_items`] does unless told otherwise.
+    pub fn render_rows<P: ListPainter + ?Sized>(
+        &self,
+        frame: &Frame,
+        surface: &mut dyn Surface,
+        painter: &P,
+    ) {
+        let (inset, header) = (self.inset.get(), self.header.get());
         let scroll = self.scroll.get();
         let items = self.items.get();
         for row in 0..self.rows.get() {
@@ -427,6 +483,19 @@ impl ListViewer {
             self.geometry.part_style(part, &[], &[]),
             None,
         );
+    }
+}
+
+/// Scroll just far enough to keep `cursor` among the `rows` on show.
+/// `scroll` is read untracked because the effect running this assigns it;
+/// subscribing to it would be a loop.
+pub fn follow_rows(cursor: Reactive<i32>, scroll: Reactive<i32>, rows: Reactive<i32>) {
+    let (current, rows) = (cursor.get(), rows.get());
+    let offset = scroll.get_untracked();
+    if current < offset {
+        scroll.set(current);
+    } else if rows > 0 && current >= offset + rows {
+        scroll.set(current - rows + 1);
     }
 }
 

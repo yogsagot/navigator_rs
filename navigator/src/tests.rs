@@ -68,6 +68,7 @@ use crate::widgets::main_menu::MainMenu;
 use crate::widgets::manager::ManagerMarkup;
 use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
+use crate::widgets::panel::panel::{Column, MIN_NAME_WIDTH, ShowMode};
 use crate::widgets::quick_viewer::QuickViewer;
 use crate::widgets::shell::ShellMarkup;
 use crate::widgets::tree_window::TreeWindow;
@@ -266,6 +267,7 @@ fn size_column() {
             name: name.to_string(),
             is_dir,
             size,
+            ..DirEntry::default()
         };
         assert_eq!(entry.display_size(), expected, "{name}");
     }
@@ -278,6 +280,7 @@ fn size_column_rounds_like_python() {
         name: "f".to_string(),
         is_dir: false,
         size,
+        ..DirEntry::default()
     };
     assert_eq!(entry(1536).display_size(), "      2K");
     assert_eq!(entry(2560).display_size(), "      2K");
@@ -977,6 +980,236 @@ fn the_wheel_scrolls_the_panel_under_the_pointer() {
     let mut app = navigator(&root);
     run_app(&mut app, vec![press(5, 5, MouseButton::WheelDown).into()]).unwrap();
     assert_eq!(left(&app).cursor.get(), 3);
+}
+
+// -- show modes (Ctrl+Y) -----------------------------------------------------
+
+fn text_at(buffer: &ScreenBuffer, y: i32) -> String {
+    (0..buffer.width)
+        .map(|x| buffer.get(x, y).text.to_string())
+        .collect()
+}
+
+/// A directory of `count` empty files named `f00000` on: Python's
+/// `many_files(path, count)`, whose names are six characters.
+fn six_letter_files(count: usize) -> (TempDir, PathBuf) {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    for index in 0..count {
+        fs::write(root.join(format!("f{index:05}")), "").unwrap();
+    }
+    (directory, root)
+}
+
+/// The panel's own paint, children aside: Python's `panel.render(buffer)`.
+fn panel_paint(panel: &Mounted, width: i32, height: i32) -> ScreenBuffer {
+    let mut buffer = ScreenBuffer::new(width, height, DEFAULT_STYLE);
+    panel.render(&panel.tree.frame(panel.id), &mut buffer);
+    buffer
+}
+
+/// A panel on `path`, sized, in the list mode.
+fn list_panel(path: &Path, width: i32, height: i32) -> Mounted {
+    let (panel, _) = sized_panel(path, width, height);
+    panel.cycle_view_mode();
+    panel.cycle_view_mode();
+    settle();
+    panel
+}
+
+#[test]
+fn ctrl_y_cycles_the_show_modes() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    let state = |panel: &Mounted| (panel.view_mode.get(), panel.header.get());
+    assert_eq!(state(&panel), (ShowMode::Simple, 0));
+    panel.cycle_view_mode();
+    assert_eq!(state(&panel), (ShowMode::Detailed, 1));
+    panel.cycle_view_mode();
+    assert_eq!(state(&panel), (ShowMode::List, 1));
+    panel.cycle_view_mode();
+    assert_eq!(state(&panel), (ShowMode::Simple, 0));
+}
+
+/// Seconds since the epoch of a wall-clock time in the user's timezone:
+/// Python's `datetime(...).timestamp()`.
+fn local_stamp(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> i64 {
+    // SAFETY: `mktime` reads and normalises the `tm` it is given, ours.
+    unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        local.tm_year = year - 1900;
+        local.tm_mon = month - 1;
+        local.tm_mday = day;
+        local.tm_hour = hour;
+        local.tm_min = minute;
+        local.tm_isdst = -1;
+        libc::mktime(&mut local)
+    }
+}
+
+#[test]
+fn a_dir_entry_carries_permissions_and_a_date() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    let file = root.join("one.txt");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let stamp = local_stamp(2021, 3, 4, 5, 6);
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(stamp as u64);
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
+        .unwrap();
+    panel.reload();
+    settle();
+    let entry = panel
+        .entries()
+        .into_iter()
+        .find(|entry| entry.name == "one.txt")
+        .unwrap();
+    assert_eq!(entry.display_attributes(), "rw-r-----");
+    assert_eq!(entry.display_date(), "04-03-21 05:06");
+}
+
+/// `stat.filemode`'s letters for the three special bits -- not in Python's
+/// tests, which only read a plain file.
+#[test]
+fn the_attributes_spell_the_special_bits_as_ls_does() {
+    let entry = |mode| DirEntry {
+        mode,
+        ..DirEntry::default()
+    };
+    assert_eq!(entry(0o4755).display_attributes(), "rwsr-xr-x");
+    assert_eq!(entry(0o2644).display_attributes(), "rw-r-Sr--");
+    assert_eq!(entry(0o1777).display_attributes(), "rwxrwxrwt");
+    assert_eq!(entry(0o1666).display_attributes(), "rw-rw-rwT");
+}
+
+#[test]
+fn the_detailed_mode_draws_its_columns() {
+    let (_directory, root) = fixture();
+    let (panel, _) = sized_panel(&root, 60, 10);
+    panel.cycle_view_mode();
+    settle();
+    let keys: Vec<Column> = panel
+        .detail_columns
+        .get()
+        .iter()
+        .map(|column| column.0)
+        .collect();
+    assert_eq!(
+        keys,
+        [Column::Name, Column::Size, Column::Attributes, Column::Date]
+    );
+    let buffer = panel_paint(&panel, 60, 10);
+    let heading = text_at(&buffer, 1);
+    for title in ["Name", "Size", "Attr", "Date"] {
+        assert!(heading.contains(title), "{heading}");
+    }
+    let row = (2..9)
+        .map(|y| text_at(&buffer, y))
+        .find(|row| row.contains("two.txt"))
+        .unwrap();
+    let inner: String = {
+        let cells: Vec<char> = row.chars().collect();
+        cells[1..cells.len() - 1].iter().collect()
+    };
+    assert!(
+        row.contains("2K") && row.contains("rw") && inner.matches('│').count() == 3,
+        "{row}"
+    );
+    // The name column takes what the others leave.
+    let (_, x, width) = panel.detail_columns.get()[0];
+    assert_eq!((x, width), (1, 58 - (8 + 9 + 14 + 3)));
+}
+
+#[test]
+fn a_narrow_detailed_panel_gives_up_attributes_first() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    panel.cycle_view_mode();
+    settle();
+    // 40 wide is half an 80-column screen: name, size and date still fit.
+    let columns = panel.detail_columns.get();
+    let keys: Vec<Column> = columns.iter().map(|column| column.0).collect();
+    assert_eq!(keys, [Column::Name, Column::Size, Column::Date]);
+    assert!(columns[0].2 >= MIN_NAME_WIDTH);
+}
+
+#[test]
+fn the_list_mode_lays_names_out_in_columns() {
+    let (_directory, root) = six_letter_files(30);
+    let panel = list_panel(&root, 40, 10);
+    assert_eq!(panel.rows.get(), 7); // 10, less the frame and the heading
+    let columns = panel.list_columns.get();
+    // ".." and 30 names, seven to a column; each as wide as its longest name.
+    let firsts: Vec<usize> = columns.iter().map(|column| column.0).take(3).collect();
+    assert_eq!(firsts, [0, 7, 14]);
+    assert_eq!(columns[1].2, panel.gutter() + 6);
+    let buffer = panel_paint(&panel, 40, 10);
+    assert!(text_at(&buffer, 2).contains("f00006")); // the second column's first row
+    assert!(text_at(&buffer, 1).contains("Name"));
+}
+
+#[test]
+fn left_and_right_move_a_column_in_the_list_mode() {
+    let (_directory, root) = six_letter_files(30);
+    let mut panel = list_panel(&root, 40, 10);
+    panel.focus();
+    let id = panel.id;
+    assert!(awaited(panel.tree.dispatch_key(id, &key("right"))));
+    settle();
+    assert_eq!(panel.cursor.get(), panel.rows.get());
+    assert!(awaited(panel.tree.dispatch_key(id, &key("left"))));
+    settle();
+    assert_eq!(panel.cursor.get(), 0);
+    // Outside the list mode they are declined, and reach the command line.
+    panel.cycle_view_mode();
+    assert!(!awaited(panel.tree.dispatch_key(id, &key("right"))));
+}
+
+#[test]
+fn the_list_mode_scrolls_a_whole_column() {
+    let (_directory, root) = six_letter_files(100);
+    let panel = list_panel(&root, 40, 10);
+    panel.cursor.set(80);
+    settle();
+    let rows = panel.rows.get();
+    assert_eq!(panel.scroll.get() % rows, 0);
+    let right = panel.inset.get() + panel.inner_width.get();
+    assert!(panel.list_columns.get().iter().any(|&(first, x, width)| {
+        (first as i32) <= 80 && 80 < first as i32 + rows && x + width <= right
+    }));
+    panel.cursor.set(3);
+    settle();
+    assert_eq!(panel.scroll.get(), 0);
+}
+
+#[test]
+fn a_click_in_the_list_mode_picks_the_column() {
+    use navml::widgets::dialog::list_viewer::ListPainter;
+    let (_directory, root) = six_letter_files(30);
+    let panel = list_panel(&root, 40, 10);
+    let (first, x, _) = panel.list_columns.get()[1];
+    let top = panel.inset.get() + panel.header.get();
+    let index_at = |x, y| ListPainter::index_at(&*panel, &panel.base, x, y);
+    assert_eq!(index_at(x, top + 2), Some(first + 2));
+    assert_eq!(index_at(x - 1, top), None); // the divider
+}
+
+#[test]
+fn ctrl_y_changes_only_the_active_panel() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let ctrl_y = KeyEvent {
+        ctrl: true,
+        ..key("y")
+    };
+    run_app(&mut app, vec![ctrl_y.into()]).unwrap();
+    assert_eq!(left(&app).view_mode.get(), ShowMode::Detailed);
+    assert_eq!(right(&app).view_mode.get(), ShowMode::Simple);
 }
 
 /// The default scheme, with `theme` loaded after it.
