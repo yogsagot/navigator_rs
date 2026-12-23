@@ -944,6 +944,31 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Geometry::box_joins` matches to it (`┬┴` single, `╤╧` double, `+` in ASCII) at each end, wherever the frame's
   horizontal still stands on that cell -- the title and the footer keep theirs (`Panel::render_header`, framed
   only; `column_spans` is `pub(crate)` for the tests).
+- Copy/Move (Python's `4df253f19`): **F5 and F6 are DN's `FILECOPY.PAS`**. nav's **`crate::filecopy`** is the model
+  (`CopyRequest`, the copy modes `OVERWRITE`..`REFRESH` and option bits `CHECK_FREE`/`PRESERVE`/`FOLLOW_LINKS`/`MOVE`,
+  `resolve_target` with DN's wildcard masks, `run(request, job, here)` answering what it copied in full); a
+  `CopyJob` is an `Arc` of atomics and a question slot the worker puts a `Question` in (`Overwrite`, `NoRoom`,
+  `Failure`, `CreateDirectory`) and waits on with `recv_timeout(POLL)`, which the loop takes (`take_question`) and
+  answers with a `Reply`; `pause`/`resume`/`stop`. Python's monkeypatched `os.rename`, `_free_space`, `CHUNK` and
+  `open` are the thread-local `filecopy::hooks` (tests only); `umask()` is read once, on the loop's thread. Known
+  difference: extended attributes are not copied (no allowed crate, and std has none). Markup+Rust **`CopyDialog(Dialog)`**
+  (`widgets/copy_dialog/`; `insert_for(tree, frame, entries, here, other, hidden, is_move)`, `prompt_for`,
+  `target_for`, `accept`, `buttons_row`; Python's `move` and button `tree` are `is_move` and `tree_button`; the mode
+  and options a thread-local session, as `history::shared`; F10 is nav's `ChooseTarget`, which the Tree button
+  shares, opening `ChangeDirDialog` from a spawned task), **`CopyProgress(Dialog)`** (free `fit`/`count` for its
+  rows; it reads the job on a repeat it registers in `mounted`, as `SearchProgress` does) and **`OverwriteQuery(Dialog)`**
+  (`insert_for(tree, frame, question)`, `stamp`, `describe`; *Rename* asks in a retitled `MkdirDialog`). The
+  `Manager` gained `passive_panel` (computed), `selection(tree, panel)` (DN's `GetSelection`), and runs F5/F6 as
+  `manager::copy_files`: the dialog, the worker on a `std::thread` with a oneshot for its result, and `watch_copy`,
+  a `tokio::select!` over the result, the progress box closing (*Stop* asks *Abort operation?* with the worker
+  paused) and a `PROGRESS_TICK`, showing the box after `PROGRESS_DELAY`; a guard stops the worker if the task is
+  dropped. Done names are untagged and both panels re-read. navml: `control::caption_runs` (every `~..~` run is
+  highlighted, `~~` a literal tilde, the first run the shortcut) and `escape_caption`, which `StaticText::draw_caption`
+  honours, so a prompt naming a file escapes it; a `Cluster` taller in items than rows lays them in columns (`item_at`,
+  Left/Right step a column; `RadioButtons` choose on all four arrows); the Rust-only **`ProgressBar`**
+  (`widgets/progress_bar/`: `value`, `total`, computed `fraction`/`percent`, `done` part, `chars` sharing navkit's new
+  `glyphs::gauge` set with the scroll bar), which `SearchProgress` now uses for its gauge (`gauge_text`, `percent`
+  and `GAUGE` gone). The sheet's `ProgressBar` rule is *Label normal*, and the golden desktop's key bar shows Copy and Ren enabled.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -955,7 +980,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `6e26e63de` "Borders meeting the frame joins". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `4df253f19` "Copy/Move". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -965,7 +990,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `4df253f19` "Copy/Move".
+Next: `899146cc1` "Create symlink dialog".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

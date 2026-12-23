@@ -46,8 +46,12 @@ use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, filetypes, icons, parse_arguments, version_banner};
 
+/// Python's `tests/test_copy_dialog.py`.
+mod copy_dialog;
 /// Python's `tests/test_editor.py`.
 mod editor;
+/// Python's `tests/test_filecopy.py`.
+mod filecopy;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::OpenTreeWindow;
@@ -3841,7 +3845,9 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// the *Disabled* colour, and the key bar's styles are the only thing that
 /// moved.  And once more, the same way, when F4 got its editor.  And once
 /// more when rows took their file type's colour: `one.txt` and `two.txt` are
-/// documents, and their two rows' styles are all that moved.
+/// documents, and their two rows' styles are all that moved.  And once more
+/// when F5 and F6 got the copy: *Copy* and *Ren* left the *Disabled* colour,
+/// the key bar's styles again the only thing that moved.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();

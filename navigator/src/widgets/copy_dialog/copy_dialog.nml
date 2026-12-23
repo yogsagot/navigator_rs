@@ -1,0 +1,111 @@
+use crate::commands::ChooseTarget;
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+use navml::widgets::dialog::radio_buttons::RadioButtons;
+
+#: F5 and F6: DOS Navigator's `dlgCopyDialog` and `dlgRenameDialog`.
+#:
+#: One document for the two, which `DN.DNR` spelled out twice and which
+#: differ only in their title -- the prompt above the line is built when the
+#: dialog opens, as `CopyDialog` built it.  Laid out where the resource puts
+#: things: the line on the second row, the five copy modes under it, the four
+#: options in two columns under those, and OK / Cancel / Tree / Help along
+#: the bottom.  Two columns wider and a row taller than DN's 59 by 16, because
+#: this library's buttons are eleven wide and sit `height - 4` from the top.
+#:
+#: Python's `move` and its button `tree` are `is_move` and `tree_button`: a
+#: Rust keyword, and the name every generated `build` takes.
+CopyDialog(Dialog):
+    #: Which of the two: *Copy* (F5) or *Rename/move* (F6).
+    property is_move: false
+
+    modal_width: 61
+    modal_height: 17
+    title: (if root.is_move { "Rename/move" } else { "Copy" }).to_string()
+
+    #: `StatusDef hcCopyDialog`'s `F10 Tree`.
+    keys:
+        f10: ChooseTarget
+
+    #: `Copy file NAME to`: the text is the hand-written half's, because it
+    #: depends on what was selected and a document cannot see that.  Linked
+    #: to the field's line by the hand-written half too, which can reach the
+    #: field's own child.
+    Label:
+        id: prompt_caption
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+
+    #: DN's `hsFileCopyName`, one history for Copy and Rename/move as it was.
+    Field:
+        id: target
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: ""
+        label_width: 0
+        history_id: "copy"
+
+    #: `cpmOverwrite` .. `cpmRefresh`, so the value is the copy mode.
+    RadioButtons:
+        id: mode
+        x: 3
+        y: 4
+        width: (parent.width - 6).max(0)
+        height: 5
+        items: vec!["~O~verwrite all existing files".to_string(), "A~p~pend to all existing files".to_string(), "~A~sk for overwrite".to_string(), "~S~kip all existing files".to_string(), "Refresh o~l~d files".to_string()]
+
+    #: DN's four `cpo` bits in DN's places.  *Preserve attributes* and
+    #: *Follow symlinks* stand where *Verify disk writes* and *Copy
+    #: descriptions* stood -- a departure.
+    CheckBoxes:
+        id: options
+        x: 3
+        y: 10
+        width: (parent.width - 6).max(0)
+        height: 2
+        items: vec!["Check ~f~ree disk space".to_string(), "Pr~e~serve attributes".to_string(), "Follow symli~n~ks".to_string(), "Remove so~u~rce files".to_string()]
+
+    #: DN's own row rather than `Dialog`'s, which has no Tree in it.  Cancel
+    #: carries no letter, as the resource's did: `~C~` is the prompt's.
+    Button:
+        id: pick
+        text: "O~K~"
+        default: true
+        x: 5
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: abandon
+        text: "Cancel"
+        x: 18
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: tree_button
+        text: "~T~ree"
+        x: 31
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    #: There is no help to show yet.  Shown, as the original's was, and
+    #: disabled, as Choose Directory's *Drive* is.
+    Button:
+        id: help
+        text: "Help"
+        disabled: true
+        x: 44
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2

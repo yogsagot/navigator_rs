@@ -12,7 +12,7 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Style, Tree, Widget, WidgetId};
 
 use crate::component::Component;
-use crate::widgets::dialog::control::parse_shortcut;
+use crate::widgets::dialog::control::{caption_runs, parse_shortcut};
 
 /// The markup half, generated from `static_text.nml`, in its own module; see
 /// `button.rs`.
@@ -25,13 +25,14 @@ mod static_text_nml {
 
 pub use static_text_nml::StaticTextMarkup;
 
-/// Paint `text` with its `~A~` letter in `shortcut_style`.
+/// Paint `text` with its `~A~` runs in `shortcut_style`.
 ///
 /// Returns the cells used, as [`Surface::draw_text`] does, so a caller laying
-/// out a row of these can keep counting.  Three calls rather than one because
-/// a style is per cell and the marked run is a different one; the widths come
-/// back from `draw_text` so a wide character inside the caption cannot put
-/// the third call in the wrong column.
+/// out a row of these can keep counting.  One call per run because a style
+/// is per cell and a marked run is a different one; the widths come back
+/// from `draw_text` so a wide character inside the caption cannot put the
+/// next run in the wrong column.  Every marked run is highlighted, as Turbo
+/// Vision's `MoveCStr` highlighted them; the first is the shortcut.
 pub fn draw_caption(
     surface: &mut dyn Surface,
     x: i32,
@@ -41,19 +42,15 @@ pub fn draw_caption(
     shortcut_style: Style,
     max_width: Option<i32>,
 ) -> i32 {
-    let (caption, start, letter) = parse_shortcut(text);
-    let Some(start) = start.filter(|_| !letter.is_empty()) else {
-        return surface.draw_text(x, y, &caption, style, max_width);
-    };
     let limit = max_width.unwrap_or(surface.width() - x);
-    let chars: Vec<char> = caption.chars().collect();
-    let marked_end = (start + letter.chars().count()).min(chars.len());
-    let before: String = chars[..start].iter().collect();
-    let marked: String = chars[start..marked_end].iter().collect();
-    let after: String = chars[marked_end..].iter().collect();
-    let mut used = surface.draw_text(x, y, &before, style, Some(limit));
-    used += surface.draw_text(x + used, y, &marked, shortcut_style, Some(limit - used));
-    used += surface.draw_text(x + used, y, &after, style, Some(limit - used));
+    let mut used = 0;
+    for (run, marked) in caption_runs(text) {
+        if used >= limit {
+            break;
+        }
+        let style = if marked { shortcut_style } else { style };
+        used += surface.draw_text(x + used, y, &run, style, Some(limit - used));
+    }
     used
 }
 

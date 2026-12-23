@@ -195,7 +195,7 @@ impl DirEntry {
 /// `seconds` since the epoch in the user's timezone: Python's
 /// `time.localtime`.  std has no local time, hence libc's `localtime_r`, as
 /// the clock's.
-fn local_time(seconds: i64) -> Option<libc::tm> {
+pub(crate) fn local_time(seconds: i64) -> Option<libc::tm> {
     let time = libc::time_t::try_from(seconds).ok()?;
     // SAFETY: `localtime_r` reads `time` and writes into `local`, both ours.
     unsafe {

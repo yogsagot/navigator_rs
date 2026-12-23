@@ -124,6 +124,11 @@ commands! {
     /// DOS Navigator's `cmChangeDir`, Panel > Change directory.  Untitled, as
     /// `StatusDef hcFilePanel` left Alt-T off its Alt row.
     ChangeDirectory => "";
+    /// F10 in the Copy dialog: pick where the files go from a tree.
+    ///
+    /// DOS Navigator's `cmTree`, which `StatusDef hcCopyDialog` put on F10
+    /// and the dialog's *Tree* button sent too.
+    ChooseTarget => "Tree";
     /// Ctrl+F3: another file manager window, the size of the desktop.
     ///
     /// DOS Navigator's `cmCreatePanel`, Manager > New.

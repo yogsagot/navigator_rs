@@ -1,4 +1,4 @@
-//! What the progress box computes, and what its one button means.
+//! What the progress box's one button means; the gauge is a `ProgressBar`.
 //!
 //! Python's watcher registers the repeat that brings the gauge up to date and
 //! cancels it when the search ends.  A repeat holds the tree's handles, which
@@ -31,10 +31,9 @@ mod search_progress_nml {
 
 pub use search_progress_nml::SearchProgressMarkup;
 
-/// `StrGrd`'s width: thirty columns of gauge.
-pub const GAUGE: i64 = 30;
-
 /// *Search Progress*: a gauge, a percentage, and *Stop*.
+///
+/// The gauge is `bar`, a `ProgressBar`, and the percentage is what it says.
 pub struct SearchProgress {
     pub markup: SearchProgressMarkup,
     /// The search whose position the gauge shows, if one was given.
@@ -88,24 +87,6 @@ impl SearchProgress {
             repeat: RefCell::new(None),
         }
     }
-}
-
-/// DN's `Percent(L, I)`.
-pub fn percent(position: i64, total: i64) -> i64 {
-    if total <= 0 {
-        return 100;
-    }
-    (position * 100 / total).clamp(0, 100)
-}
-
-/// `StrGrd(L, I, 30)`: `█` for the part done, `▒` for the rest.
-pub fn gauge_text(position: i64, total: i64) -> String {
-    let done = if total <= 0 {
-        GAUGE
-    } else {
-        (position * GAUGE / total).clamp(0, GAUGE)
-    };
-    "█".repeat(done as usize) + &"▒".repeat((GAUGE - done) as usize)
 }
 
 impl Widget for SearchProgress {

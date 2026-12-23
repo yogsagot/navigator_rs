@@ -1,0 +1,75 @@
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::static_text::StaticText;
+
+#: A file the copy is about to land on: DOS Navigator's `dlgOverwriteQuery`.
+#:
+#: The text is `Overwrite`'s in `FILECOPY.PAS` -- the name, then
+#: `dlFCOver`'s three centred lines -- and the buttons are the resource's
+#: five in its order, *Overwrite* two columns wider than the rest as it was
+#: there.  Six columns wider than DN's 60, because this library's buttons are
+#: eleven wide with their markers and five of them do not fit in 60.
+OverwriteQuery(Dialog):
+    modal_width: 66
+    modal_height: 13
+    title: "Confirm"
+
+    StaticText:
+        id: details
+        x: 1
+        y: 2
+        width: (parent.width - 2).max(0)
+        height: 5
+        align: "center"
+
+    #: Makes Overwrite, Append or Skip the answer for every file after this
+    #: one.  Not Rename: a new name is only ever this file's.
+    CheckBoxes:
+        id: for_all
+        x: 4
+        y: 8
+        width: (parent.width - 8).max(0)
+        height: 1
+        items: vec!["Accept choice for ~a~ll files".to_string()]
+
+    Button:
+        id: overwrite
+        text: "~O~verwrite"
+        default: true
+        x: 2
+        y: (parent.height - 4).max(0)
+        width: 13
+        height: 2
+
+    Button:
+        id: append
+        text: "A~p~pend"
+        x: 16
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: rename
+        text: "~R~ename"
+        x: 28
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: skip
+        text: "~S~kip"
+        x: 40
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    Button:
+        id: abandon
+        text: "Cancel"
+        x: 52
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2

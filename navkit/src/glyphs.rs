@@ -162,6 +162,28 @@ pub const SCROLLBARS: [(&str, ScrollbarChars); 2] =
     [("dos", DOS_SCROLLBAR), ("ascii", ASCII_SCROLLBAR)];
 pub const DEFAULT_SCROLLBAR: &str = "dos";
 
+/// A gauge's two characters, done and to go: `StrGrd`'s CP437 219 and 177,
+/// the full block and the shade the scroll bar's track is drawn in too.
+pub type GaugeChars = [char; 2];
+
+pub const DOS_GAUGE: GaugeChars = ['█', '▒'];
+pub const ASCII_GAUGE: GaugeChars = ['#', '.'];
+
+/// The sets a `chars` declaration may name on a progress bar.
+pub const GAUGES: [(&str, GaugeChars); 2] = [("dos", DOS_GAUGE), ("ascii", ASCII_GAUGE)];
+pub const DEFAULT_GAUGE: &str = "dos";
+
+/// The names of [`GAUGES`]: the vocabulary of a progress bar's `chars`.
+pub const GAUGE_NAMES: [&str; GAUGES.len()] = {
+    let mut names = [""; GAUGES.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = GAUGES[index].0;
+        index += 1;
+    }
+    names
+};
+
 /// The names of [`SCROLLBARS`]: the vocabulary of the `chars` property a
 /// scroll bar and an input line declare.
 pub const SCROLLBAR_NAMES: [&str; SCROLLBARS.len()] = {
@@ -230,6 +252,14 @@ pub fn scrollbar(name: &str, tier: u8) -> ScrollbarChars {
         return ASCII_SCROLLBAR;
     }
     named(&SCROLLBARS, name, DEFAULT_SCROLLBAR)
+}
+
+/// The named gauge characters, degraded to what `tier` can render.
+pub fn gauge(name: &str, tier: u8) -> GaugeChars {
+    if tier < GLYPHS_UNICODE {
+        return ASCII_GAUGE;
+    }
+    named(&GAUGES, name, DEFAULT_GAUGE)
 }
 
 /// The named check and radio marks, degraded to what `tier` can render.

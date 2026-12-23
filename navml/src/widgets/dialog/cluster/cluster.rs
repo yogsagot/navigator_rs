@@ -157,6 +157,54 @@ impl Cluster {
         true
     }
 
+    // -- columns ------------------------------------------------------------
+    //
+    // Turbo Vision's `TCluster.Column`/`Row`: items run down a column as tall
+    // as the cluster and on into the next, so four items in two rows are two
+    // columns -- which is how DOS Navigator's Copy dialog put its check
+    // boxes.  A column is as wide as its longest caption, and the next one
+    // starts two cells after it: `Column` stepped by the width plus six,
+    // which is the four of `[x]` and its blank and the two between.  A
+    // cluster at least as tall as its items is one column and paints exactly
+    // as it did before columns existed.
+
+    fn rows(&self) -> usize {
+        self.geometry.height.get().max(1) as usize
+    }
+
+    fn column_x(&self, column: usize) -> i32 {
+        let rows = self.rows();
+        let items = self.items.get();
+        (0..column)
+            .map(|step| {
+                let first = step * rows;
+                let widest = items
+                    .iter()
+                    .skip(first)
+                    .take(rows)
+                    .map(|item| parse_shortcut(item).0.chars().count() as i32)
+                    .max()
+                    .unwrap_or(0);
+                widest + 6
+            })
+            .sum()
+    }
+
+    /// The item painted at `x`, `y`, if any.
+    pub fn item_at(&self, x: i32, y: i32) -> Option<usize> {
+        let rows = self.rows();
+        if y < 0 || y as usize >= rows || x < 0 {
+            return None;
+        }
+        let count = self.items.with(|items| items.len());
+        let mut column = 0;
+        while (column + 1) * rows < count && x >= self.column_x(column + 1) {
+            column += 1;
+        }
+        let index = column * rows + y as usize;
+        (index < count).then_some(index)
+    }
+
     /// Up and down move, Space toggles.  What a derived widget's own `on_key`
     /// builds on.
     pub fn take_key(&self, event: &KeyEvent) -> bool {
@@ -167,6 +215,17 @@ impl Cluster {
             self.move_sel(-1);
         } else if event.key == "down" {
             self.move_sel(1);
+        } else if (event.key == "left" || event.key == "right")
+            && self.items.with(|items| items.len()) > self.rows()
+        {
+            // A column along, as `TCluster.HandleEvent` stepped by `Size.Y`;
+            // nowhere to go is a key taken all the same.
+            let rows = self.rows() as i32;
+            let step = if event.key == "right" { rows } else { -rows };
+            let target = self.sel.get() + step;
+            if (0..self.items.with(|items| items.len()) as i32).contains(&target) {
+                self.sel.set(target);
+            }
         } else if event.matches(&["space"]) {
             self.toggle(self.sel.get().max(0) as usize);
         } else {
@@ -183,13 +242,12 @@ impl Cluster {
         {
             return false;
         }
-        let count = self.items.with(|items| items.len()) as i32;
-        if (0..count).contains(&event.y) {
-            self.sel.set(event.y);
-            self.toggle(event.y as usize);
-            return true;
-        }
-        false
+        let Some(index) = self.item_at(event.x, event.y) else {
+            return false;
+        };
+        self.sel.set(index as i32);
+        self.toggle(index);
+        true
     }
 
     async fn answer(&self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
@@ -259,33 +317,33 @@ impl Widget for Cluster {
         let [opening, closing] = self.kind.brackets;
         let (sel, focused) = (self.sel.get(), geometry.is_focused());
         let shortcut = geometry.part_style("shortcut", &[], &[]);
-        for (index, item) in self
-            .items
-            .get()
-            .iter()
-            .take(frame.height.max(0) as usize)
-            .enumerate()
-        {
-            let row = index as i32;
+        let rows = self.rows();
+        let items = self.items.get();
+        for (index, item) in items.iter().enumerate() {
+            let (column, row) = (index / rows, (index % rows) as i32);
+            let x = self.column_x(column);
+            if x >= frame.width {
+                break;
+            }
+            let is_sel = index as i32 == sel;
             let chosen = self.chosen(index);
-            let style = geometry.part_style("item", &[], &[("selected", row == sel && focused)]);
-            let mark = geometry.part_style(
-                "mark",
-                &[],
-                &[("checked", chosen), ("selected", row == sel)],
-            );
-            surface.fill(0, row, frame.width, 1, ' ', style);
-            surface.set_cell(0, row, opening, mark);
-            surface.set_cell(1, row, if chosen { on } else { off }, mark);
-            surface.set_cell(2, row, closing, mark);
+            let style = geometry.part_style("item", &[], &[("selected", is_sel && focused)]);
+            let mark =
+                geometry.part_style("mark", &[], &[("checked", chosen), ("selected", is_sel)]);
+            if items.len() <= rows {
+                surface.fill(0, row, frame.width, 1, ' ', style);
+            }
+            surface.set_cell(x, row, opening, mark);
+            surface.set_cell(x + 1, row, if chosen { on } else { off }, mark);
+            surface.set_cell(x + 2, row, closing, mark);
             draw_caption(
                 surface,
-                4,
+                x + 4,
                 row,
                 item,
                 style,
                 shortcut,
-                Some((frame.width - 4).max(0)),
+                Some((frame.width - x - 4).max(0)),
             );
         }
     }

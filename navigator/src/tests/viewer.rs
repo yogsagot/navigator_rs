@@ -13,7 +13,9 @@ use std::time::Duration;
 use navkit::application::{AppContext, Application};
 use navkit::testing::{Action, run_app, run_app_settling};
 use navkit::{KeyEvent, WidgetId};
+use navkit::{Surface, Widget};
 use navml::widgets::desktop::Desktop;
+use navml::widgets::progress_bar::ProgressBar;
 use tempfile::TempDir;
 
 use super::{Captions, desktop, key_bar, manager, quiet_navigator, row_of, typed};
@@ -25,7 +27,7 @@ use crate::viewer::{
 };
 use crate::widgets::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::file_window::FileWindow;
-use crate::widgets::search_progress::search_progress::{SearchProgress, gauge_text, percent};
+use crate::widgets::search_progress::search_progress::SearchProgress;
 use crate::widgets::viewer_find_dialog::ViewerFindDialog;
 use crate::widgets::{Manager, Shell};
 
@@ -664,6 +666,18 @@ fn slow_search() -> Arc<AtomicBool> {
     release
 }
 
+/// The one row widget `id` paints at its own size.
+pub(super) fn painted_row(tree: &navkit::Tree, id: WidgetId) -> String {
+    let frame = tree.frame(id);
+    let mut buffer = navkit::ScreenBuffer::new(frame.width, 1, navkit::style::DEFAULT_STYLE);
+    tree.get::<ProgressBar>(id)
+        .expect("a ProgressBar")
+        .render(&frame, &mut buffer);
+    (0..frame.width)
+        .map(|x| buffer.get(x, 0).text.to_string())
+        .collect()
+}
+
 #[test]
 fn a_long_search_shows_its_progress_and_finds() {
     let (_directory, root) = files();
@@ -679,10 +693,12 @@ fn a_long_search_shows_its_progress_and_finds() {
             .modal()
             .and_then(|modal| tree.get::<SearchProgress>(modal))
             .map(|progress| {
-                let (position, total) = (progress.position.get(), progress.total.get());
+                let bar = tree
+                    .get::<ProgressBar>(progress.bar)
+                    .expect("a ProgressBar");
                 (
-                    percent(position, total),
-                    gauge_text(position, total).matches('█').count(),
+                    bar.percent.get(),
+                    painted_row(tree, progress.bar).matches('█').count(),
                 )
             });
         release.store(true, Ordering::Relaxed);

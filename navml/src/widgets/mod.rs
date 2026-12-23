@@ -26,6 +26,7 @@ pub mod desktop;
 pub mod dialog;
 pub mod layout;
 pub mod menu;
+pub mod progress_bar;
 pub mod spacer;
 pub mod timer;
 pub mod window;
@@ -59,6 +60,7 @@ pub use menu::menu_box::MenuBox;
 pub use menu::menu_item::MenuItem;
 pub use menu::menu_line::MenuLine;
 pub use menu::sub_menu::SubMenu;
+pub use progress_bar::ProgressBar;
 pub use spacer::Spacer;
 pub use timer::Timer;
 pub use window::Window;
@@ -83,4 +85,5 @@ pub fn register_properties() {
     layout::GROW.register();
     layout::dock_layout::DOCK.register();
     dialog::scroll_bar::CHARS.register();
+    progress_bar::CHARS.register();
 }

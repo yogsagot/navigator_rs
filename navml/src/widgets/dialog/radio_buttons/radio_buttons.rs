@@ -84,7 +84,7 @@ impl Widget for RadioButtons {
         event: &'a KeyEvent,
     ) -> Handled<'a> {
         let taken = self.base.take_key(event);
-        if taken && (event.key == "up" || event.key == "down") {
+        if taken && matches!(event.key.as_str(), "up" | "down" | "left" | "right") {
             self.value.set(self.sel.get() as i64);
         }
         navkit::handled(taken)

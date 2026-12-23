@@ -36,6 +36,58 @@ use navkit::reactive::{Computed, Reactive};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
+/// `text` as runs of plain and marked characters, in order.
+///
+/// What Turbo Vision's `MoveCStr` drew: every `~` toggles the highlight, so a
+/// caption may mark more than one run -- DOS Navigator's Copy prompt marks
+/// the file name as well as its letter.  `~~` is one literal tilde, inside a
+/// marked run as well as outside one, which is what lets a file name be put
+/// in a caption; a `~` left over with nothing to pair with is drawn as one
+/// too -- a caption is text first and a declaration second.
+pub fn caption_runs(text: &str) -> Vec<(String, bool)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut toggles: Vec<usize> = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '~' {
+            if chars.get(index + 1) == Some(&'~') {
+                index += 2;
+                continue;
+            }
+            toggles.push(index);
+        }
+        index += 1;
+    }
+    if toggles.len() % 2 == 1 {
+        toggles.pop(); // unpaired: drawn, not obeyed
+    }
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut marked = false;
+    let mut index = 0;
+    while index < chars.len() {
+        if toggles.binary_search(&index).is_ok() {
+            if !current.is_empty() {
+                runs.push((std::mem::take(&mut current), marked));
+            }
+            marked = !marked;
+            index += 1;
+            continue;
+        }
+        if chars[index] == '~' && chars.get(index + 1) == Some(&'~') {
+            current.push('~'); // `~~` is one literal tilde
+            index += 2;
+            continue;
+        }
+        current.push(chars[index]);
+        index += 1;
+    }
+    if !current.is_empty() {
+        runs.push((current, marked));
+    }
+    runs
+}
+
 /// Split `"~O~K"` into the caption, where the marked letter is, and it.
 ///
 /// Returns `("OK", Some(0), "o")`: the text with its tildes removed, the
@@ -47,43 +99,24 @@ use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 /// Turbo Vision's own spelling, and worth keeping rather than inventing a
 /// property: the mark travels with the caption, so a translated caption
 /// carries its own accelerator and nothing has to be kept in step with it.
-/// `~~` is a literal tilde, and an unpaired `~` is drawn as one -- a caption
-/// is text first and a declaration second.
+/// Only the first marked run is the shortcut; [`caption_runs`] has the rules
+/// for the rest, `~~` and an unpaired `~` among them.
 pub fn parse_shortcut(text: &str) -> (String, Option<usize>, String) {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<char> = Vec::new();
+    let mut out = String::new();
     let (mut start, mut letter) = (None, String::new());
-    let mut index = 0;
-    while index < chars.len() {
-        let char = chars[index];
-        if char != '~' {
-            out.push(char);
-            index += 1;
-            continue;
+    for (run, marked) in caption_runs(text) {
+        if marked && start.is_none() {
+            start = Some(out.chars().count());
+            letter = run.chars().take(1).collect::<String>().to_lowercase();
         }
-        if chars.get(index + 1) == Some(&'~') {
-            out.push('~'); // `~~` is one literal tilde
-            index += 2;
-            continue;
-        }
-        let Some(closing) = chars[index + 1..]
-            .iter()
-            .position(|char| *char == '~')
-            .map(|offset| index + 1 + offset)
-        else {
-            out.push('~'); // unpaired: drawn, not obeyed
-            index += 1;
-            continue;
-        };
-        let marked = &chars[index + 1..closing];
-        if start.is_none() {
-            start = Some(out.len());
-            letter = marked.iter().take(1).collect::<String>().to_lowercase();
-        }
-        out.extend_from_slice(marked);
-        index = closing + 1;
+        out.push_str(&run);
     }
-    (out.into_iter().collect(), start, letter)
+    (out, start, letter)
+}
+
+/// `text` with every `~` doubled, so a file name is drawn as it is.
+pub fn escape_caption(text: &str) -> String {
+    text.replace('~', "~~")
 }
 
 /// "Do what your shortcut does": Python's `control.activate(letter)`.

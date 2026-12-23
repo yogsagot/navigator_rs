@@ -327,7 +327,7 @@ async fn watch(
 
 /// Take the progress box `id` down, answering nothing: Python's
 /// `box.close(None)`.
-fn close_box(tree: &mut Tree, id: WidgetId) {
+pub(crate) fn close_box(tree: &mut Tree, id: WidgetId) {
     let Some(mut taken) = tree.lift_widget(id) else {
         return;
     };
