@@ -463,13 +463,14 @@ const HAND_NAMED: [(usize, &str); 23] = [
     (174, "archive"),
 ];
 
-const LIVE: [usize; 10] = [1, 2, 4, 85, 86, 88, 90, 91, 165, 172];
+const LIVE: [usize; 17] = [
+    1, 2, 4, 85, 86, 88, 90, 91, 165, 172, 173, 174, 175, 176, 177, 180, 181,
+];
 
 /// One colour of a departure: a DOS colour index, or a `#rrggbb` a VGA
 /// never had.
 #[derive(Debug, Clone, Copy)]
 enum Shade {
-    #[allow(dead_code)]
     Index(usize),
     Hex(&'static str),
 }
@@ -521,6 +522,124 @@ const DEPARTURES: [Departure; 3] = [
         Some(Shade::Hex("#d8d8d8")),
         None,
         "lighter text, for contrast",
+    ),
+];
+
+/// Variables Navigator needs and DOS Navigator had no slot for: name, slot
+/// and why.  Each is written into every theme as an *alias* of the slot's own
+/// variables -- `$image-fg: $highlight-custom-1-fg;` -- so every palette gives
+/// it a colour it already draws, and changing the slot changes it.  A theme
+/// that wants something else says so in [`DERIVED_DEPARTURES`].
+///
+/// They are the file-type classes of nav's `filetypes`.  DN coloured rows by
+/// category and left Custom 1-5 \[175-181\] to masks the user typed
+/// (*Highlight groups*), so the categories Navigator fills in take those five;
+/// Midnight Commander's type classes, which DOS had no files for, share them.
+const DERIVED: [(&str, usize, &str); 9] = [
+    ("image", 175, "images -- DN's Custom 1"),
+    ("media", 176, "audio and video -- DN's Custom 2"),
+    ("document", 177, "documents -- DN's Custom 3"),
+    (
+        "stale-link",
+        180,
+        "a symlink pointing nowhere -- DN's Custom 4",
+    ),
+    ("source", 181, "source code -- DN's Custom 5"),
+    (
+        "symlink",
+        175,
+        "a symlink -- Midnight Commander's class, on Custom 1",
+    ),
+    (
+        "device",
+        177,
+        "a character or block device -- MC's class, on Custom 3",
+    ),
+    (
+        "special",
+        177,
+        "a socket or a FIFO -- MC's class, on Custom 3",
+    ),
+    (
+        "temp",
+        85,
+        "backups and temporaries -- MC's class, on Normal text",
+    ),
+];
+
+/// A [`DERIVED`] variable a theme draws other than as its alias: theme name,
+/// variable, foreground and background (`None` keeps the alias), and why.
+type DerivedDeparture = (
+    &'static str,
+    &'static str,
+    Option<Shade>,
+    Option<Shade>,
+    &'static str,
+);
+
+/// Where a theme draws a [`DERIVED`] variable other than as its alias.
+///
+/// * `default` `symlink`: light grey, Midnight Commander's own colour for a
+///   link, a step down from the #D8D8D8 of an ordinary row -- the alias
+///   would make every link look like an image.
+/// * `default` `temp`: black on the dark grey ground, faint, as MC's
+///   temporaries are: a file to overlook.
+/// * `default` `source`: #87AFFF rather than Custom 5's light blue, which is
+///   #5555FF on #555555 -- barely there at all.
+/// * `default` `image`: #40C8C8, a step up from Custom 1's cyan (#00AAAA)
+///   and still short of the executables' light cyan (#55FFFF).
+/// * `default` `document`, `device`, `special`: amber #E5B567 rather than
+///   Custom 3's light magenta, at the user's request.  Devices and sockets
+///   share it as they share the slot; they are rare outside `/dev`.
+const DERIVED_DEPARTURES: [DerivedDeparture; 7] = [
+    (
+        "default",
+        "symlink",
+        Some(Shade::Index(7)),
+        None,
+        "MC's link colour; the alias would match images",
+    ),
+    (
+        "default",
+        "temp",
+        Some(Shade::Index(0)),
+        None,
+        "faint, as MC draws temporaries",
+    ),
+    (
+        "default",
+        "source",
+        Some(Shade::Hex("#87afff")),
+        None,
+        "lighter than light blue, which is barely visible",
+    ),
+    (
+        "default",
+        "image",
+        Some(Shade::Hex("#40c8c8")),
+        None,
+        "brighter than cyan, short of light cyan",
+    ),
+    (
+        "default",
+        "document",
+        Some(Shade::Hex("#e5b567")),
+        None,
+        "amber rather than magenta",
+    ),
+    (
+        "default",
+        "device",
+        Some(Shade::Hex("#e5b567")),
+        None,
+        "amber rather than magenta, as documents",
+    ),
+    (
+        "default",
+        "special",
+        Some(Shade::Hex("#e5b567")),
+        None,
+        "amber rather than magenta, as documents",
     ),
 ];
 
@@ -827,7 +946,7 @@ fn to_nss(palette: &Palette, name: &str, source: &str, description: &str) -> Str
     out.extend(
         [
             "/* All 144 entries DOS Navigator's Colors dialog exposes, in its groups and",
-            "   its order. `>' marks the eight navigator.nss reads today; the rest are one",
+            "   its order. `>' marks the ones navigator.nss reads today; the rest are one",
             "   rule away from being live, and are carried rather than dropped. */",
         ]
         .map(String::from),
@@ -851,6 +970,36 @@ fn to_nss(palette: &Palette, name: &str, source: &str, description: &str) -> Str
         }
         out.push(format!("{definition:<38}/*{comment} */"));
         out.push(format!("${}-bg: {bg};", slot.name));
+    }
+
+    let all = slots();
+    out.extend(
+        [
+            "",
+            "/* -- Navigator's own: no DN slot ---------------------------------------- */",
+            "/* Each is an alias of the slot it names, so this palette colours it too. */",
+        ]
+        .map(String::from),
+    );
+    for (variable, index, why) in DERIVED {
+        let stem = all
+            .iter()
+            .find(|slot| slot.index == index)
+            .expect("a derived variable names a slot")
+            .name;
+        let (mut fg, mut bg) = (format!("${stem}-fg"), format!("${stem}-bg"));
+        let mut comment = format!("  {why} [{index}]");
+        if let Some(&(_, _, new_fg, new_bg, reason)) = DERIVED_DEPARTURES
+            .iter()
+            .find(|departure| departure.0 == name && departure.1 == variable)
+        {
+            fg = new_fg.map_or(fg, spell);
+            bg = new_bg.map_or(bg, spell);
+            comment += &format!(" -- Navigator: {reason}");
+        }
+        let definition = format!("${variable}-fg: {fg};");
+        out.push(format!("{definition:<38}/*{comment} */"));
+        out.push(format!("${variable}-bg: {bg};"));
     }
 
     if let Some(cursor) = &palette.cursor {

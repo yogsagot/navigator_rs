@@ -169,6 +169,34 @@ $viewer-normal-text-bg: dark_gray;"),
     );
 }
 
+/// Python's `DERIVED`: a variable DN had no slot for is an alias of the slot
+/// it names, unless the theme departs from it, which it then says.
+#[test]
+fn a_derived_variable_aliases_its_slot_unless_the_theme_departs() {
+    let palette = decode(&stored(0x87, Some(STANDARD_DAC), Some(0))).unwrap();
+    let other = to_nss(&palette, "other", "OTHER.PAL", "Other");
+    assert!(
+        other.contains(
+            "$image-fg: $highlight-custom-1-fg;    /*  images -- DN's Custom 1 [175] */
+$image-bg: $highlight-custom-1-bg;"
+        ),
+        "{other}"
+    );
+    assert!(
+        other.contains("$temp-fg: $panel-fg;") && other.contains("$temp-bg: $panel-bg;"),
+        "{other}"
+    );
+    let default = to_nss(&palette, "default", "DEFAULT.PAL", "Default");
+    assert!(
+        default.contains(
+            "$symlink-fg: light_gray;              /*  a symlink -- Midnight Commander's class, on Custom 1 [175] -- Navigator: MC's link colour; the alias would match images */
+$symlink-bg: $highlight-custom-1-bg;"
+        ),
+        "{default}"
+    );
+    assert!(default.contains("$source-fg: #87afff;"), "{default}");
+}
+
 #[test]
 fn a_standard_adapter_names_the_colours() {
     let palette = decode(&stored(0x14, Some(STANDARD_DAC), Some(0))).unwrap();
@@ -189,9 +217,9 @@ $panel-bg: blue;"),
         "   group 5 of 22, items 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21.
 "
     ));
-    // Every entry, each a fore- and a background.
-    assert_eq!(sheet.matches("-fg: ").count(), 144);
-    assert_eq!(sheet.matches("-bg: ").count(), 144);
+    // Every entry, each a fore- and a background, and Navigator's own.
+    assert_eq!(sheet.matches("-fg: ").count(), 144 + DERIVED.len());
+    assert_eq!(sheet.matches("-bg: ").count(), 144 + DERIVED.len());
 }
 
 #[test]

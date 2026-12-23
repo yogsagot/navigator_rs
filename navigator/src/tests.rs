@@ -44,7 +44,7 @@ use crate::widgets::completion_list::CompletionList;
 
 use navkit::commands::Binding;
 
-use super::{Navigator, USAGE, icons, parse_arguments, version_banner};
+use super::{Navigator, USAGE, filetypes, icons, parse_arguments, version_banner};
 
 /// Python's `tests/test_editor.py`.
 mod editor;
@@ -2730,6 +2730,103 @@ fn the_nerd_gutter_shows_each_type_as_a_glyph() {
     assert_eq!(char_at(&own, 1, 1 + row as i32), "√");
 }
 
+#[test]
+fn the_file_type_picks_the_row_class() {
+    let mut cases: Vec<(&str, bool, char, Option<&str>)> = filetypes::BY_TYPE
+        .iter()
+        .map(|&(mark, class)| ("thing", false, mark, Some(class)))
+        .collect();
+    cases.extend([
+        ("src", true, '/', None),        // a plain directory is `.directory` alone
+        ("backup.zip", true, '/', None), // and never an archive
+        ("..", true, '/', None),
+        ("README", false, ' ', None),
+        (".bashrc", false, ' ', None), // a leading dot is not an extension
+        // Nor when what follows it is one: Python's `.bashrc` would pass without
+        // the rule, `bashrc` being no category's.
+        (".zip", false, ' ', None),
+        ("archive.tar.gz", false, ' ', Some("archive")),
+        ("PHOTO.JPG", false, ' ', Some("image")), // masks fold case, as DN's did
+        ("song.flac", false, ' ', Some("media")),
+        ("report.pdf", false, ' ', Some("document")),
+        ("main.py", false, ' ', Some("source")),
+        ("notes~", false, ' ', Some("temp")),
+        ("#draft#", false, ' ', Some("temp")),
+        (".main.py.swp", false, ' ', Some("temp")),
+        ("build.sh", false, '*', Some("executable")), // the type beats the extension
+        ("photos.zip", false, '@', Some("symlink")),
+        ("lib", true, '~', Some("symlink")),
+        ("thing.unheardof", false, ' ', None),
+    ]);
+    for (name, is_dir, mark, expected) in cases {
+        assert_eq!(
+            filetypes::category_of(name, is_dir, mark),
+            expected,
+            "{name} {mark:?}"
+        );
+    }
+}
+
+#[test]
+fn a_row_is_coloured_by_its_file_type() {
+    use navml::widgets::dialog::list_viewer::ListPainter;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    for name in ["plain", "pack.zip", "shot.png", "old.bak", "run"] {
+        fs::write(root.join(name), "x").unwrap();
+    }
+    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("plain", root.join("link")).unwrap();
+    symlink("nowhere", root.join("stale")).unwrap();
+    let (panel, _) = panel(&root);
+    let items = panel.items.get();
+    let index_of = |name: &str| {
+        items
+            .iter()
+            .position(|item| item.get::<DirEntry>().unwrap().name == name)
+            .unwrap()
+    };
+    let style_of = |name: &str| {
+        ListPainter::row_style(&*panel, &panel.base, index_of(name), &items[index_of(name)])
+    };
+    let plain = panel.geometry.part_style("row", &[], &[]);
+    for (name, class) in [
+        ("pack.zip", "archive"),
+        ("shot.png", "image"),
+        ("old.bak", "temp"),
+        ("run", "executable"),
+        ("link", "symlink"),
+        ("stale", "stale-link"),
+    ] {
+        assert_eq!(
+            style_of(name),
+            panel.geometry.part_style("row", &[class], &[]),
+            "{name}"
+        );
+        assert_ne!(style_of(name).fg, plain.fg, "{name}");
+    }
+    assert_eq!(style_of("plain"), plain);
+
+    // The cursor and a tag both win over the file type.
+    panel.focus();
+    panel.cursor.set(index_of("pack.zip") as i32);
+    settle();
+    assert_eq!(
+        style_of("pack.zip"),
+        panel.geometry.part_style("row", &[], &[("selected", true)])
+    );
+    panel.marked.set(set_of(&["pack.zip"]));
+    settle();
+    assert_eq!(
+        style_of("pack.zip"),
+        panel
+            .geometry
+            .part_style("row", &["marked"], &[("selected", true)])
+    );
+}
+
 /// `nf-mdi` (U+F500 to U+FD46) was dropped in Nerd Fonts 3 and moved to the
 /// supplementary planes, so a glyph from it is a box on a current font.
 #[test]
@@ -3283,7 +3380,9 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// That is also why this runs under `Navigator`: F1, F9 and F10 are the
 /// application's keys.  And once more when F3 got its viewer: *View* left
 /// the *Disabled* colour, and the key bar's styles are the only thing that
-/// moved.  And once more, the same way, when F4 got its editor.
+/// moved.  And once more, the same way, when F4 got its editor.  And once
+/// more when rows took their file type's colour: `one.txt` and `two.txt` are
+/// documents, and their two rows' styles are all that moved.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();

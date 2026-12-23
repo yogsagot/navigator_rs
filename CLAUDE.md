@@ -905,6 +905,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   tree keeps its own Backspace). `Panel::go_up` is choosing `..` from anywhere, nothing at `/`. navml's
   `ListViewer` no longer takes Ctrl+PgUp as PgUp. The pty driver frames its kitty Shift+Backspace with a bare
   Shift, as before.
+- File type color grading (Python's `200d7778d`): nav's **`crate::filetypes`** -- `BY_TYPE` (MC's type mark ->
+  class: `executable`, `symlink`, `stale-link`, `device`, `special`), `CATEGORIES` (DN's `archive` and the custom
+  groups `image`, `media`, `document`, `source`, `temp`, as masks), `category_of(name, is_dir, mark)` (the type
+  winning, a plain directory and `..` none, a plain `*.ext` looked up in an index built once, the odd patterns
+  after every extension; Python's `lru_cache` has no counterpart), and the mask matcher moved out of the panel
+  (`patterns`, `matches`, the hand-written `fnmatch`). `Panel`'s `row_style` adds the class; `navigator.nss` gives
+  each a rule between `.directory` and `:selected`. palconv gained Python's **`DERIVED`** (a variable with no DN
+  slot, written as an alias of a slot's: `$image-fg: $highlight-custom-1-fg;`) and **`DERIVED_DEPARTURES`**
+  (`default`'s symlink, temp, source, image, document, device, special), and `LIVE` marks 173-181; every theme was
+  regenerated and matches Python's byte for byte, as do the sheet and the golden desktop (the `.txt` rows are
+  documents now).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -916,7 +927,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `89f9a3479` "Backspace to go up". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `200d7778d` "File type color grading". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -924,8 +935,9 @@ from the repository root, and `cargo test` always runs a package's tests from th
 screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tests up to the Edit window step's `no` button and the key bar's
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
-departures, and the `LIVE` marks `d5a6dcc0b` added); the other themes keep their unmarked [86] and [165], as Python's.
-Next: `200d7778d` "File type color grading".
+departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
+prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
+Next: `55395eaad` "Quick search".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

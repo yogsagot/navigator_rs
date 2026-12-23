@@ -556,6 +556,7 @@ fn main() -> ExitCode {
 mod about;
 mod commands;
 mod editor;
+mod filetypes;
 mod icons;
 mod scheme;
 mod subshell;

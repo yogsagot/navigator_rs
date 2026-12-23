@@ -31,6 +31,7 @@ use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, 
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
 use crate::commands::{InsertName, InsertPath};
+use crate::filetypes;
 use crate::icons;
 use crate::widgets::char_count;
 
@@ -432,75 +433,6 @@ fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<Stri
     (entries, error)
 }
 
-/// Whether `name` matches any of `patterns`, as [`Panel::select_group`]
-/// reads them: case folded, and a pattern ending `.*` also matching a name
-/// with no dot.
-fn matches_any(name: &str, patterns: &[String]) -> bool {
-    let name: Vec<char> = name.to_lowercase().chars().collect();
-    patterns.iter().any(|pattern| {
-        let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-        if fnmatch(&name, &pattern) {
-            return true;
-        }
-        pattern.ends_with(&['.', '*'])
-            && !name.contains(&'.')
-            && fnmatch(&name, &pattern[..pattern.len() - 2])
-    })
-}
-
-/// Python's `fnmatch.fnmatchcase`: `*`, `?`, `[seq]` and `[!seq]` (with
-/// ranges), anything else literal, and a `[` that never closes literal too.
-fn fnmatch(name: &[char], pattern: &[char]) -> bool {
-    match pattern.first() {
-        None => name.is_empty(),
-        Some('*') => (0..=name.len()).any(|skip| fnmatch(&name[skip..], &pattern[1..])),
-        Some('?') => !name.is_empty() && fnmatch(&name[1..], &pattern[1..]),
-        Some('[') => match bracket(pattern) {
-            Some((set, negated, length)) => {
-                let Some(&first) = name.first() else {
-                    return false;
-                };
-                let inside = set.iter().any(|&(low, high)| low <= first && first <= high);
-                inside != negated && fnmatch(&name[1..], &pattern[length..])
-            }
-            None => name.first() == Some(&'[') && fnmatch(&name[1..], &pattern[1..]),
-        },
-        Some(&literal) => name.first() == Some(&literal) && fnmatch(&name[1..], &pattern[1..]),
-    }
-}
-
-/// A bracket expression's members, each an inclusive range.
-type Ranges = Vec<(char, char)>;
-
-/// The bracket expression at the head of `pattern`: its ranges, whether it
-/// is negated, and how many characters it took -- `None` if it never
-/// closes.  A `]` first in the set is a member, as `fnmatch` reads it.
-fn bracket(pattern: &[char]) -> Option<(Ranges, bool, usize)> {
-    let mut index = 1;
-    let negated = pattern.get(index) == Some(&'!');
-    if negated {
-        index += 1;
-    }
-    let start = index;
-    let mut set = Vec::new();
-    loop {
-        let &char = pattern.get(index)?;
-        if char == ']' && index > start {
-            return Some((set, negated, index + 1));
-        }
-        if pattern.get(index + 1) == Some(&'-')
-            && let Some(&high) = pattern.get(index + 2)
-            && high != ']'
-        {
-            set.push((char, high));
-            index += 3;
-        } else {
-            set.push((char, char));
-            index += 1;
-        }
-    }
-}
-
 /// `number` with a comma between each group of three digits: Python's
 /// `f"{number:,}"`.
 fn grouped(number: u64) -> String {
@@ -844,12 +776,7 @@ impl Panel {
     /// `InMask` matched upper-cased names, and a pattern ending `.*` also
     /// matches a name with no dot at all, as DOS's `*.*` did.
     pub fn select_group(&self, mask: &str, select: bool, invert: bool) {
-        let patterns: Vec<String> = mask
-            .split(';')
-            .map(str::trim)
-            .filter(|pattern| !pattern.is_empty())
-            .map(String::from)
-            .collect();
+        let patterns = filetypes::patterns(mask);
         if patterns.is_empty() {
             return;
         }
@@ -859,7 +786,7 @@ impl Panel {
             .filter(|entry| {
                 entry.name != ".."
                     && (!select || !entry.is_dir)
-                    && matches_any(&entry.name, &patterns) != invert
+                    && filetypes::matches(&entry.name, &patterns) != invert
             })
             .map(|entry| entry.name)
             .collect();
@@ -1160,6 +1087,11 @@ impl ListPainter for Panel {
         let mut classes = Vec::new();
         if entry.is_some_and(|entry| entry.is_dir) {
             classes.push("directory");
+        }
+        if let Some(category) = entry
+            .and_then(|entry| filetypes::category_of(&entry.name, entry.is_dir, entry.type_mark()))
+        {
+            classes.push(category);
         }
         if entry.is_some_and(|entry| self.is_marked(entry)) {
             classes.push("marked");
