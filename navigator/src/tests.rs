@@ -2619,6 +2619,28 @@ fn the_footer_sums_the_tagged_files() {
     assert_eq!(panel.footer_text(), " 2,058 bytes in 2 selected files ");
 }
 
+#[test]
+fn the_footer_names_a_symlinks_target() {
+    let (_directory, root) = fixture();
+    std::os::unix::fs::symlink("one.txt", root.join("link")).unwrap();
+    std::os::unix::fs::symlink("/nowhere/at/all", root.join("stale")).unwrap();
+    let (panel, _) = panel(&root);
+    panel.reload();
+    settle();
+    let at = |name: &str| {
+        names(&panel)
+            .iter()
+            .position(|entry| entry == name)
+            .unwrap() as i32
+    };
+    panel.cursor.set(at("link"));
+    assert_eq!(panel.footer_text(), " link -> one.txt ");
+    panel.cursor.set(at("stale"));
+    assert_eq!(panel.footer_text(), " stale -> /nowhere/at/all ");
+    panel.cursor.set(at("one.txt"));
+    assert_eq!(panel.footer_text(), " one.txt ");
+}
+
 /// DN's `fmoSpaceToggle`: Space is Insert until something is typed.
 #[test]
 fn space_tags_while_the_command_line_is_empty() {

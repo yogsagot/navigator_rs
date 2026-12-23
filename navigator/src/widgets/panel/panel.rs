@@ -61,6 +61,8 @@ pub type Marked = BTreeSet<String>;
 ///
 /// `mode` is the link's *target*'s, except for a link pointing nowhere,
 /// where there is no target to describe and it is the link's own.
+/// `link_target` is what a link says it points at, as `readlink` gives it,
+/// read with the directory so that painting it costs no system call.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DirEntry {
     pub name: String,
@@ -73,6 +75,9 @@ pub struct DirEntry {
     pub mtime: f64,
     /// Whether the name is a symbolic link.
     pub is_link: bool,
+    /// What the link holds, if it is one and could be read: shown, not
+    /// followed, so a name that is not UTF-8 is shown with `�`.
+    pub link_target: Option<String>,
 }
 
 impl DirEntry {
@@ -215,6 +220,7 @@ fn entry_of(name: String, metadata: &std::fs::Metadata) -> DirEntry {
         mode: metadata.mode(),
         mtime: metadata.mtime() as f64 + f64::from(metadata.mtime_nsec() as u32) / 1e9,
         is_link: false,
+        link_target: None,
     }
 }
 
@@ -415,14 +421,20 @@ fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<Stri
                 let is_link = item
                     .file_type()
                     .is_ok_and(|file_type| file_type.is_symlink());
+                let link_target = is_link
+                    .then(|| std::fs::read_link(item.path()).ok())
+                    .flatten()
+                    .map(|target| target.to_string_lossy().into_owned());
                 entries.push(match metadata {
                     Ok(metadata) => DirEntry {
                         is_link,
+                        link_target,
                         ..entry_of(name, &metadata)
                     },
                     Err(_) => DirEntry {
                         name,
                         is_link,
+                        link_target,
                         ..DirEntry::default()
                     },
                 });
@@ -1257,6 +1269,8 @@ impl Panel {
     /// or, with entries tagged, how much they hold.
     ///
     /// While searching, what the search has typed instead.
+    ///
+    /// A symlink is named `name -> target`, as `ls -l` shows it.
     pub fn footer_text(&self) -> String {
         if let Some(text) = self.quick_search.get() {
             return format!("{}{text} ", Panel::SEARCH_LABEL);
@@ -1272,6 +1286,11 @@ impl Panel {
             )
         } else {
             match self.selected_entry() {
+                Some(DirEntry {
+                    name,
+                    link_target: Some(target),
+                    ..
+                }) => format!(" {name} -> {target} "),
                 Some(entry) => format!(" {} ", entry.name),
                 None => format!(" {} items ", self.items.with(Vec::len)),
             }

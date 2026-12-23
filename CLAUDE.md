@@ -983,6 +983,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   does Copy, spawns `manager::make_links` (Copy's facts in a `CopyFiles`, `is_move` unread), which makes the links on
   the loop with no worker, offering a missing directory, and shares Copy's *Skip* box (`ask_skip`, split out of the
   `Failure` answer).
+- Symlink display target (Python's `36cf754ba`): `DirEntry::link_target` (`Option<String>`, what `read_link` gives,
+  read with the directory so painting costs no system call, shown lossily if not UTF-8), and the footer names a link
+  `name -> target` as `ls -l` does, a dangling one included.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -994,7 +997,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `899146cc1` "Create symlink dialog". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `36cf754ba` "Symlink display target". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1004,7 +1007,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `36cf754ba` "Symlink display target".
+Next: `d0f10bf2c` "F8/Del remove file(s)".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
