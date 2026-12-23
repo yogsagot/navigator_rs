@@ -1,0 +1,48 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+
+#: Gray `+` and `-`: DOS Navigator's `dlgSelect` and `dlgUnselect`.
+#:
+#: One document for the two, which `DN.DNR` spelled out twice and which
+#: differ only in their title.  Laid out where the resource puts them -- the
+#: caption on the first row, the mask under it, *Except mask* two rows down
+#: -- three columns wider and a row taller, because this library's buttons
+#: are eleven wide and sit `height - 4` from the top.
+SelectDialog(Dialog):
+    #: Which of the two: *Select* (Gray `+`) or *Unselect* (Gray `-`).
+    property select: true
+
+    modal_width: 30
+    modal_height: 10
+    title: String::from(if self.select { "Select" } else { "Unselect" })
+
+    #: Linked to the field's line by the hand-written half, which can reach
+    #: the field's own child.
+    Label:
+        id: mask_caption
+        x: 2
+        y: 1
+        width: 12
+        height: 1
+        text: "~F~ile mask"
+
+    #: DN's `hsSelectBox`, shared by both dialogs as it was.
+    Field:
+        id: mask
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: ""
+        label_width: 0
+        history_id: "select"
+
+    CheckBoxes:
+        id: options
+        x: 2
+        y: 4
+        width: (parent.width - 4).max(0)
+        height: 1
+        items: vec!["~E~xcept mask".to_string()]

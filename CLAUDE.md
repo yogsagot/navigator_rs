@@ -843,6 +843,36 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   place of Python's overridden `_follow_cursor`. palconv's `LIVE` gained 86 and 165, but the themes were not
   regenerated (Python's were not either), so they still match Python's byte for byte. The pty driver's
   `showmode`/`showmany` modes (`FIXTURE=fixture_many`, forty files) cover both modes.
+- File type marker and select/unselect (Python's `a24e29f58`): **every panel mode keeps a gutter** left of the name --
+  the Nerd tier's two-cell icon, else one cell of Midnight Commander's type mark (`DirEntry::type_mark`: `/ * @ ~ ! =
+  - + |`, off the mode bits and the new `DirEntry::is_link`, read from the directory entry's own file type).
+  **Insert tags** (nav's `ToggleMark` in Manager's `keys:` block): the name joins `Panel::marked` (a `Reactive<Marked>`,
+  a `BTreeSet<String>` for Python's `frozenset`; never `..`), the cursor steps down, the gutter shows `Panel::TAG_CHAR`
+  `√` (`+` in ASCII) and the row takes the `marked` class (*Selected text* `[87]` / *Selected cursor* `[89]`); the
+  footer reads `N bytes in M selected files`. The rescan peeks the tags: kept, less the names that went, on a re-read
+  of the directory it last listed (`listed`), dropped on a move. **Space** is `ToggleMarkBySpace`, handled and gated by
+  the `Shell` (line empty, and the active manager's `enables(ToggleMark)`). **Gray `+`/`-`/`*`**: `SelectGroup`,
+  `UnselectGroup` (`invert`) and `InvertSelection` (`directories`), each with `by_key` (a `group_commands!` macro);
+  the instances live in `Manager::gray_keys`, merged into its `keys()` after the markup's, since a `keys:` line names
+  a type and cannot construct one with fields -- `plus`, `-`, `*` (MC's rule) and `kp_plus`, `kp_minus`,
+  `kp_multiply`, Shift/Ctrl for the variants. `Manager::enables` disables a `by_key` one while the screen's command
+  line holds anything (`command_line_has_text` walks up to the `Shell`), so the key falls through and types, and
+  every tagging command while the tree or the quick view has the focus within. The menu's entries are the
+  `::default()` instances. Gray `+`/`-` spawn `manager::select_group`, which `Dialog::execute`s markup+Rust
+  **`SelectDialog(Dialog)`** (`widgets/select_dialog/`: `property select`, the title bound to it, `insert_with(tree,
+  frame, select, invert)`; the mask opens on `history::shared()`'s newest `"select"` or `*.*`, selected; OK answers
+  `Answer::of((String, bool))`); `Panel::select_group(mask, select, invert)` matches `;`-separated patterns case
+  folded with a hand-written **`fnmatch`** (`*`, `?`, `[seq]`, `[!seq]`, ranges; `x.*` also matching a dotless name),
+  selecting passes directories over. navkit: `KeyEvent::name` spells a bare `" "` `space` and `"+"` `plus`
+  (`KEY_NAMES`; `key` unchanged), `key_label` gained `plus` and the `Gray "+"` captions, and `key_event` names a
+  `KEYPAD`-marked `+ - * /` (crossterm's mark on a kitty keypad code) `kp_plus`/`kp_minus`/`kp_multiply`/`kp_divide`,
+  `char` kept. **Known difference**: `TerminalInfo::keypad`, `KEYPAD_ON`/`KEYPAD_OFF` (DECKPAM) are ported and
+  written by `Terminal` when set, but **detection never sets it**: crossterm drops an `SS3` it does not know -- the
+  keypad's operators and its Enter in application mode -- without an event, so Python's `SS3` keypad table and its
+  tests have no counterpart, and keyprobe does not push the mode. A legacy terminal's Gray `+` is a plain `+`, which
+  the `plus` binding takes. Python's `tags_survive` test passes without its rule (alpha holds no `one.txt`); ours puts
+  one there. On the pty a lone kitty `CSI 57412;2u` holds Shift in Python and not in Rust (legacy input never holds),
+  so the driver frames it with a bare Shift press and release.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -854,7 +884,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `f4570ef00` "file listing colors". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `a24e29f58` "File type marker and select/unselect". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -863,7 +893,7 @@ screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tes
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); the other themes keep their unmarked [86] and [165], as Python's.
-Next: `a24e29f58` "File type marker and select/unselect".
+Next: `f4318a008` "Glyphs for special file types".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

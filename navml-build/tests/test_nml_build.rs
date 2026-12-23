@@ -337,6 +337,7 @@ fn the_application_s_components_build() {
             "widgets/mkdir_dialog/mkdir_dialog_nml.rs",
             "widgets/quick_viewer/quick_viewer_nml.rs",
             "widgets/search_progress/search_progress_nml.rs",
+            "widgets/select_dialog/select_dialog_nml.rs",
             "widgets/shell/shell_nml.rs",
             "widgets/tree_window/tree_window_nml.rs",
             "widgets/viewer_find_dialog/viewer_find_dialog_nml.rs",

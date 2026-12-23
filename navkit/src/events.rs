@@ -154,6 +154,21 @@ pub fn normalize(spec: &str) -> String {
     parts.join("+")
 }
 
+/// Keys whose `key` a spec cannot spell, and the name they go by instead.
+///
+/// A spec may hold no blank, and `+` is what joins a modifier to its key, so
+/// `"ctrl++"` would parse as nothing.  The `key` itself is unchanged -- it is
+/// what types -- and only [`KeyEvent::name`] reads this.
+const KEY_NAMES: [(&str, &str); 2] = [(" ", "space"), ("+", "plus")];
+
+/// `key` as [`KeyEvent::name`] spells it.
+fn spelled(key: &str) -> &str {
+    KEY_NAMES
+        .iter()
+        .find(|(raw, _)| *raw == key)
+        .map_or(key, |(_, name)| name)
+}
+
 /// A single key press.
 ///
 /// `key` is the canonical name of the key: a single character for printable
@@ -259,7 +274,7 @@ impl KeyEvent {
                 name.push_str(modifier);
             }
         }
-        name.push_str(&self.key);
+        name.push_str(spelled(&self.key));
         name
     }
 

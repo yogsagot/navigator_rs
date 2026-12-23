@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use navkit::application::Waker;
-use navkit::commands::Binding;
+use navkit::commands::{Binding, Command};
 use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
 use navkit::reactive::{Computed, Reactive, untracked};
 use navkit::timers::Repeat;
@@ -24,10 +24,12 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Edit, MakeDirectory, QuickView, Rescan, SwitchPanel, ToggleShowMode,
-    ToggleTree, View, ViewAsHex, ViewAsText,
+    ChangeDirectory, Edit, InvertSelection, MakeDirectory, QuickView, Rescan, SelectGroup,
+    SwitchPanel, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
+    ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
+use crate::widgets::command_line::CommandLine;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::show_path;
 use crate::widgets::edit_window::EditWindow;
@@ -38,6 +40,8 @@ use crate::widgets::panel::panel::error_text;
 use crate::widgets::panel::{DirEntry, Panel};
 use crate::widgets::quick_viewer::QuickViewer;
 use crate::widgets::quick_viewer::quick_viewer::show_in;
+use crate::widgets::select_dialog::SelectDialog;
+use crate::widgets::shell::Shell;
 
 /// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
 /// module so the document's `use` lines cannot collide with this file's.
@@ -297,6 +301,24 @@ impl Manager {
             if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.cycle_view_mode();
             }
+        } else if event.downcast_ref::<ToggleMark>().is_some() {
+            // Insert: tag the active panel's entry and step down.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.toggle_mark();
+            }
+        } else if let Some(invert) = event.downcast_ref::<InvertSelection>() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.invert_marks(invert.directories);
+            }
+        } else if let Some(select) = event.downcast_ref::<SelectGroup>() {
+            // Started, not awaited, for the reason `MakeDirectory` gives.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(select_group(waker, panel, true, select.invert));
+            }
+        } else if let Some(unselect) = event.downcast_ref::<UnselectGroup>() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(select_group(waker, panel, false, unselect.invert));
+            }
         } else if event.downcast_ref::<QuickView>().is_some() {
             self.toggle_quick_view(tree);
         } else if event.downcast_ref::<View>().is_some()
@@ -332,6 +354,67 @@ impl Manager {
 }
 
 impl Manager {
+    /// The Gray keys, merged with the markup's `keys:` block, which names a
+    /// command and cannot construct one with its fields.  Each says
+    /// `by_key`, so it steps aside while the command line has text;
+    /// Shift+Gray `+`/`-` open the dialog with *Except mask* ticked, as DN's
+    /// `ShiftState and 3 <> 0` did, and Ctrl+Gray `*` inverts the
+    /// directories too (`kbCtrlGAst`).
+    ///
+    /// **And the plain `+`, `-` and `*`**, Midnight Commander's rule.  Only
+    /// a terminal that reports the keypad on its own -- the kitty protocol
+    /// -- can tell Gray `+` from the other one, and VTE (xfce4-terminal,
+    /// GNOME Terminal) and PyCharm's JediTerm send a bare `+` for both.
+    /// Binding the character too makes the keys work everywhere; what it
+    /// costs is starting a command with one of the three from the panel,
+    /// and after any other character they type as usual.
+    pub fn gray_keys() -> Vec<(&'static str, Binding)> {
+        let select = |invert| {
+            Rc::new(SelectGroup {
+                invert,
+                by_key: true,
+            }) as Binding
+        };
+        let unselect = |invert| {
+            Rc::new(UnselectGroup {
+                invert,
+                by_key: true,
+            }) as Binding
+        };
+        let flip = |directories| {
+            Rc::new(InvertSelection {
+                directories,
+                by_key: true,
+            }) as Binding
+        };
+        vec![
+            ("plus", select(false)),
+            ("-", unselect(false)),
+            ("*", flip(false)),
+            ("kp_plus", select(false)),
+            ("kp_minus", unselect(false)),
+            ("kp_multiply", flip(false)),
+            ("shift+kp_plus", select(true)),
+            ("shift+kp_minus", unselect(true)),
+            ("ctrl+kp_multiply", flip(true)),
+        ]
+    }
+
+    /// Whether the command line of the screen this window is on holds
+    /// anything -- a blank included, as for Space.  False with none.
+    fn command_line_has_text(id: WidgetId, tree: &Tree) -> bool {
+        let mut current = tree.parent(id);
+        while let Some(widget) = current {
+            if let Some(shell) = tree.get::<Shell>(widget) {
+                return tree
+                    .get::<CommandLine>(shell.command_line)
+                    .is_some_and(|line| !line.value().is_empty());
+            }
+            current = tree.parent(widget);
+        }
+        false
+    }
+
     // -- the directory tree -------------------------------------------------
 
     /// Ctrl+T: `SwitchView(dtTree)`.
@@ -686,6 +769,28 @@ pub async fn make_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
     });
 }
 
+/// Gray `+`/`-`: ask for a mask, then tag or untag what it matches.
+///
+/// `panel` is taken before the dialog is, for the reason
+/// [`change_directory`] gives.
+pub async fn select_group(waker: Waker, panel: WidgetId, select: bool, invert: bool) {
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        SelectDialog::insert_with(tree, Frame::default(), select, invert)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some((mask, except_mask)) = answer.get::<(String, bool)>().cloned() else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<Panel>(panel) {
+            found.select_group(&mask, select, except_mask);
+        }
+    });
+}
+
 /// Alt+T: *Choose Directory*, and the active panel goes where it says.
 ///
 /// `panel` is the panel that asked, remembered before the dialog takes the
@@ -798,7 +903,33 @@ impl Widget for Manager {
     }
 
     fn keys(&self) -> Vec<(&'static str, Binding)> {
-        ManagerMarkup::keys()
+        let mut keys = ManagerMarkup::keys();
+        keys.extend(Manager::gray_keys());
+        keys
+    }
+
+    /// Tagging is the active panel's, and not while the tree or the quick
+    /// view standing beside it has the keyboard -- those are not a listing.
+    /// Asked of a menu too, where neither has it and the panel is meant.
+    fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        let command = command as &dyn std::any::Any;
+        let by_key = if let Some(select) = command.downcast_ref::<SelectGroup>() {
+            select.by_key
+        } else if let Some(unselect) = command.downcast_ref::<UnselectGroup>() {
+            unselect.by_key
+        } else if let Some(invert) = command.downcast_ref::<InvertSelection>() {
+            invert.by_key
+        } else if command.is::<ToggleMark>() {
+            false
+        } else {
+            return true;
+        };
+        if by_key && Manager::command_line_has_text(id, tree) {
+            // Disabled, so the key falls through and types its character.
+            return false;
+        }
+        !(tree.geometry(self.directory_tree).focus_within.get()
+            || tree.geometry(self.quick).focus_within.get())
     }
 
     fn handles(&self) -> Vec<EventType> {
@@ -808,6 +939,10 @@ impl Widget for Manager {
             EventType::of::<MakeDirectory>(),
             EventType::of::<ToggleTree>(),
             EventType::of::<ToggleShowMode>(),
+            EventType::of::<ToggleMark>(),
+            EventType::of::<SelectGroup>(),
+            EventType::of::<UnselectGroup>(),
+            EventType::of::<InvertSelection>(),
             EventType::of::<ChangeDirectory>(),
             EventType::of::<QuickView>(),
             EventType::of::<View>(),

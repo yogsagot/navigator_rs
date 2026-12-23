@@ -30,6 +30,7 @@ pub mod mkdir_dialog;
 pub mod panel;
 pub mod quick_viewer;
 pub mod search_progress;
+pub mod select_dialog;
 pub mod shell;
 pub mod tree_window;
 pub mod viewer_find_dialog;

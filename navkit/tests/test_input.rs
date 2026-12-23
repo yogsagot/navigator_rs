@@ -49,7 +49,7 @@ fn plain_and_control_keys() {
         (KeyCode::Backspace, NONE, "backspace"),     // \x7f
         (KeyCode::Char('h'), CONTROL, "backspace"),  // \x08
         (KeyCode::Char(' '), CONTROL, "ctrl+space"), // \x00
-        (KeyCode::Char(' '), NONE, " "),             // space
+        (KeyCode::Char(' '), NONE, "space"),         // the key is " "; its name is bindable
         (KeyCode::Char('4'), CONTROL, "ctrl+\\"),    // \x1c
         (KeyCode::Char('5'), CONTROL, "ctrl+]"),     // \x1d
         (KeyCode::Char('6'), CONTROL, "ctrl+^"),     // \x1e
@@ -598,4 +598,84 @@ fn the_mouse_mode_decides_what_is_reported() {
         encode_mouse(&click(Move, none), 1003, true),
         b"\x1b[<35;5;3M"
     );
+}
+
+/// A key crossterm decoded from a kitty report of the keypad: `KEYPAD` set.
+fn keypad_key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+    let event =
+        CtKey::new_with_kind_and_state(code, modifiers, KeyEventKind::Press, KeyEventState::KEYPAD);
+    match from_crossterm(CtEvent::Key(event)) {
+        Some(Event::Key(key)) => key,
+        other => panic!("{code:?} {modifiers:?} gave {other:?}"),
+    }
+}
+
+/// Gray + is not the + above the letters -- but it still types one.
+///
+/// Python's cases for the kitty codes; crossterm folds each into the
+/// character and marks it `KEYPAD`.  Its `SS3` cases (application keypad
+/// mode) have no counterpart: crossterm drops an `SS3` it does not know, so
+/// navkit never asks for that mode (`TerminalInfo::keypad`).
+#[test]
+fn the_keypad_operators_are_keys_of_their_own() {
+    let cases = [
+        (KeyCode::Char('+'), NONE, "kp_plus", '+'),  // \x1b[57413u
+        (KeyCode::Char('-'), NONE, "kp_minus", '-'), // \x1b[57412u
+        (KeyCode::Char('*'), NONE, "kp_multiply", '*'), // \x1b[57411u
+        (KeyCode::Char('/'), NONE, "kp_divide", '/'), // \x1b[57410u
+        (KeyCode::Char('+'), SHIFT, "shift+kp_plus", '+'), // \x1b[57413;2u
+        (KeyCode::Char('*'), CONTROL, "ctrl+kp_multiply", '*'), // \x1b[57411;5u
+    ];
+    for (code, modifiers, name, char) in cases {
+        let event = keypad_key(code, modifiers);
+        assert_eq!((event.name().as_str(), event.char), (name, Some(char)));
+        if !event.ctrl {
+            assert!(
+                event.is_printable(),
+                "{name}: unbound, it types into a line"
+            );
+        }
+    }
+    // The rest of the keypad is folded into the keys it duplicates.
+    for (code, name) in [
+        (KeyCode::Enter, "enter"), // \x1b[57414u
+        (KeyCode::Char('0'), "0"), // \x1b[57399u
+        (KeyCode::Char('9'), "9"), // \x1b[57408u
+        (KeyCode::Char('.'), "."), // \x1b[57409u
+    ] {
+        assert_eq!(keypad_key(code, NONE).name(), name);
+    }
+}
+
+#[test]
+fn a_bare_space_is_named_space_so_a_key_table_can_bind_it() {
+    let event = key_of(KeyCode::Char(' '), NONE);
+    assert_eq!((event.key.as_str(), event.char), (" ", Some(' '))); // it still types a blank
+    assert_eq!(event.name(), "space");
+    assert!(event.matches(&["space"]));
+}
+
+#[test]
+fn a_keypad_operator_reaches_a_child_as_its_character() {
+    use navkit::terminal::encode_key;
+
+    let plus = KeyEvent {
+        char: Some('+'),
+        ..KeyEvent::new("kp_plus")
+    };
+    assert_eq!(encode_key(&plus), b"+");
+    let minus = KeyEvent {
+        char: Some('-'),
+        shift: true,
+        ..KeyEvent::new("kp_minus")
+    };
+    assert_eq!(encode_key(&minus), b"-");
+}
+
+#[test]
+fn a_bare_plus_is_named_plus_because_a_spec_cannot_spell_it() {
+    let event = key_of(KeyCode::Char('+'), NONE);
+    assert_eq!((event.key.as_str(), event.char), ("+", Some('+')));
+    assert_eq!(event.name(), "plus");
+    assert!(event.matches(&["plus"]));
 }

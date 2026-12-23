@@ -3,7 +3,8 @@ use crate::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::commands::{ArchiveFiles, Calculator, ChangeDrive, DeleteSingle, DiskInfo, EditNamed};
 use crate::commands::{ExtractArchive, FastRename, FindFile, MakeList, PanelSetup};
 use crate::commands::{PhoneBook, PrintFile, QuickView, Reanimate, SortBy, SplitCombine};
-use crate::commands::{InsertName, InsertPath, ToggleDescriptions, ToggleShowMode};
+use crate::commands::{InsertName, InsertPath, ToggleDescriptions, ToggleMark, ToggleShowMode};
+use crate::commands::ToggleMarkBySpace;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::panel::Panel;
 use crate::widgets::quick_viewer::QuickViewer;
@@ -43,6 +44,8 @@ Manager(Window):
     #: letters in.
     keys:
         tab: SwitchPanel
+        insert: ToggleMark
+        space: ToggleMarkBySpace
         ctrl+enter: InsertName
         alt+enter: InsertName
         ctrl+shift+enter: InsertPath

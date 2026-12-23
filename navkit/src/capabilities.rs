@@ -201,6 +201,18 @@ pub struct TerminalInfo {
     /// it ignores it; `NAVKIT_KEYBOARD=legacy` is the way out if one does
     /// not.
     pub kitty_keyboard: bool,
+    /// Whether to put the keypad in application mode (DECKPAM), so a legacy
+    /// terminal reports its `+` and `-` as keys of their own (`SS3 k`).
+    ///
+    /// **Never detected**, where Python's is on for every interactive
+    /// terminal: crossterm reads input, and it drops an `SS3` sequence it
+    /// does not know -- the keypad's operators and its Enter (`SS3 M`) --
+    /// without an event, so DECKPAM would lose those keys rather than name
+    /// them.  The kitty protocol reports the keypad by its own codes, which
+    /// crossterm does mark; on a legacy terminal Gray `+` arrives as a plain
+    /// `+`, which nav binds too.  Kept so a caller that reads its own input
+    /// can ask for it.
+    pub keypad: bool,
     /// Whether a cell's [`Style::link`] is written as an OSC 8 hyperlink.  A
     /// terminal that does not know OSC 8 swallows it as an unknown OSC, which
     /// is nearly all of them -- the Linux console is the exception, and
@@ -293,6 +305,7 @@ impl Default for TerminalInfo {
             palette: None,
             glyphs: GLYPHS_UNICODE,
             kitty_keyboard: true,
+            keypad: false,
             hyperlinks: true,
             clipboard: true,
         }
@@ -361,6 +374,7 @@ pub const FULL: TerminalInfo = TerminalInfo {
     palette: None,
     glyphs: GLYPHS_NERD,
     kitty_keyboard: true,
+    keypad: false,
     hyperlinks: true,
     clipboard: true,
 };
@@ -512,6 +526,7 @@ impl TerminalInfo {
             bracketed_paste: !is_plain,
             title: !is_plain,
             kitty_keyboard,
+            keypad: false,
             hyperlinks,
             clipboard,
         }

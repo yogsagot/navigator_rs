@@ -8,19 +8,21 @@
 //!
 //! What is left is the four things a file manager adds to a list: where it
 //! is (`path`), how it reads a directory (the rescan), what it does when you
-//! press Enter on one (`enter`), and how a row of it looks -- the icon
-//! gutter, the name, and the size column the original draws on the right.
+//! press Enter on one (`enter`), and how a row of it looks -- the gutter (an
+//! icon, or Midnight Commander's type mark), the name, and the size column
+//! the original draws on the right.
 //! The last is a [`ListPainter`], which is how a Rust list built on
 //! `ListViewer` says what Python's overriding methods say.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use navkit::events::{CustomEvent, EventType, KeyEvent, MouseButton, MouseClickEvent};
 use navkit::glyphs;
-use navkit::glyphs::GLYPHS_NERD;
+use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD};
 use navkit::reactive::{Computed, Reactive};
 use navkit::style::Style;
 use navkit::stylesheet::{StyleProperty, Value};
@@ -49,8 +51,14 @@ impl CustomEvent for ExecuteFile {}
 /// under the cursor, the cursor and the scroll.
 type Kept = (PathBuf, String, i32, i32);
 
+/// The names a panel has tagged: Python's `frozenset[str]`.
+pub type Marked = BTreeSet<String>;
+
 /// One line in a panel: a name, whether it is a directory, its size, its
-/// permission bits and when it was last modified.
+/// permission bits, when it was last modified and whether it is a symlink.
+///
+/// `mode` is the link's *target*'s, except for a link pointing nowhere,
+/// where there is no target to describe and it is the link's own.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DirEntry {
     pub name: String,
@@ -61,6 +69,8 @@ pub struct DirEntry {
     /// The modification time in seconds since the epoch, as Python's
     /// `st_mtime`.  0 when it could not be read.
     pub mtime: f64,
+    /// Whether the name is a symbolic link.
+    pub is_link: bool,
 }
 
 impl DirEntry {
@@ -95,6 +105,34 @@ impl DirEntry {
     ///
     /// DOS Navigator showed the four DOS attributes here; a POSIX file has
     /// permissions instead, and the type is already the size column's.
+    /// Midnight Commander's one-character file type, for the gutter without
+    /// an icon: `/` directory, `*` executable, `@` symlink, `~` symlink to a
+    /// directory, `!` stale symlink, `=` socket, `-` character device, `+`
+    /// block device, `|` FIFO, and a blank for a plain file.
+    ///
+    /// Read off the mode bits rather than `access`, so painting a row costs
+    /// no system call.
+    pub fn type_mark(&self) -> char {
+        let kind = self.mode & libc::S_IFMT;
+        if self.is_link {
+            if kind == libc::S_IFLNK {
+                return '!';
+            }
+            return if self.is_dir { '~' } else { '@' };
+        }
+        if self.is_dir {
+            return '/';
+        }
+        match kind {
+            libc::S_IFSOCK => '=',
+            libc::S_IFCHR => '-',
+            libc::S_IFBLK => '+',
+            libc::S_IFIFO => '|',
+            libc::S_IFREG if self.mode & 0o111 != 0 => '*',
+            _ => ' ',
+        }
+    }
+
     pub fn display_attributes(&self) -> String {
         let mode = self.mode;
         let bit = |mask: u32, letter: char| if mode & mask != 0 { letter } else { '-' };
@@ -174,6 +212,7 @@ fn entry_of(name: String, metadata: &std::fs::Metadata) -> DirEntry {
         size: if is_dir { 0 } else { metadata.len() },
         mode: metadata.mode(),
         mtime: metadata.mtime() as f64 + f64::from(metadata.mtime_nsec() as u32) / 1e9,
+        is_link: false,
     }
 }
 
@@ -367,10 +406,17 @@ fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
                 // dangling link describes the link itself.
                 let metadata = std::fs::metadata(item.path())
                     .or_else(|_| std::fs::symlink_metadata(item.path()));
+                let is_link = item
+                    .file_type()
+                    .is_ok_and(|file_type| file_type.is_symlink());
                 entries.push(match metadata {
-                    Ok(metadata) => entry_of(name, &metadata),
+                    Ok(metadata) => DirEntry {
+                        is_link,
+                        ..entry_of(name, &metadata)
+                    },
                     Err(_) => DirEntry {
                         name,
+                        is_link,
                         ..DirEntry::default()
                     },
                 });
@@ -380,6 +426,89 @@ fn read_directory(path: &Path) -> (Vec<DirEntry>, Option<String>) {
     }
     entries.sort_by_key(DirEntry::sort_key);
     (entries, error)
+}
+
+/// Whether `name` matches any of `patterns`, as [`Panel::select_group`]
+/// reads them: case folded, and a pattern ending `.*` also matching a name
+/// with no dot.
+fn matches_any(name: &str, patterns: &[String]) -> bool {
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    patterns.iter().any(|pattern| {
+        let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+        if fnmatch(&name, &pattern) {
+            return true;
+        }
+        pattern.ends_with(&['.', '*'])
+            && !name.contains(&'.')
+            && fnmatch(&name, &pattern[..pattern.len() - 2])
+    })
+}
+
+/// Python's `fnmatch.fnmatchcase`: `*`, `?`, `[seq]` and `[!seq]` (with
+/// ranges), anything else literal, and a `[` that never closes literal too.
+fn fnmatch(name: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some('*') => (0..=name.len()).any(|skip| fnmatch(&name[skip..], &pattern[1..])),
+        Some('?') => !name.is_empty() && fnmatch(&name[1..], &pattern[1..]),
+        Some('[') => match bracket(pattern) {
+            Some((set, negated, length)) => {
+                let Some(&first) = name.first() else {
+                    return false;
+                };
+                let inside = set.iter().any(|&(low, high)| low <= first && first <= high);
+                inside != negated && fnmatch(&name[1..], &pattern[length..])
+            }
+            None => name.first() == Some(&'[') && fnmatch(&name[1..], &pattern[1..]),
+        },
+        Some(&literal) => name.first() == Some(&literal) && fnmatch(&name[1..], &pattern[1..]),
+    }
+}
+
+/// A bracket expression's members, each an inclusive range.
+type Ranges = Vec<(char, char)>;
+
+/// The bracket expression at the head of `pattern`: its ranges, whether it
+/// is negated, and how many characters it took -- `None` if it never
+/// closes.  A `]` first in the set is a member, as `fnmatch` reads it.
+fn bracket(pattern: &[char]) -> Option<(Ranges, bool, usize)> {
+    let mut index = 1;
+    let negated = pattern.get(index) == Some(&'!');
+    if negated {
+        index += 1;
+    }
+    let start = index;
+    let mut set = Vec::new();
+    loop {
+        let &char = pattern.get(index)?;
+        if char == ']' && index > start {
+            return Some((set, negated, index + 1));
+        }
+        if pattern.get(index + 1) == Some(&'-')
+            && let Some(&high) = pattern.get(index + 2)
+            && high != ']'
+        {
+            set.push((char, high));
+            index += 3;
+        } else {
+            set.push((char, char));
+            index += 1;
+        }
+    }
+}
+
+/// `number` with a comma between each group of three digits: Python's
+/// `f"{number:,}"`.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 impl fmt::Display for DirEntry {
@@ -419,6 +548,14 @@ pub struct Panel {
     /// `(first index, x, width)` for every list-mode column on show; see
     /// [`list_columns`].
     pub list_columns: Computed<Vec<(usize, i32, i32)>>,
+    /// The names tagged with Insert -- DN's `TFileRec.Selected`, held here
+    /// rather than on the entry because a rescan builds new entries.  Kept
+    /// across a re-read of the same directory, less the names that went,
+    /// and cleared by a change of directory.
+    pub marked: Reactive<Marked>,
+    /// The directory the last rescan read, which tells a re-read (keep the
+    /// tags) from a move (drop them).
+    listed: Rc<RefCell<Option<PathBuf>>>,
     /// Set by [`Panel::enter`] for the rescan that is about to happen, so
     /// the cursor can land on the directory we just climbed out of.
     pub return_to: Rc<RefCell<Option<String>>>,
@@ -442,6 +579,12 @@ impl Panel {
     /// application's to declare rather than the kit's: navkit draws box
     /// frames and knows nothing about icons.
     pub const ICONS: StyleProperty = StyleProperty::keyword("icons", "auto", &["auto", "none"]);
+
+    /// What stands in the gutter of a tagged entry: DN's default
+    /// `FMSetup.TagChar`, CP437's `$FB`.
+    pub const TAG_CHAR: char = '√';
+    /// [`Panel::TAG_CHAR`] where the terminal draws ASCII only.
+    pub const TAG_CHAR_ASCII: char = '+';
 
     /// A panel on the current directory: what markup constructs, with
     /// nothing but the tree and a frame.  The desktop seeds the real path.
@@ -506,6 +649,8 @@ impl Panel {
             gutter_width,
             detail_columns: detail,
             list_columns: listed,
+            marked: Reactive::new(Marked::new()).named("Panel.marked"),
+            listed: Rc::new(RefCell::new(None)),
             return_to: Rc::new(RefCell::new(None)),
             keep: Rc::new(RefCell::new(None)),
         }
@@ -516,11 +661,22 @@ impl Panel {
     /// Re-read the directory, whenever the path or the token changes.
     fn rescan(&self) -> impl Fn() + 'static {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
-        let keep = self.keep.clone();
+        let (keep, listed, marked) = (self.keep.clone(), self.listed.clone(), self.marked);
         let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
         move || {
             reload_token.get(); // read for the dependency; this is what Ctrl+R moves
             let (listing, problem) = path.with(|path| read_directory(path));
+            // Peeked, not read: the rescan must not depend on the tags, or
+            // every Insert would re-read the directory.
+            let here = path.get_untracked();
+            let mut tags = marked.get_untracked();
+            if listed.borrow().as_ref() != Some(&here) {
+                tags.clear();
+            } else if !tags.is_empty() {
+                tags.retain(|name| listing.iter().any(|entry| &entry.name == name));
+            }
+            marked.set(tags);
+            *listed.borrow_mut() = Some(here);
             let target = note.borrow_mut().take();
             let kept = keep.borrow_mut().take();
             if let Some((directory, name, at, scrolled)) = kept
@@ -550,7 +706,6 @@ impl Panel {
     }
 
     /// What the panel lists, as entries.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn entries(&self) -> Vec<DirEntry> {
         self.items
             .get()
@@ -608,6 +763,106 @@ impl Panel {
             .set(std::fs::canonicalize(&target).unwrap_or(target));
     }
 
+    // -- tagging ------------------------------------------------------------
+
+    /// Whether `entry` is tagged.
+    pub fn is_marked(&self, entry: &DirEntry) -> bool {
+        self.marked.with(|marked| marked.contains(&entry.name))
+    }
+
+    /// Insert: tag or untag the entry under the cursor, and step down.
+    ///
+    /// DN's `kbIns` in `TFilePanel.HandleEvent`: `..` is never tagged -- DN
+    /// refused any name starting with a dot, which in DOS meant only `.` and
+    /// `..` -- and the cursor moves down one either way, so holding Insert
+    /// tags a run.
+    pub fn toggle_mark(&self) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        if entry.name != ".." {
+            self.marked.update(|marked| {
+                let mut marked = marked.clone();
+                if !marked.remove(&entry.name) {
+                    marked.insert(entry.name.clone());
+                }
+                marked
+            });
+        }
+        self.move_cursor(1);
+    }
+
+    /// Gray `+` and `-`: tag, or untag, every entry `mask` matches.
+    ///
+    /// DN's `SelectFiles`: selecting passes directories over and unselecting
+    /// does not, `invert` is *Except mask* (the entries the mask does **not**
+    /// match), and `..` is never tagged.  `mask` is one or more shell
+    /// patterns joined by `;`, matched without regard to case as DN's
+    /// `InMask` matched upper-cased names, and a pattern ending `.*` also
+    /// matches a name with no dot at all, as DOS's `*.*` did.
+    pub fn select_group(&self, mask: &str, select: bool, invert: bool) {
+        let patterns: Vec<String> = mask
+            .split(';')
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+            .map(String::from)
+            .collect();
+        if patterns.is_empty() {
+            return;
+        }
+        let matched: Marked = self
+            .entries()
+            .into_iter()
+            .filter(|entry| {
+                entry.name != ".."
+                    && (!select || !entry.is_dir)
+                    && matches_any(&entry.name, &patterns) != invert
+            })
+            .map(|entry| entry.name)
+            .collect();
+        self.marked.update(|marked| {
+            if select {
+                marked.union(&matched).cloned().collect()
+            } else {
+                marked.difference(&matched).cloned().collect()
+            }
+        });
+    }
+
+    /// Gray `*`: DN's `InvertSelection`.
+    ///
+    /// Every file's tag flips; a directory's flips only with `directories`
+    /// (Ctrl+Gray `*`) and otherwise keeps whatever it had.  `..` is never
+    /// tagged.
+    pub fn invert_marks(&self, directories: bool) {
+        let flipped: Marked = self
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.name != ".." && (directories || !entry.is_dir))
+            .map(|entry| entry.name)
+            .collect();
+        self.marked
+            .update(|marked| marked.symmetric_difference(&flipped).cloned().collect());
+    }
+
+    /// The tagged entries, in listing order.
+    pub fn marked_entries(&self) -> Vec<DirEntry> {
+        let marked = self.marked.get();
+        self.entries()
+            .into_iter()
+            .filter(|entry| marked.contains(&entry.name))
+            .collect()
+    }
+
+    /// The tag's glyph on this terminal.
+    pub fn tag_char(&self) -> char {
+        if self.geometry.glyphs() > GLYPHS_ASCII {
+            Panel::TAG_CHAR
+        } else {
+            Panel::TAG_CHAR_ASCII
+        }
+    }
+
     // -- painting -----------------------------------------------------------
 
     /// Whether to reserve the icon gutter.
@@ -620,11 +875,14 @@ impl Panel {
         show_icons_of(&self.geometry)
     }
 
-    /// Columns held back at the left of a row for the icon.
+    /// Columns held back at the left of a row, for the icon or the type mark.
     ///
-    /// Two, not one.  A Nerd Font *Mono* build patches its icons to a single
-    /// cell but the plain build does not, and the difference is invisible
-    /// until a name starts one column late on somebody else's terminal.
+    /// Two with an icon, not one.  A Nerd Font *Mono* build patches its icons
+    /// to a single cell but the plain build does not, and the difference is
+    /// invisible until a name starts one column late on somebody else's
+    /// terminal.  Without one it is a single cell holding
+    /// [`DirEntry::type_mark`] -- and always kept, because a tagged entry's
+    /// [`Panel::tag_char`] is drawn there too.
     pub fn gutter(&self) -> i32 {
         gutter_of(&self.geometry)
     }
@@ -725,7 +983,10 @@ impl Panel {
         glyphs::charset("single", self.geometry.glyphs())[5].to_string()
     }
 
-    /// The icon, if the gutter is kept, and the name, in `width` cells.
+    /// The tag, the icon or the type mark, and the name, in `width` cells.
+    ///
+    /// A tag takes the gutter over whichever of the other two it would hold:
+    /// the colour says *tagged* too, but not on a monochrome terminal.
     fn draw_name(
         &self,
         surface: &mut dyn Surface,
@@ -737,8 +998,14 @@ impl Panel {
     ) {
         let gutter = self.gutter().min(width);
         if gutter > 0 {
-            let icon = icons::icon_for(&entry.name, entry.is_dir).to_string();
-            surface.draw_text(x, y, &icon, style, Some(gutter));
+            let mark = if self.is_marked(entry) {
+                self.tag_char().to_string()
+            } else if show_icons_of(&self.geometry) {
+                icons::icon_for(&entry.name, entry.is_dir).to_string()
+            } else {
+                entry.type_mark().to_string()
+            };
+            surface.draw_text(x, y, &mark, style, Some(gutter));
         }
         if width > gutter {
             surface.draw_text(x + gutter, y, &entry.name, style, Some(width - gutter));
@@ -780,11 +1047,23 @@ impl Panel {
         format!(" {title} ")
     }
 
-    /// The selected name, or an item count when there is nothing to name.
+    /// The selected name, or an item count when there is nothing to name --
+    /// or, with entries tagged, how much they hold.
     pub fn footer_text(&self) -> String {
-        let summary = match self.selected_entry() {
-            Some(entry) => format!(" {} ", entry.name),
-            None => format!(" {} items ", self.items.with(Vec::len)),
+        let marked = self.marked_entries();
+        let summary = if !marked.is_empty() {
+            // DN's info line: `dlBytesIn` and `dlSelectedFiles`.
+            let size: u64 = marked.iter().map(|entry| entry.size).sum();
+            format!(
+                " {} bytes in {} selected files ",
+                grouped(size),
+                marked.len()
+            )
+        } else {
+            match self.selected_entry() {
+                Some(entry) => format!(" {} ", entry.name),
+                None => format!(" {} items ", self.items.with(Vec::len)),
+            }
         };
         let room = (self.geometry.width.get() - 4).max(1);
         if char_count(&summary) > room {
@@ -834,10 +1113,16 @@ impl ListPainter for Panel {
     }
 
     fn row_style(&self, list: &ListViewer, index: usize, item: &Item) -> Style {
-        let is_dir = item.get::<DirEntry>().is_some_and(|entry| entry.is_dir);
-        let classes: &[&str] = if is_dir { &["directory"] } else { &[] };
+        let entry = item.get::<DirEntry>();
+        let mut classes = Vec::new();
+        if entry.is_some_and(|entry| entry.is_dir) {
+            classes.push("directory");
+        }
+        if entry.is_some_and(|entry| self.is_marked(entry)) {
+            classes.push("marked");
+        }
         self.geometry
-            .part_style("row", classes, &[("selected", list.row_selected(index))])
+            .part_style("row", &classes, &[("selected", list.row_selected(index))])
     }
 
     fn render_row(
@@ -1064,14 +1349,14 @@ impl Widget for Panel {
 
 /// Whether `geometry`'s panel shows a Nerd Font glyph beside each name: the
 /// sheet wants icons and the terminal's font can draw one.
-fn show_icons_of(geometry: &Geometry) -> bool {
+pub(crate) fn show_icons_of(geometry: &Geometry) -> bool {
     geometry.property(&Panel::ICONS) != Value::Keyword("none".to_string())
         && geometry.glyphs() >= GLYPHS_NERD
 }
 
 /// Columns held back for the icon: see [`Panel::gutter`].
 fn gutter_of(geometry: &Geometry) -> i32 {
-    if show_icons_of(geometry) { 2 } else { 0 }
+    if show_icons_of(geometry) { 2 } else { 1 }
 }
 
 /// Each item's name length in characters, as Python's `len(item.name)`.

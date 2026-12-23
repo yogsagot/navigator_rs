@@ -27,7 +27,7 @@ use navml::widgets::dialog::list_viewer::Item;
 
 use crate::commands::{
     About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, InsertName,
-    InsertPath, NewManager, OpenTreeWindow,
+    InsertPath, NewManager, OpenTreeWindow, ToggleMark, ToggleMarkBySpace,
 };
 use crate::scheme::default_scheme;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
@@ -1036,6 +1036,7 @@ impl Widget for Shell {
             EventType::of::<CompleteCommandLine>(),
             EventType::of::<InsertName>(),
             EventType::of::<InsertPath>(),
+            EventType::of::<ToggleMarkBySpace>(),
         ]
     }
 
@@ -1063,6 +1064,16 @@ impl Widget for Shell {
         }
         if command.is::<InsertName>() || command.is::<InsertPath>() {
             return self.panel_entry(tree).is_some();
+        }
+        if command.is::<ToggleMarkBySpace>() {
+            // `CmdLine.Str <> ''`: once anything is on the line -- a blank
+            // included -- Space types.  Otherwise it is Insert, wherever the
+            // file manager would take Insert.
+            return self.command_line(tree).value().is_empty()
+                && self.active_manager(tree).is_some_and(|manager| {
+                    tree.get::<Manager>(manager)
+                        .is_some_and(|found| found.enables(manager, tree, &ToggleMark))
+                });
         }
         if command.is::<ExecuteCommandLine>()
             || command.is::<CommandLineHome>()
@@ -1150,6 +1161,19 @@ impl Widget for Shell {
         if event.downcast_ref::<ExecuteCommandLine>().is_some() {
             let command = self.command_line(tree).value();
             self.run_command(tree, &command);
+            return handled(true);
+        }
+        if event.downcast_ref::<ToggleMarkBySpace>().is_some() {
+            if let Some(manager) = self.active_manager(tree) {
+                let panel = tree
+                    .get::<Manager>(manager)
+                    .expect("a Manager")
+                    .active_panel
+                    .get();
+                if let Some(panel) = tree.get::<Panel>(panel) {
+                    panel.toggle_mark();
+                }
+            }
             return handled(true);
         }
         if event.downcast_ref::<InsertName>().is_some() {

@@ -129,7 +129,8 @@ fn a_terminal_that_is_not_a_tty_gets_nothing() {
             || info.mouse
             || info.bracketed_paste
             || info.title
-            || info.kitty_keyboard)
+            || info.kitty_keyboard
+            || info.keypad)
     );
 }
 
@@ -471,6 +472,40 @@ fn the_kitty_keyboard_protocol_is_pushed_and_popped() {
     legacy.start();
     legacy.stop();
     assert!(!output.text().contains(">31u") && !output.text().contains("<u"));
+}
+
+/// DECKPAM is what makes a legacy terminal's Gray + a key of its own.
+#[test]
+fn the_keypad_goes_into_application_mode_and_back() {
+    let (mut keypad, output) = terminal(TerminalInfo {
+        keypad: true,
+        ..TerminalInfo::default()
+    });
+    keypad.start();
+    let written = output.text();
+    assert!(written.contains("\x1b="));
+    keypad.stop();
+    assert!(output.text()[written.len()..].contains("\x1b>"));
+
+    let (mut plain, output) = terminal(TerminalInfo {
+        keypad: false,
+        ..TerminalInfo::default()
+    });
+    plain.start();
+    plain.stop();
+    assert!(!output.text().contains("\x1b=") && !output.text().contains("\x1b>"));
+}
+
+/// Rust only: detection never asks for application keypad mode, since
+/// crossterm drops the `SS3` keys it brings (see `TerminalInfo::keypad`).
+#[test]
+fn the_keypad_mode_is_never_detected() {
+    for environment in [
+        &[("TERM", "xterm-256color")][..],
+        &[("TERM", "xterm-kitty"), ("COLORTERM", "truecolor")][..],
+    ] {
+        assert!(!detected(environment, true).keypad);
+    }
 }
 
 #[test]

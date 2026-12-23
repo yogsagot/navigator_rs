@@ -184,6 +184,69 @@ commands! {
     DeleteSingle => "Del";
 }
 
+// -- tagging ------------------------------------------------------------------
+
+commands! {
+    /// Insert: tag the file under the cursor, or untag it, and step down.
+    ///
+    /// DN handled `kbIns` in `TFilePanel.HandleEvent` rather than through a
+    /// command; it is one here so the key lives in a key table like the rest.
+    ToggleMark => "";
+    /// Space with the command line empty: [`ToggleMark`].
+    ///
+    /// DN's `fmoSpaceToggle`, on by default: `kbSpace` shared `kbIns`'s
+    /// branch but gave up whenever `CmdLine.Str` was not empty, so that a
+    /// blank typed into a command still reached it.  A command of its own
+    /// because that condition is the command line's, and `Shell` -- which
+    /// owns the line -- is what handles it.
+    ToggleMarkBySpace => "";
+}
+
+/// Declare the group-tagging commands: each has `by_key` beside its own flag.
+macro_rules! group_commands {
+    ($($(#[$doc:meta])* $name:ident { $(#[$field_doc:meta])* $field:ident };)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub struct $name {
+            $(#[$field_doc])*
+            pub $field: bool,
+            /// The Gray key sent it rather than the menu: the key is also a
+            /// character, and with text on the command line it types there
+            /// instead (a departure -- DN's panel always took it).
+            pub by_key: bool,
+        }
+
+        impl CustomEvent for $name {}
+
+        impl Command for $name {
+            fn title(&self) -> &'static str {
+                ""
+            }
+        }
+    )*};
+}
+
+group_commands! {
+    /// Gray `+`, `cmPanelSelect`: tag every file a mask matches.
+    SelectGroup {
+        /// Shift held, which opened DN's dialog with *Except mask* already
+        /// ticked (`SelectFiles`'s `XORs`).
+        invert
+    };
+    /// Gray `-`, `cmPanelUnselect`: untag everything a mask matches.  The
+    /// fields are [`SelectGroup`]'s.
+    UnselectGroup {
+        /// As [`SelectGroup::invert`].
+        invert
+    };
+    /// Gray `*`, `cmPanelInvertSel`: tag what is untagged, and untag the rest.
+    InvertSelection {
+        /// Ctrl held (`kbCtrlGAst`), which took directories in too; the plain
+        /// key and the menu leave them as they are.
+        directories
+    };
+}
+
 /// Leave Navigator.
 ///
 /// `desktop` marks the Alt+X binding, which quits only while the desktop is

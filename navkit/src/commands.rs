@@ -336,7 +336,7 @@ pub fn same_command(first: &dyn Command, second: &dyn Command) -> bool {
 }
 
 /// How [`key_label`] spells the keys whose names are not their caption.
-const KEY_LABELS: [(&str, &str); 15] = [
+const KEY_LABELS: [(&str, &str); 20] = [
     ("pageup", "PgUp"),
     ("pagedown", "PgDn"),
     ("delete", "Del"),
@@ -346,6 +346,11 @@ const KEY_LABELS: [(&str, &str); 15] = [
     ("enter", "Enter"),
     ("tab", "Tab"),
     ("space", "Space"),
+    ("plus", "+"),
+    ("kp_plus", "Gray \"+\""),
+    ("kp_minus", "Gray \"-\""),
+    ("kp_multiply", "Gray \"*\""),
+    ("kp_divide", "Gray \"/\""),
     ("home", "Home"),
     ("end", "End"),
     ("up", "Up"),

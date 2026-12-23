@@ -5,7 +5,7 @@
 //! `settle()` between acting and asserting -- that is what the event loop
 //! does per batch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,7 +51,7 @@ mod editor;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::OpenTreeWindow;
-use crate::commands::{Help, Quit, ToggleConsole};
+use crate::commands::{Help, InvertSelection, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
@@ -70,6 +70,7 @@ use crate::widgets::mkdir_dialog::MkdirDialog;
 use crate::widgets::panel::DirEntry;
 use crate::widgets::panel::panel::{Column, MIN_NAME_WIDTH, ShowMode};
 use crate::widgets::quick_viewer::QuickViewer;
+use crate::widgets::select_dialog::SelectDialog;
 use crate::widgets::shell::ShellMarkup;
 use crate::widgets::tree_window::TreeWindow;
 use crate::widgets::{Manager, Panel, Shell};
@@ -77,6 +78,7 @@ use navml::commands::OpenMenu;
 use navml::widgets::Field;
 use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::history::HistoryList;
 use navml::widgets::dialog::label::Label;
@@ -1777,7 +1779,7 @@ fn icons_appear_only_when_the_font_can_draw_them() {
     let mut plain = navigator_with(&root, GLYPHS_UNICODE);
     run_app(&mut plain, vec![]).unwrap();
     assert!(!left(&plain).show_icons());
-    assert_eq!(left(&plain).gutter(), 0);
+    assert_eq!(left(&plain).gutter(), 1);
 
     let mut fancy = navigator_with(&root, GLYPHS_NERD);
     run_app(&mut fancy, vec![]).unwrap();
@@ -1785,7 +1787,8 @@ fn icons_appear_only_when_the_font_can_draw_them() {
     assert_eq!(left(&fancy).gutter(), 2);
 }
 
-/// Two cells go to the icon; the size column is where it always was.
+/// Two cells go to the icon and one to the type mark without it; the size
+/// column is where it always was.
 #[test]
 fn the_icon_gutter_shifts_the_name_without_touching_the_size_column() {
     let (_directory, root) = fixture();
@@ -1797,15 +1800,565 @@ fn the_icon_gutter_shifts_the_name_without_touching_the_size_column() {
     run_app(&mut fancy, vec![]).unwrap();
     let with_icons = row_of(&desktop(&mut fancy), 2);
 
-    // ".." is the first entry either way, and moves right by exactly the
-    // gutter.  (Columns, not bytes: the icon is three bytes long.)
+    // ".." is the first entry either way, and moves right by the
+    // difference.  (Columns, not bytes: the icon is three bytes long.)
     let column = |row: &str| row.chars().position(|char| char == '.').unwrap();
-    assert_eq!(column(&without) + 2, column(&with_icons));
+    assert_eq!(column(&without) + 1, column(&with_icons));
     // The size column is drawn from the right edge and does not move.
     let tail = |row: &str| row.chars().skip(68).collect::<String>();
     assert_eq!(tail(&without), tail(&with_icons));
     // A name has that much less room, so the two agree on the total width.
     assert_eq!(left(&fancy).name_width.get(), left(&plain).name_width.get());
+}
+
+// -- tagging and the type mark -------------------------------------------------
+
+/// A key typing `char`: Python's `KeyEvent(char, char)`.
+fn char_key(char: char) -> KeyEvent {
+    KeyEvent {
+        char: Some(char),
+        ..key(&char.to_string())
+    }
+}
+
+/// A keypad operator typing `char`: Python's `KeyEvent("kp_plus", "+")`.
+fn gray(name: &str, char: char) -> KeyEvent {
+    KeyEvent {
+        char: Some(char),
+        ..key(name)
+    }
+}
+
+/// `count` presses of `event`, posted together.
+fn presses(event: KeyEvent, count: usize) -> Action {
+    Action::Batch((0..count).map(|_| Event::Key(event.clone())).collect())
+}
+
+fn marked(panel: &Panel) -> BTreeSet<String> {
+    panel.marked.get()
+}
+
+fn set_of(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+/// The character at `x, y`.
+fn char_at(buffer: &ScreenBuffer, x: i32, y: i32) -> String {
+    buffer.get(x, y).text.to_string()
+}
+
+/// Read through the panel's own rescan, so the link wiring is covered too.
+#[test]
+fn every_kind_of_entry_gets_midnight_commanders_type_mark() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::write(root.join("plain"), "x").unwrap();
+    fs::write(root.join("run"), "x").unwrap();
+    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir(root.join("dir")).unwrap();
+    symlink("plain", root.join("to_file")).unwrap();
+    symlink("dir", root.join("to_dir")).unwrap();
+    symlink("nowhere", root.join("stale")).unwrap();
+    symlink("/dev/null", root.join("chr")).unwrap();
+    let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
+    let (panel, _) = panel(&root);
+    let marks: BTreeMap<String, char> = panel
+        .entries()
+        .into_iter()
+        .map(|entry| (entry.name.clone(), entry.type_mark()))
+        .collect();
+    let expected: BTreeMap<String, char> = [
+        ("..", '/'),
+        ("dir", '/'),
+        ("plain", ' '),
+        ("run", '*'),
+        ("to_file", '@'),
+        ("to_dir", '~'),
+        ("stale", '!'),
+        ("chr", '@'),
+        ("fifo", '|'),
+        ("sock", '='),
+    ]
+    .into_iter()
+    .map(|(name, mark)| (name.to_string(), mark))
+    .collect();
+    assert_eq!(marks, expected);
+}
+
+#[test]
+fn the_type_mark_reads_the_mode() {
+    for (mode, expected) in [
+        (0o020666, '-'),
+        (0o060660, '+'),
+        (0o010644, '|'),
+        (0o140755, '='),
+        (0o100644, ' '),
+        (0o100744, '*'),
+        (0o100601, '*'),
+        (0, ' '),
+    ] {
+        let entry = DirEntry {
+            name: "x".to_string(),
+            mode,
+            ..DirEntry::default()
+        };
+        assert_eq!(entry.type_mark(), expected, "{mode:o}");
+    }
+}
+
+#[test]
+fn without_icons_the_gutter_holds_the_type_mark() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, root) = fixture();
+    fs::write(root.join("run.sh"), "#!/bin/sh").unwrap();
+    fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![]).unwrap();
+    let buffer = desktop(&mut app);
+    let entries = left(&app).entries();
+    let marks: Vec<String> = (0..entries.len())
+        .map(|row| char_at(&buffer, 1, 2 + row as i32))
+        .collect();
+    let expected: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.type_mark().to_string())
+        .collect();
+    assert_eq!(marks, expected);
+    assert_eq!(marks[0], "/"); // ".."
+    let run = entries
+        .iter()
+        .position(|entry| entry.name == "run.sh")
+        .unwrap();
+    assert_eq!(marks[run], "*");
+    let row: Vec<char> = row_of(&buffer, 2).chars().collect();
+    assert_eq!(row.windows(2).position(|pair| pair == ['.', '.']), Some(2));
+}
+
+/// DN's `kbIns`: `..` is never tagged, the cursor moves down either way.
+#[test]
+fn insert_tags_the_entry_and_steps_down() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![presses(key("insert"), 3)]).unwrap();
+    let panel = left(&app);
+    assert_eq!(names(panel)[..3], ["..", "alpha", "beta"]);
+    assert_eq!(marked(panel), set_of(&["alpha", "beta"]));
+    assert_eq!(panel.cursor.get(), 3);
+}
+
+#[test]
+fn insert_again_untags() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    panel.cursor.set(1);
+    settle();
+    panel.toggle_mark();
+    panel.cursor.set(1);
+    settle();
+    panel.toggle_mark();
+    settle();
+    assert_eq!(marked(&panel), BTreeSet::new());
+    assert_eq!(panel.cursor.get(), 2);
+}
+
+#[test]
+fn a_tagged_row_shows_the_tag_char_and_its_own_colours() {
+    use navml::widgets::dialog::list_viewer::ListPainter;
+
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![key("insert").into(), key("insert").into()]).unwrap();
+    let buffer = desktop(&mut app);
+    let panel = left(&app);
+    assert_eq!(marked(panel), set_of(&["alpha"]));
+    let cell = buffer.get(1, 3); // "alpha", the second row
+    assert_eq!(cell.text.to_string(), "√");
+    let tagged = panel
+        .geometry
+        .part_style("row", &["directory", "marked"], &[]);
+    assert_eq!(cell.style, tagged);
+    let directory = panel.geometry.part_style("row", &["directory"], &[]);
+    assert_ne!(cell.style.fg, directory.fg);
+    assert_eq!(char_at(&buffer, 1, 4), "/"); // "beta", untagged, keeps its type mark
+    // Under the cursor a tagged row is [89], not the plain cursor.
+    panel.cursor.set(1);
+    settle();
+    let item = panel.items.get()[1].clone();
+    let cursor = panel.geometry.part_style("row", &[], &[("selected", true)]);
+    assert_ne!(ListPainter::row_style(panel, &panel.base, 1, &item), cursor);
+}
+
+#[test]
+fn the_ascii_tier_tags_with_a_plus() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_ASCII);
+    run_app(&mut app, vec![presses(key("insert"), 2)]).unwrap();
+    assert_eq!(char_at(&desktop(&mut app), 1, 3), "+");
+}
+
+#[test]
+fn the_icon_gives_way_to_the_tag() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut app, vec![presses(key("insert"), 2)]).unwrap();
+    assert_eq!(char_at(&desktop(&mut app), 1, 3), "√");
+}
+
+#[test]
+fn tags_survive_a_reread_but_not_a_move() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    panel.marked.set(set_of(&["one.txt", "two.txt"]));
+    fs::remove_file(root.join("two.txt")).unwrap();
+    panel.reload();
+    settle();
+    assert_eq!(marked(&panel), set_of(&["one.txt"]));
+    // A name the next directory has too, so only the move can drop it
+    // (Python's test would pass without the rule, alpha holding no one.txt).
+    fs::write(root.join("alpha").join("one.txt"), "").unwrap();
+    let alpha = names(&panel)
+        .iter()
+        .position(|name| name == "alpha")
+        .unwrap();
+    panel.cursor.set(alpha as i32);
+    settle();
+    panel.enter();
+    settle();
+    assert_eq!(marked(&panel), BTreeSet::new());
+}
+
+#[test]
+fn the_footer_sums_the_tagged_files() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    panel.marked.set(set_of(&["one.txt", "two.txt"]));
+    assert_eq!(panel.footer_text(), " 2,058 bytes in 2 selected files ");
+}
+
+/// DN's `fmoSpaceToggle`: Space is Insert until something is typed.
+#[test]
+fn space_tags_while_the_command_line_is_empty() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![presses(char_key(' '), 2)]).unwrap();
+    let panel = left(&app);
+    assert_eq!(marked(panel), set_of(&["alpha"]));
+    assert_eq!(panel.cursor.get(), 2);
+    assert_eq!(command_line(&app).value(), "");
+}
+
+#[test]
+fn space_types_once_the_command_line_has_text() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![typed_at_once("ls -l")]).unwrap();
+    assert_eq!(command_line(&app).value(), "ls -l");
+    assert_eq!(marked(left(&app)), BTreeSet::new());
+}
+
+/// Python's `mixed` fixture: five files, one of them without a dot, and a
+/// directory whose name a `*.txt` would match.
+fn mixed() -> (TempDir, PathBuf) {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    for name in ["a.txt", "B.TXT", "c.py", "Makefile", "notes.md"] {
+        fs::write(root.join(name), "x").unwrap();
+    }
+    fs::create_dir(root.join("docs.txt")).unwrap();
+    (directory, root)
+}
+
+#[test]
+fn select_group_tags_the_files_a_mask_matches() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.select_group("*.txt", true, false);
+    // Case folded as DN's InMask folded it; a directory is passed over.
+    assert_eq!(marked(&panel), set_of(&["a.txt", "B.TXT"]));
+}
+
+#[test]
+fn star_dot_star_matches_a_name_without_a_dot_too() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.select_group("*.*", true, false);
+    assert_eq!(
+        marked(&panel),
+        set_of(&["a.txt", "B.TXT", "c.py", "Makefile", "notes.md"])
+    );
+    panel.marked.set(BTreeSet::new());
+    panel.select_group("makefile.*", true, false);
+    assert_eq!(marked(&panel), set_of(&["Makefile"]));
+}
+
+#[test]
+fn select_group_takes_several_masks_and_an_except() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.select_group("*.py; *.md", true, false);
+    assert_eq!(marked(&panel), set_of(&["c.py", "notes.md"]));
+    panel.marked.set(BTreeSet::new());
+    panel.select_group("*.txt", true, true);
+    assert_eq!(marked(&panel), set_of(&["c.py", "Makefile", "notes.md"]));
+}
+
+#[test]
+fn unselect_group_reaches_directories_and_never_tags() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.marked.set(set_of(&["a.txt", "c.py", "docs.txt"]));
+    panel.select_group("*.txt", false, false);
+    assert_eq!(marked(&panel), set_of(&["c.py"]));
+    panel.select_group("*", false, true);
+    assert_eq!(marked(&panel), set_of(&["c.py"]));
+}
+
+/// Rust only: the bracket expressions Python's `fnmatch` reads, by hand.
+#[test]
+fn a_mask_reads_brackets_as_fnmatch_does() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.select_group("[ab].txt", true, false);
+    assert_eq!(marked(&panel), set_of(&["a.txt", "B.TXT"]));
+    panel.marked.set(BTreeSet::new());
+    panel.select_group("[!a-b]*", true, false);
+    assert_eq!(marked(&panel), set_of(&["c.py", "Makefile", "notes.md"]));
+    panel.marked.set(BTreeSet::new());
+    panel.select_group("?.py", true, false);
+    assert_eq!(marked(&panel), set_of(&["c.py"]));
+}
+
+#[test]
+fn gray_star_inverts_the_files_and_leaves_directories_alone() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.marked.set(set_of(&["a.txt", "docs.txt"]));
+    panel.invert_marks(false);
+    // docs.txt is a directory: it keeps its tag.
+    assert_eq!(
+        marked(&panel),
+        set_of(&["B.TXT", "c.py", "Makefile", "notes.md", "docs.txt"])
+    );
+}
+
+#[test]
+fn ctrl_gray_star_inverts_the_directories_too() {
+    let (_directory, root) = mixed();
+    let (panel, _) = panel(&root);
+    panel.marked.set(set_of(&["a.txt", "docs.txt"]));
+    panel.invert_marks(true);
+    assert_eq!(
+        marked(&panel),
+        set_of(&["B.TXT", "c.py", "Makefile", "notes.md"])
+    );
+    assert!(!marked(&panel).contains(".."));
+}
+
+#[test]
+fn gray_star_and_ctrl_gray_star_reach_the_panel() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![gray("kp_multiply", '*').into()]).unwrap();
+    assert_eq!(marked(left(&app)), set_of(&["one.txt", "two.txt"]));
+
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    let ctrl = KeyEvent {
+        ctrl: true,
+        ..gray("kp_multiply", '*')
+    };
+    run_app(&mut app, vec![ctrl.into()]).unwrap();
+    assert_eq!(
+        marked(left(&app)),
+        set_of(&["alpha", "beta", "one.txt", "two.txt"])
+    );
+}
+
+#[test]
+fn a_gray_key_types_once_the_command_line_has_text() {
+    for (name, char) in [("kp_plus", '+'), ("kp_minus", '-'), ("kp_multiply", '*')] {
+        let (_directory, root) = fixture();
+        let mut app = navigator_with(&root, GLYPHS_UNICODE);
+        let shifted = KeyEvent {
+            shift: true,
+            ..gray(name, char)
+        };
+        run_app(
+            &mut app,
+            vec![typed_at_once("ls"), gray(name, char).into(), shifted.into()],
+        )
+        .unwrap();
+        assert_eq!(
+            command_line(&app).value(),
+            format!("ls{char}{char}"),
+            "{name}"
+        );
+        assert_eq!(app.context.tree.modal(), None, "{name}");
+        assert_eq!(marked(left(&app)), BTreeSet::new(), "{name}");
+    }
+}
+
+/// Midnight Commander's rule, for terminals that send Gray + as a plain +.
+#[test]
+fn the_plain_characters_act_as_the_gray_keys_on_an_empty_line() {
+    for char in ['+', '-', '*'] {
+        let (_directory, root) = fixture();
+        let mut app = navigator_with(&root, GLYPHS_UNICODE);
+        let seen = Arc::new(Mutex::new(None));
+        let probe = seen.clone();
+        run_app(
+            &mut app,
+            vec![
+                char_key(char).into(),
+                Action::call(move |context| {
+                    let tree = &context.tree;
+                    let select = tree.modal().map(|modal| {
+                        tree.get::<SelectDialog>(modal)
+                            .map(|dialog| dialog.select.get())
+                    });
+                    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                    let line = tree.get::<CommandLine>(shell.command_line).unwrap().value();
+                    *probe.lock().unwrap() = Some((select, line));
+                }),
+            ],
+        )
+        .unwrap();
+        let (select, line) = seen.lock().unwrap().clone().unwrap();
+        assert_eq!(line, "", "{char}");
+        if char == '*' {
+            assert_eq!(select, None);
+            assert_eq!(marked(left(&app)), set_of(&["one.txt", "two.txt"]));
+        } else {
+            assert_eq!(select, Some(Some(char == '+')), "{char}");
+        }
+    }
+}
+
+#[test]
+fn the_plain_characters_type_after_anything_else() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, typed("a+b-c*d")).unwrap();
+    assert_eq!(command_line(&app).value(), "a+b-c*d");
+    assert_eq!(app.context.tree.modal(), None);
+}
+
+/// Only the keys step aside: they are characters, a menu entry is not.
+#[test]
+fn the_menu_entries_work_whatever_the_command_line_holds() {
+    let (_directory, root) = fixture();
+    let mut app = navigator_with(&root, GLYPHS_UNICODE);
+    run_app(&mut app, vec![typed_at_once("ls")]).unwrap();
+    let tree = &app.context.tree;
+    let id = shell(&app).manager;
+    let manager = manager(&app);
+    assert!(manager.enables(id, tree, &InvertSelection::default()));
+    let by_key = InvertSelection {
+        by_key: true,
+        ..InvertSelection::default()
+    };
+    assert!(!manager.enables(id, tree, &by_key));
+}
+
+/// The select dialog's mask field and its *Except mask* box, while it is
+/// the modal.
+fn select_parts(tree: &Tree) -> (&SelectDialog, &Field, i64) {
+    let dialog = tree
+        .get::<SelectDialog>(tree.modal().expect("a modal"))
+        .expect("a SelectDialog");
+    let field = tree.get::<Field>(dialog.mask).unwrap();
+    let options = tree.find::<CheckBoxes>(dialog.options).unwrap().value.get();
+    (dialog, field, options)
+}
+
+/// End to end: Gray +, the dialog painted, a mask typed, Enter.
+#[test]
+fn gray_plus_asks_for_a_mask_and_tags_what_it_matches() {
+    let (_directory, root) = mixed();
+    let terminal = FakeTerminal::new(80, 24);
+    let mut app = Navigator::application(root.clone(), root.clone(), default_scheme())
+        .unwrap()
+        .with_terminal(terminal.clone());
+    let seen = Arc::new(Mutex::new(None));
+    let (probe, after) = (seen.clone(), Arc::new(Mutex::new(None)));
+    let gone = after.clone();
+    let mut actions = vec![
+        gray("kp_plus", '+').into(),
+        Action::call(move |context| {
+            let painted = terminal
+                .state()
+                .frames
+                .last()
+                .is_some_and(|frame| frame.contains(" Select "));
+            let (_, field, options) = select_parts(&context.tree);
+            let line = context.tree.get::<InputLine>(field.entry).unwrap();
+            *probe.lock().unwrap() =
+                Some((painted, field.value.get(), options, line.selected_text()));
+        }),
+    ];
+    // The default is selected, so the first key replaces it.
+    actions.extend(typed("*.md"));
+    actions.push(key("enter").into());
+    actions.push(Action::call(|_| {}));
+    actions.push(Action::call(move |context| {
+        *gone.lock().unwrap() = Some(context.tree.modal().is_none());
+    }));
+    run_app(&mut app, actions).unwrap();
+    let (painted, mask, options, selected) = seen.lock().unwrap().clone().unwrap();
+    assert!(painted, "the dialog was not painted");
+    assert_eq!(mask, "*.*");
+    assert_eq!(options, 0);
+    assert_eq!(selected, "*.*");
+    assert_eq!(*after.lock().unwrap(), Some(true));
+    assert_eq!(marked(left(&app)), set_of(&["notes.md"]));
+}
+
+/// DN's `HistoryStr(hsSelectBox, 0)`: the newest mask, shared by both.
+#[test]
+fn the_select_dialog_opens_on_the_last_mask() {
+    navml::history::shared().borrow_mut().add("select", "*.py");
+    let mut tree = Tree::new();
+    let id = SelectDialog::insert_with(&mut tree, Frame::default(), false, false);
+    settle();
+    let dialog = tree.get::<SelectDialog>(id).unwrap();
+    assert_eq!(tree.get::<Field>(dialog.mask).unwrap().value.get(), "*.py");
+    assert_eq!(dialog.markup.base.modal().title.get(), "Unselect");
+}
+
+#[test]
+fn shift_gray_minus_opens_unselect_with_except_ticked() {
+    let (_directory, root) = mixed();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(None));
+    let probe = seen.clone();
+    let shifted = KeyEvent {
+        shift: true,
+        ..gray("kp_minus", '-')
+    };
+    run_app(
+        &mut app,
+        vec![
+            shifted.into(),
+            Action::call(move |context| {
+                let (dialog, _, options) = select_parts(&context.tree);
+                let title = dialog.markup.base.modal().title.get();
+                *probe.lock().unwrap() = Some((title, options));
+            }),
+            key("escape").into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        Some(("Unselect".to_string(), 1))
+    );
+    assert_eq!(app.context.tree.modal(), None);
 }
 
 /// `icons: none` is the escape hatch for strict DOS fidelity.
@@ -1825,7 +2378,7 @@ fn a_sheet_may_refuse_icons_on_a_terminal_that_could_draw_them() {
         Value::Keyword("none".to_string())
     );
     assert!(!panel.show_icons());
-    assert_eq!(panel.gutter(), 0);
+    assert_eq!(panel.gutter(), 1);
 }
 
 /// `icons: mone` used to mean icons-on, since the read site only tested for

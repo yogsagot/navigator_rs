@@ -117,6 +117,13 @@ pub const CLIPBOARD_HEAD_WAIT: std::time::Duration = std::time::Duration::from_m
 /// held.
 pub const KEYBOARD_ON: &str = "\x1b[>31u\x1b[?1004h";
 pub const KEYBOARD_OFF: &str = "\x1b[?1004l\x1b[<u";
+/// Application keypad mode (DECKPAM) and back (DECKPNM): the only way a
+/// terminal without the kitty protocol tells the keypad's `+` from the other
+/// one, by sending `SS3 k` instead of the character.  Written only where
+/// [`TerminalInfo::keypad`](crate::capabilities::TerminalInfo::keypad) says,
+/// which detection never does: crossterm drops an `SS3` it does not know.
+pub const KEYPAD_ON: &str = "\x1b=";
+pub const KEYPAD_OFF: &str = "\x1b>";
 pub const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 // OSC 4 rewrites one of the sixteen colour registers, OSC 104 with no argument
 // puts all of them back.  This is the terminal's answer to what a DOS palette
@@ -475,6 +482,9 @@ impl Terminal {
         if self.reprogram_palette {
             out.push_str(PALETTE_RESET);
         }
+        if self.info.keypad {
+            out.push_str(KEYPAD_OFF);
+        }
         if self.info.kitty_keyboard {
             out.push_str(KEYBOARD_OFF);
         }
@@ -548,6 +558,9 @@ impl TerminalDevice for Terminal {
         }
         if self.info.kitty_keyboard {
             self.write(KEYBOARD_ON);
+        }
+        if self.info.keypad {
+            self.write(KEYPAD_ON);
         }
         if self.reprogram_palette
             && let Some(palette) = self.info.palette
@@ -912,6 +925,17 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
         shift,
     };
     let event = match key.code {
+        // The keypad's four operators are *not* folded: DOS Navigator's Gray
+        // `+`, `-` and `*` are keys of their own, which a program binding one
+        // must tell from the `+` above the letters.  Each keeps its `char`,
+        // so wherever nothing binds it the key still types.  crossterm marks
+        // them only from a kitty report; the rest of the keypad is folded.
+        ct::KeyCode::Char(c)
+            if key.state.contains(ct::KeyEventState::KEYPAD)
+                && let Some(name) = keypad_operator(c) =>
+        {
+            named(name, Some(c))
+        }
         ct::KeyCode::Char(c) if ctrl => {
             // crossterm reports the C0 bytes 0x1C-0x1F as Ctrl+4..7 and NUL
             // as Ctrl+Space; navkit names them by the symbol on the key.  In
@@ -976,6 +1000,17 @@ fn key_event(key: ct::KeyEvent) -> Option<KeyEvent> {
         _ => return None,
     };
     Some(event)
+}
+
+/// The name of the keypad operator that types `char`.
+fn keypad_operator(char: char) -> Option<&'static str> {
+    match char {
+        '/' => Some("kp_divide"),
+        '*' => Some("kp_multiply"),
+        '-' => Some("kp_minus"),
+        '+' => Some("kp_plus"),
+        _ => None,
+    }
 }
 
 fn mouse_event(mouse: ct::MouseEvent) -> MouseClickEvent {
