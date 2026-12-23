@@ -67,6 +67,23 @@ pub const MARK: u32 = 6973;
 const PASTE_ON: &[u8] = b"\x1b[?2004h";
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
+/// What bash sets only while a `bind -x` binding or a completion function
+/// runs -- and exports to whatever is started from there, which is `nav`
+/// itself when atuin's search runs it with `enter_accept`.  Inherited by the
+/// shell, they tell bash-preexec that every command is a keybinding, so its
+/// `preexec` never fires and atuin records nothing.
+const LINE_EDITOR_VARIABLES: [&str; 9] = [
+    "READLINE_LINE",
+    "READLINE_POINT",
+    "READLINE_MARK",
+    "COMP_LINE",
+    "COMP_POINT",
+    "COMP_WORDS",
+    "COMP_CWORD",
+    "COMP_KEY",
+    "COMP_TYPE",
+];
+
 /// The shell is back at its prompt after a command the command line sent.
 ///
 /// Emitted from the console rather than acted on in the pty's handler, so
@@ -196,9 +213,19 @@ __nav_prompt() {
     PS2=''
 }
 if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
-    PROMPT_COMMAND=('__nav_status=$?' "${PROMPT_COMMAND[@]}" __nav_prompt)
+    PROMPT_COMMAND=('__nav_status=$?;__nav_forget' "${PROMPT_COMMAND[@]}" __nav_prompt)
 else
-    PROMPT_COMMAND="__nav_status=\$?;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__nav_prompt"
+    # bash-preexec installs itself from the first prompt, and anything run
+    # after its installer in that prompt takes preexec's place, so the first
+    # command would never reach preexec -- or atuin.  It is kept last.
+    __nav_bp=
+    if [[ -n ${__bp_install_string-} && $PROMPT_COMMAND == *"$__bp_install_string"* ]]; then
+        __nav_bp=$__bp_install_string
+        PROMPT_COMMAND=${PROMPT_COMMAND//"$__bp_install_string"/}
+        PROMPT_COMMAND=${PROMPT_COMMAND%$'\n'}
+    fi
+    PROMPT_COMMAND="__nav_status=\$?;__nav_forget;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__nav_prompt${__nav_bp:+$'\n'$__nav_bp}"
+    unset __nav_bp
 fi
 HISTCONTROL="ignorespace${HISTCONTROL:+:$HISTCONTROL}"
 
@@ -244,7 +271,14 @@ __nav_complete() {
         "$( (( ${#reply[@]} )) && printf '%s\0' "${reply[@]}" | base64 -w0)"
 }
 
+__nav_forget() {
+    local re='^ *([0-9]+)[ *]  ' last
+    last=$(HISTTIMEFORMAT= builtin history 1)
+    [[ $last =~ $re ]] && builtin history -d "${BASH_REMATCH[1]}"
+    return "${__nav_status:-0}"
+}
 __nav_history() {
+    __nav_forget
     local -a entries
     mapfile -t entries < <(HISTTIMEFORMAT= fc -lnr -1000 2>/dev/null | sed 's/^[[:space:]]*//')
     printf '\033]{MARK};NONCE;H;%s\007' \
@@ -706,6 +740,9 @@ impl Subshell {
                 .filter(|(name, _)| !extra.iter().any(|(added, _)| added == name))
                 .filter_map(|(name, value)| Some((name.clone(), value.clone()?))),
         );
+        // Removed whether inherited or set on top: they are never the
+        // shell's to start with.
+        environment.retain(|(name, _)| !LINE_EDITOR_VARIABLES.contains(&name.as_str()));
         environment.extend(extra);
         self.tail.clear();
         self.prompt.clear();
@@ -1563,6 +1600,39 @@ mod tests {
     }
 
     #[test]
+    fn a_line_editor_s_variables_are_not_inherited() {
+        // `nav` run from atuin's search with enter_accept inherits these from
+        // the bind -x binding, and bash-preexec would then never fire
+        // preexec.  Python sets them in the process's environment; set on
+        // top here, they go all the same.
+        for shell in installed() {
+            let root = directory();
+            let home = plain_home();
+            let commands: VecDeque<_> = [(
+                r#"echo "${READLINE_POINT-unset} ${COMP_POINT-unset}" >out"#.to_string(),
+                Some(root.clone()),
+            )]
+            .into();
+            drive(shell, home.path(), move |session| {
+                for name in ["READLINE_POINT", "COMP_POINT"] {
+                    session
+                        .subshell
+                        .environment
+                        .push((name.to_string(), Some("0".to_string())));
+                }
+                session.commands = commands;
+                next(session);
+            });
+            assert_eq!(
+                std::fs::read_to_string(root.join("out")).unwrap(),
+                "unset unset\n",
+                "{shell}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn a_prompt_a_prompt_command_rebuilds_is_followed() {
         if which("bash").is_none() {
             return;
@@ -1576,6 +1646,53 @@ mod tests {
         // session stops: a command finishes at the D mark, before the prompt.
         assert_eq!(shown[..2], ["p1> ", "p2> "]);
         assert_eq!(screen, ["p1> true", "p2> true"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bash_preexec_s_installer_stays_the_last_prompt_command() {
+        // bash-preexec installs itself from the first prompt; anything run
+        // after its installer there switches preexec off for the first
+        // command, which atuin then never records.  This stands in for it:
+        // the installer notes whether our prompt command has already run.
+        // Appended, beyond Python's, so the installer must have run once,
+        // and last: left in the middle as well, it runs twice.
+        if which("bash").is_none() {
+            return;
+        }
+        let home = home(
+            concat!(
+                "__bp_install_string=$'__bp_trap_string=x\\n__fake_install'\n",
+                "__fake_install() { echo ${__nav_wrapped:+after} >>~/installed; ",
+                "PROMPT_COMMAND=${PROMPT_COMMAND//$__bp_install_string/:}; }\n",
+                "PROMPT_COMMAND=$'true\\n'\"$__bp_install_string\""
+            ),
+            "",
+        );
+        let root = directory();
+        let (_, finished, _, _) = session_in("bash", home.path(), &[("false", &root)]);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("installed")).unwrap(),
+            "after\n"
+        );
+        assert_eq!(finished, [(1, Some(root.clone()))]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Beyond Python's: the history clean-up runs first in the prompt, and
+    /// hands the command's status on, so a prompt command that shows `$?`
+    /// still sees the command's, not the clean-up's.
+    #[test]
+    fn a_prompt_command_still_sees_the_command_s_status() {
+        if which("bash").is_none() {
+            return;
+        }
+        let home = home(r#"PROMPT_COMMAND='s=$?; PS1="[$s]$ "'"#, "");
+        let root = directory();
+        let (_, _, _, prompts) =
+            session_in("bash", home.path(), &[("true", &root), ("false", &root)]);
+        let shown: Vec<_> = prompts.iter().map(|(data, _)| shown(data)).collect();
+        assert_eq!(shown[..2], ["[0]$ ", "[0]$ "]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1881,6 +1998,43 @@ mod tests {
             assert_eq!(entries[..2], ["echo second", "echo first"], "{shell}");
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn silent_lines_stay_out_of_the_history_without_ignorespace() {
+        // bash-preexec strips ignorespace from HISTCONTROL at its first
+        // prompt, so the silent cd and the history query itself would
+        // otherwise be listed.
+        if which("bash").is_none() {
+            return;
+        }
+        let home = home(
+            "PS1='$ '; PROMPT_COMMAND='HISTCONTROL=${HISTCONTROL//ignorespace}'",
+            "",
+        );
+        let root = directory();
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let mut phase = 0;
+        let session = reacting("bash", home.path(), &root, move |session, has_prompt| {
+            if phase == 0 && has_prompt {
+                phase = 1;
+                // A silent cd first.
+                let connection = session.connection.clone();
+                session
+                    .subshell
+                    .run("echo typed", Some(&sub), connection.as_ref());
+                return false;
+            }
+            if phase == 1 && !session.finished.is_empty() {
+                phase = 2;
+                assert!(session.subshell.history());
+                return false;
+            }
+            phase == 2 && !session.histories.is_empty()
+        });
+        assert_eq!(session.histories[0], ["echo typed"]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
