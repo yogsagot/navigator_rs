@@ -1,0 +1,60 @@
+use crate::widgets::delete_progress::delete_progress::count;
+use crate::widgets::copy_progress::copy_progress::fit_path;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::static_text::StaticText;
+use navml::widgets::progress_bar::ProgressBar;
+
+#: A delete under way: the `TWhileView` `ERASER.PAS` opened, titled *Erase*.
+#:
+#: DN's two lines -- `Erasing the file` or `Erasing the directory`, and
+#: the name -- and then what DN did not have, a gauge over the entries
+#: counted before the first went, with its count.  One *Cancel* where DN's
+#: said *Stop*, which asks before it stops, as `dlQueryAbort` did.
+DeleteProgress(Dialog):
+    modal_width: 50
+    modal_height: 10
+    title: "Erase"
+    buttons: "ok"
+    closable: false
+
+    property action: ""
+    property path: ""
+    property done: 0i64
+    property total: 0i64
+
+    StaticText:
+        id: action_row
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: parent.action.clone()
+
+    StaticText:
+        id: path_row
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: fit_path("", &parent.path, parent.width - 4)
+
+    ProgressBar:
+        id: bar
+        x: 4
+        y: 4
+        width: (parent.width - 8).max(0)
+        height: 1
+        value: parent.done
+        #: Empty rather than full while the entries are still being counted.
+        total: parent.total.max(1)
+
+    StaticText:
+        id: count_row
+        x: 2
+        y: 5
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: count(parent.done, parent.total, bar.percent)

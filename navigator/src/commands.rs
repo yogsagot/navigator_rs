@@ -82,7 +82,6 @@ commands! {
     /// for one floppy across several and is not ported.
     MakeLink => "SymLnk";
     MakeDirectory => "MkDir";
-    Delete => "Del";
     /// Ctrl+O: put the windows away to show the console, or bring them back.
     ToggleConsole => "";
     /// Enter with something on the command line: run it.
@@ -207,8 +206,6 @@ commands! {
     EditNamed => "Edit...";
     /// Shift+F6, `cmReanimator`.
     Reanimate => "Reanimate";
-    /// Shift+F8, `cmSingleDel`: the file under the cursor, not the selection.
-    DeleteSingle => "Del";
 }
 
 // -- tagging ------------------------------------------------------------------
@@ -292,6 +289,42 @@ impl CustomEvent for GoParent {}
 impl Command for GoParent {
     fn title(&self) -> &'static str {
         ""
+    }
+}
+
+/// F8, `cmPanelErase`: the selection, after the Delete dialog asks.
+///
+/// Del too, DN's `fmoDelErase`, on by default, which erased only while
+/// `CmdLine.Str` was empty.  `by_key` is that Del, as it is for
+/// [`GoParent`]'s Backspace: with text on the line it steps aside and the key
+/// deletes a character there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Delete {
+    pub by_key: bool,
+}
+
+impl CustomEvent for Delete {}
+
+impl Command for Delete {
+    fn title(&self) -> &'static str {
+        "Del"
+    }
+}
+
+/// Shift+F8, `cmSingleDel`: the file under the cursor, not the selection.
+///
+/// Shift+Del too, the File menu's key for it.  `by_key` is that Shift+Del,
+/// which steps aside while the command line has text, where it cuts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeleteSingle {
+    pub by_key: bool,
+}
+
+impl CustomEvent for DeleteSingle {}
+
+impl Command for DeleteSingle {
+    fn title(&self) -> &'static str {
+        "Del"
     }
 }
 

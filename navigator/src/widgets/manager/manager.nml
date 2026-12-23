@@ -56,7 +56,7 @@ Manager(Window):
         f5: Copy
         f6: RenameMove
         f7: MakeDirectory
-        f8: Delete
+        f8: Delete::default()
         alt+b: SortBy
         alt+c: ChangeDrive
         alt+s: PanelSetup
@@ -81,7 +81,7 @@ Manager(Window):
         shift+f4: EditNamed
         shift+f5: MakeLink
         shift+f6: Reanimate
-        shift+f8: DeleteSingle
+        shift+f8: DeleteSingle::default()
 
     HorizontalLayout:
         id: panels

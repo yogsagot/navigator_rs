@@ -557,9 +557,11 @@ mod about;
 mod commands;
 mod editor;
 mod filecopy;
+mod fileerase;
 mod filelink;
 mod filetypes;
 mod icons;
+mod job;
 mod scheme;
 mod subshell;
 #[cfg(test)]

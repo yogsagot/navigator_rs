@@ -27,19 +27,25 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Copy, Edit, GoParent, InvertSelection, MakeDirectory, MakeLink, QuickSearch,
-    QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark,
-    ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
+    ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection, MakeDirectory,
+    MakeLink, QuickSearch, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel,
+    ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
+    ViewAsText,
 };
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
+use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
 use crate::filelink::{self, LinkRequest};
+use crate::job::Job;
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::command_line::CommandLine;
 use crate::widgets::copy_dialog::CopyDialog;
 use crate::widgets::copy_progress::CopyProgress;
+use crate::widgets::delete_dialog::DeleteDialog;
+use crate::widgets::delete_progress::DeleteProgress;
 use crate::widgets::directory_tree::DirectoryTree;
 use crate::widgets::directory_tree::directory_tree::{path_of, show_path};
 use crate::widgets::edit_window::EditWindow;
+use crate::widgets::erase_query::EraseQuery;
 use crate::widgets::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::file_window::FileWindow;
 use crate::widgets::file_window::file_window::{PROGRESS_DELAY, PROGRESS_TICK, close_box};
@@ -251,6 +257,14 @@ impl Manager {
             .to_string()
     }
 
+    /// The entry under `panel`'s cursor, unless it is `..`: what
+    /// `cmSingleDel` takes, whatever is tagged.
+    pub fn cursor_entry(tree: &Tree, panel: WidgetId) -> Option<DirEntry> {
+        tree.get::<Panel>(panel)?
+            .selected_entry()
+            .filter(|entry| entry.name != "..")
+    }
+
     /// DN's `GetSelection`: the tagged entries of `panel`, or else the one
     /// under its cursor.
     ///
@@ -393,6 +407,27 @@ impl Manager {
                 let (path, hidden) = (found.path.get(), found.show_hidden.get());
                 let _ = tree.spawn(change_directory(waker, panel, path, hidden));
             }
+        } else if event.downcast_ref::<Delete>().is_some()
+            || event.downcast_ref::<DeleteSingle>().is_some()
+        {
+            // F8 and Del `cmPanelErase`; Shift+F8 and Shift+Del `cmSingleDel`,
+            // the cursor's entry whatever is tagged.  Started, for the reason
+            // `MakeDirectory` gives.
+            let entries = if event.downcast_ref::<DeleteSingle>().is_some() {
+                Manager::cursor_entry(tree, panel).into_iter().collect()
+            } else {
+                Manager::selection(tree, panel)
+            };
+            if let (Some(waker), false) = (tree.waker(), entries.is_empty()) {
+                let here = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let delete = DeleteFiles {
+                    panel,
+                    other: self.passive_panel.get(),
+                    entries,
+                    here,
+                };
+                let _ = tree.spawn(delete_files(waker, delete));
+            }
         } else if event.downcast_ref::<Copy>().is_some()
             || event.downcast_ref::<RenameMove>().is_some()
             || event.downcast_ref::<MakeLink>().is_some()
@@ -495,6 +530,14 @@ impl Manager {
             ("backspace", Rc::new(GoParent { by_key: true }) as Binding),
             ("shift+backspace", Rc::new(GoParent::default()) as Binding),
             ("ctrl+pageup", Rc::new(GoParent::default()) as Binding),
+            // DN's `fmoDelErase`: Del deletes while the command line is
+            // empty, and edits the line otherwise; Shift+Del is the menu's
+            // single delete.
+            ("delete", Rc::new(Delete { by_key: true }) as Binding),
+            (
+                "shift+delete",
+                Rc::new(DeleteSingle { by_key: true }) as Binding,
+            ),
             // Scrolling a name too long for its column; the list mode's
             // panel takes these first and moves a column instead.
             ("left", Rc::new(ScrollNames { step: -1 }) as Binding),
@@ -952,9 +995,9 @@ pub struct CopyFiles {
 
 /// Tells the worker to stop when the task is dropped -- Navigator going --
 /// rather than leave it copying, or asking, behind it.
-struct StopOnDrop(CopyJob);
+struct StopOnDrop<Q, R>(Job<Q, R>);
 
-impl Drop for StopOnDrop {
+impl<Q, R> Drop for StopOnDrop<Q, R> {
     fn drop(&mut self) {
         self.0.stop();
     }
@@ -1000,13 +1043,19 @@ pub async fn copy_files(waker: Waker, copy: CopyFiles) {
         return;
     };
     let job = CopyJob::new();
-    let _stop = StopOnDrop(job.clone());
+    let _stop = StopOnDrop((*job).clone());
     let (finished, work) = oneshot::channel();
     let (worker_job, worker_here) = (job.clone(), here);
     std::thread::spawn(move || {
         let _ = finished.send(filecopy::run(&request, &worker_job, &worker_here));
     });
     let done = watch_copy(&waker, work, &job, is_move).await;
+    forget_done(&waker, panel, other, &done);
+}
+
+/// After a copy, a move or a delete: untag in `panel` what was `done` in
+/// full, and let both panels look again.  What was kept keeps its tag.
+fn forget_done(waker: &Waker, panel: WidgetId, other: WidgetId, done: &[PathBuf]) {
     let names: HashSet<String> = done
         .iter()
         .filter_map(|path| path.file_name())
@@ -1035,12 +1084,16 @@ struct ProgressBox {
 }
 
 impl ProgressBox {
-    fn show(waker: &Waker, is_move: bool, job: CopyJob) -> ProgressBox {
+    /// Put up the box `make` builds.
+    fn show(
+        waker: &Waker,
+        make: impl FnOnce(&mut Tree) -> WidgetId + Send + 'static,
+    ) -> ProgressBox {
         let (shown, id) = oneshot::channel();
         let waker = waker.clone();
         let answer = Box::pin(async move {
             Dialog::execute(&waker, move |tree| {
-                let id = CopyProgress::insert_for(tree, Frame::default(), is_move, job);
+                let id = make(tree);
                 let _ = shown.send(id);
                 id
             })
@@ -1064,8 +1117,8 @@ impl ProgressBox {
 }
 
 /// What woke the watcher.
-enum Woke {
-    Finished(Vec<PathBuf>),
+enum Woke<T> {
+    Finished(T),
     BoxClosed,
     Tick,
 }
@@ -1074,10 +1127,35 @@ enum Woke {
 /// answer what it copied in full.
 async fn watch_copy(
     waker: &Waker,
-    mut work: oneshot::Receiver<Vec<PathBuf>>,
+    work: oneshot::Receiver<Vec<PathBuf>>,
     job: &CopyJob,
     is_move: bool,
 ) -> Vec<PathBuf> {
+    let box_job = job.clone();
+    watch_job(
+        waker,
+        work,
+        job,
+        move |tree| CopyProgress::insert_for(tree, Frame::default(), is_move, box_job.clone()),
+        async |question| answer_copy_question(waker, question).await,
+    )
+    .await
+}
+
+/// A worker's progress box, its one button, and its questions, until
+/// `work` ends; answer what `work` did.
+///
+/// The box is `make_box`'s, put up once the work has taken
+/// `PROGRESS_DELAY`; it reads the job itself.  Each question the worker puts
+/// goes to `answer`, one at a time.  The box closing -- its button, or Esc
+/// -- holds the worker and asks `dlQueryAbort` before anything stops.
+async fn watch_job<Q, R, T: Default>(
+    waker: &Waker,
+    mut work: oneshot::Receiver<T>,
+    job: &Job<Q, R>,
+    make_box: impl Fn(&mut Tree) -> WidgetId + Clone + Send + 'static,
+    answer: impl AsyncFn(&Q) -> R,
+) -> T {
     let started = Instant::now();
     let mut shown: Option<ProgressBox> = None;
     loop {
@@ -1116,12 +1194,12 @@ async fn watch_copy(
             Woke::Tick => {}
         }
         if let Some(pending) = job.take_question() {
-            let reply = answer_copy_question(waker, &pending.question).await;
+            let reply = answer(&pending.question).await;
             pending.answer(reply);
             continue;
         }
         if shown.is_none() && !job.is_stopped() && started.elapsed() >= PROGRESS_DELAY {
-            shown = Some(ProgressBox::show(waker, is_move, job.clone()));
+            shown = Some(ProgressBox::show(waker, make_box.clone()));
         }
     }
 }
@@ -1199,6 +1277,82 @@ async fn ask_skip(waker: &Waker, message: &str) -> bool {
     })
     .await;
     answer.is_ok_and(|answer| answer.get::<bool>() == Some(&true))
+}
+
+// -- deleting -----------------------------------------------------------------
+
+/// What F8 or Shift+F8 found when it was pressed.
+pub struct DeleteFiles {
+    pub panel: WidgetId,
+    pub other: WidgetId,
+    pub entries: Vec<DirEntry>,
+    pub here: PathBuf,
+}
+
+/// Ask, delete on a thread, and let both panels look again.
+///
+/// [`copy_files`]' shape: the Delete dialog, then the eraser on a thread
+/// with [`watch_job`] between the two -- the *Erase* box, and the worker's
+/// *not empty*, *read-only* and failure questions.  What went is untagged;
+/// what was kept keeps its tag.
+pub async fn delete_files(waker: Waker, delete: DeleteFiles) {
+    let DeleteFiles {
+        panel,
+        other,
+        entries,
+        here,
+    } = delete;
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        DeleteDialog::insert_for(tree, Frame::default(), &entries, &here)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<EraseRequest>().cloned() else {
+        return;
+    };
+    let job = EraseJob::new();
+    let _stop = StopOnDrop((*job).clone());
+    let (finished, work) = oneshot::channel();
+    let (worker_job, run) = (job.clone(), fileerase::runner());
+    std::thread::spawn(move || {
+        let _ = finished.send(run(&request, &worker_job));
+    });
+    let box_job = job.clone();
+    let done = watch_job(
+        &waker,
+        work,
+        &job,
+        move |tree| DeleteProgress::insert_for(tree, Frame::default(), box_job.clone()),
+        async |question| answer_erase_question(&waker, question).await,
+    )
+    .await;
+    forget_done(&waker, panel, other, &done);
+}
+
+/// Put one of the eraser's questions to the user, and answer as it expects.
+async fn answer_erase_question(waker: &Waker, question: &EraseQuestion) -> EraseReply {
+    match question {
+        EraseQuestion::Failure { message, .. } => {
+            if ask_skip(waker, message).await {
+                EraseReply::Yes
+            } else {
+                EraseReply::Stop
+            }
+        }
+        _ => {
+            let question = question.clone();
+            let answer = Dialog::execute(waker, move |tree| {
+                EraseQuery::insert_for(tree, Frame::default(), &question)
+            })
+            .await;
+            answer
+                .ok()
+                .and_then(|answer| answer.get::<EraseReply>().copied())
+                .unwrap_or(EraseReply::Stop)
+        }
+    }
 }
 
 // -- symbolic links -----------------------------------------------------------
@@ -1402,7 +1556,28 @@ impl Widget for Manager {
     /// and the panel is meant.
     fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
         let command = command as &dyn std::any::Any;
-        if command.is::<Copy>() || command.is::<RenameMove>() || command.is::<MakeLink>() {
+        let by_key = command
+            .downcast_ref::<Delete>()
+            .map(|delete| delete.by_key)
+            .or_else(|| {
+                command
+                    .downcast_ref::<DeleteSingle>()
+                    .map(|delete| delete.by_key)
+            });
+        if by_key == Some(true) && Manager::command_line_has_text(id, tree) {
+            // Disabled, so Del deletes a character and Shift+Del cuts.
+            return false;
+        }
+        if command.is::<DeleteSingle>() {
+            return !(tree.geometry(self.directory_tree).focus_within.get()
+                || tree.geometry(self.quick).focus_within.get())
+                && Manager::cursor_entry(tree, self.active_panel.get()).is_some();
+        }
+        if command.is::<Copy>()
+            || command.is::<RenameMove>()
+            || command.is::<MakeLink>()
+            || command.is::<Delete>()
+        {
             // DN's `GetSelection` answering nil: nothing tagged and the
             // cursor on `..`, or a listing that is not a panel's.
             return !(tree.geometry(self.directory_tree).focus_within.get()
@@ -1449,6 +1624,8 @@ impl Widget for Manager {
             EventType::of::<Copy>(),
             EventType::of::<RenameMove>(),
             EventType::of::<MakeLink>(),
+            EventType::of::<Delete>(),
+            EventType::of::<DeleteSingle>(),
             EventType::of::<ToggleTree>(),
             EventType::of::<ToggleShowMode>(),
             EventType::of::<ToggleHidden>(),

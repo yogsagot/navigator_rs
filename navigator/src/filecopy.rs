@@ -3,10 +3,10 @@
 //! The model half of F5 and F6, with no widget in it.  [`run`] is the worker
 //! the file manager starts on a thread; everything it needs to tell the user
 //! or ask of them goes through a [`CopyJob`], which is the only thing the
-//! thread and the loop share -- atomics the worker writes and the loop
-//! reads, a flag for *Stop*, and one question at a time handed across with a
-//! channel for its answer.  Nothing reactive crosses, which is the loop's
-//! alone (`viewer::SearchJob` is the same shape, smaller).
+//! thread and the loop share -- [`crate::job::Job`]'s *Stop*, pause and one
+//! question at a time, and the progress fields the worker writes and the
+//! loop reads.  Nothing reactive crosses, which is the loop's alone
+//! (`viewer::SearchJob` is the same shape, smaller).
 //!
 //! What is DN's and what is not:
 //!
@@ -36,10 +36,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::job::{Asker, Job, Stopped};
 use crate::widgets::panel::panel::error_text;
 
 /// The copy modes, which are the dialog's radio buttons in order.
@@ -57,11 +56,6 @@ pub const MOVE: i64 = 0x08;
 
 /// How much is read and written at a time.
 pub const CHUNK: usize = 1 << 20;
-
-/// How long the worker waits on an unanswered question before looking at
-/// `stopped` again -- so a Navigator that quits with a question up does not
-/// leave a thread waiting for an answer that will never come.
-pub const POLL: Duration = Duration::from_millis(100);
 
 /// What the Copy dialog answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,30 +147,11 @@ pub enum Reply {
     Choice(OverwriteAnswer),
 }
 
-/// The user stopped the copy, by *Stop* or by answering Cancel.
-#[derive(Debug)]
-struct Stopped;
-
 // -- the shared state ---------------------------------------------------------
 
-/// Answers questions in the worker's own thread: for tests, and for anything
-/// that has no loop to hand the question to.
-pub type Asker = Box<dyn FnMut(&Question) -> Reply + Send>;
-
-/// A question waiting for the loop, and where its answer goes.  Dropped
-/// unanswered, it answers [`Reply::Stop`].
-pub struct PendingQuestion {
-    pub question: Question,
-    reply: Sender<Reply>,
-}
-
-impl PendingQuestion {
-    pub fn answer(self, reply: Reply) {
-        let _ = self.reply.send(reply);
-    }
-}
-
-struct Inner {
+/// The progress fields the worker writes and the *Copy* box reads.
+#[derive(Default)]
+struct Progress {
     total_bytes: AtomicU64,
     done_bytes: AtomicU64,
     file_bytes: AtomicU64,
@@ -184,20 +159,15 @@ struct Inner {
     source: Mutex<String>,
     dest: Mutex<String>,
     measuring: AtomicBool,
-    stop: AtomicBool,
-    /// False while the copy is held -- *Abort operation?* is up, and DN's
-    /// copy loop was the one asking it, so nothing was copied meanwhile.
-    going: Mutex<bool>,
-    going_changed: Condvar,
-    pending: Mutex<Option<PendingQuestion>>,
-    asker: Option<Mutex<Asker>>,
 }
 
-/// A running copy, as the thread doing it and the loop watching it see it.
-/// Clones share it.
+/// A running copy, as the thread doing it and the loop watching it see it:
+/// a [`Job`] (*Stop*, pause, the questions), which it `Deref`s to, and the
+/// copy's own progress.  Clones share it.
 #[derive(Clone)]
 pub struct CopyJob {
-    inner: Arc<Inner>,
+    job: Job<Question, Reply>,
+    progress: Arc<Progress>,
 }
 
 impl Default for CopyJob {
@@ -206,150 +176,86 @@ impl Default for CopyJob {
     }
 }
 
+impl std::ops::Deref for CopyJob {
+    type Target = Job<Question, Reply>;
+
+    fn deref(&self) -> &Job<Question, Reply> {
+        &self.job
+    }
+}
+
 impl CopyJob {
     pub fn new() -> CopyJob {
-        CopyJob::make(None)
+        CopyJob::around(Job::new())
     }
 
     /// A job whose questions `asker` answers on the worker's own thread.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn with_asker(asker: Asker) -> CopyJob {
-        CopyJob::make(Some(Mutex::new(asker)))
+    pub fn with_asker(asker: Asker<Question, Reply>) -> CopyJob {
+        CopyJob::around(Job::with_asker(asker))
     }
 
-    fn make(asker: Option<Mutex<Asker>>) -> CopyJob {
+    fn around(job: Job<Question, Reply>) -> CopyJob {
+        let progress = Progress {
+            measuring: AtomicBool::new(true),
+            ..Progress::default()
+        };
         CopyJob {
-            inner: Arc::new(Inner {
-                total_bytes: AtomicU64::new(0),
-                done_bytes: AtomicU64::new(0),
-                file_bytes: AtomicU64::new(0),
-                file_done: AtomicU64::new(0),
-                source: Mutex::new(String::new()),
-                dest: Mutex::new(String::new()),
-                measuring: AtomicBool::new(true),
-                stop: AtomicBool::new(false),
-                going: Mutex::new(true),
-                going_changed: Condvar::new(),
-                pending: Mutex::new(None),
-                asker,
-            }),
+            job,
+            progress: Arc::new(progress),
         }
     }
 
     /// Bytes in everything to be copied, once [`run`] has measured.
     pub fn total_bytes(&self) -> u64 {
-        self.inner.total_bytes.load(Ordering::Relaxed)
+        self.progress.total_bytes.load(Ordering::Relaxed)
     }
 
     pub fn done_bytes(&self) -> u64 {
-        self.inner.done_bytes.load(Ordering::Relaxed)
+        self.progress.done_bytes.load(Ordering::Relaxed)
     }
 
     /// The file in hand, and how far into it.
     pub fn file_bytes(&self) -> u64 {
-        self.inner.file_bytes.load(Ordering::Relaxed)
+        self.progress.file_bytes.load(Ordering::Relaxed)
     }
 
     pub fn file_done(&self) -> u64 {
-        self.inner.file_done.load(Ordering::Relaxed)
+        self.progress.file_done.load(Ordering::Relaxed)
     }
 
     pub fn source(&self) -> String {
-        self.inner.source.lock().unwrap().clone()
+        self.progress.source.lock().unwrap().clone()
     }
 
     pub fn dest(&self) -> String {
-        self.inner.dest.lock().unwrap().clone()
+        self.progress.dest.lock().unwrap().clone()
     }
 
     /// True while the sources are being measured.  Python's field, which
     /// nothing reads yet.
     #[allow(dead_code)]
     pub fn is_measuring(&self) -> bool {
-        self.inner.measuring.load(Ordering::Relaxed)
-    }
-
-    pub fn stop(&self) {
-        self.inner.stop.store(true, Ordering::Relaxed);
-        self.resume();
-    }
-
-    pub fn pause(&self) {
-        *self.inner.going.lock().unwrap() = false;
-    }
-
-    pub fn resume(&self) {
-        *self.inner.going.lock().unwrap() = true;
-        self.inner.going_changed.notify_all();
-    }
-
-    /// Hold the worker while the job is paused (worker side).
-    pub fn wait_while_paused(&self) {
-        let mut going = self.inner.going.lock().unwrap();
-        while !*going {
-            going = self.inner.going_changed.wait(going).unwrap();
-        }
-    }
-
-    pub fn is_stopped(&self) -> bool {
-        self.inner.stop.load(Ordering::Relaxed)
-    }
-
-    /// Whether a question is waiting for the loop.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn has_question(&self) -> bool {
-        self.inner.pending.lock().unwrap().is_some()
-    }
-
-    /// The question waiting for an answer, handed over once (loop side).
-    pub fn take_question(&self) -> Option<PendingQuestion> {
-        self.inner.pending.lock().unwrap().take()
-    }
-
-    /// Put `question` to the user and wait for the answer (worker side).
-    ///
-    /// Stopped if the job is stopped while it waits.
-    fn ask(&self, question: Question) -> Result<Reply, Stopped> {
-        if let Some(asker) = &self.inner.asker {
-            return Ok((asker.lock().unwrap())(&question));
-        }
-        let (sender, receiver) = mpsc::channel();
-        *self.inner.pending.lock().unwrap() = Some(PendingQuestion {
-            question,
-            reply: sender,
-        });
-        loop {
-            match receiver.recv_timeout(POLL) {
-                Ok(reply) => return Ok(reply),
-                // Taken and dropped unanswered: nobody will answer.
-                Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.is_stopped() {
-                        *self.inner.pending.lock().unwrap() = None;
-                        return Err(Stopped);
-                    }
-                }
-            }
-        }
+        self.progress.measuring.load(Ordering::Relaxed)
     }
 
     fn set_file(&self, source: &Path, dest: &Path, bytes: u64) {
-        *self.inner.source.lock().unwrap() = source.display().to_string();
-        *self.inner.dest.lock().unwrap() = dest.display().to_string();
-        self.inner.file_bytes.store(bytes, Ordering::Relaxed);
-        self.inner.file_done.store(0, Ordering::Relaxed);
+        *self.progress.source.lock().unwrap() = source.display().to_string();
+        *self.progress.dest.lock().unwrap() = dest.display().to_string();
+        self.progress.file_bytes.store(bytes, Ordering::Relaxed);
+        self.progress.file_done.store(0, Ordering::Relaxed);
     }
 
     fn set_dest(&self, dest: &Path) {
-        *self.inner.dest.lock().unwrap() = dest.display().to_string();
+        *self.progress.dest.lock().unwrap() = dest.display().to_string();
     }
 
     fn add_done(&self, bytes: u64) {
-        self.inner.done_bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.progress.done_bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
     fn add_file_done(&self, bytes: u64) {
-        self.inner.file_done.fetch_add(bytes, Ordering::Relaxed);
+        self.progress.file_done.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
@@ -714,7 +620,7 @@ impl<'a> Copier<'a> {
     fn run(&mut self) -> Vec<PathBuf> {
         let mut done = Vec::new();
         let _ = self.run_into(&mut done);
-        self.job.inner.measuring.store(false, Ordering::Relaxed);
+        self.job.progress.measuring.store(false, Ordering::Relaxed);
         done
     }
 
@@ -737,8 +643,11 @@ impl<'a> Copier<'a> {
         for source in &request.sources {
             total += self.measure(source)?;
         }
-        self.job.inner.total_bytes.store(total, Ordering::Relaxed);
-        self.job.inner.measuring.store(false, Ordering::Relaxed);
+        self.job
+            .progress
+            .total_bytes
+            .store(total, Ordering::Relaxed);
+        self.job.progress.measuring.store(false, Ordering::Relaxed);
         for source in &request.sources {
             self.checkpoint()?;
             if self.transfer(source, &destination.path_for(source))? {
@@ -1170,7 +1079,7 @@ impl<'a> Copier<'a> {
                 if created {
                     remove_quietly(dest);
                 }
-                job.inner
+                job.progress
                     .done_bytes
                     .store(start_done + metadata.len(), Ordering::Relaxed);
                 self.fail(source, error_message(&path, &error))

@@ -34,14 +34,14 @@ mod copy_progress_nml {
 
 pub use copy_progress_nml::CopyProgressMarkup;
 
-/// `label` and then `path`, the path cut from the left to fit a box `width`
-/// wide.
+/// `label` and then `path`, the path cut from the left to fit `width`
+/// cells.
 ///
 /// From the left because the end of a path is what tells one file from the
 /// next; the box widening to fit, as `TWhileView` did, would make it jump
 /// about with every name.
-pub fn fit(label: &str, path: &str, width: i32) -> String {
-    let room = (width - 4 - label.chars().count() as i32).max(4) as usize;
+pub fn fit_path(label: &str, path: &str, width: i32) -> String {
+    let room = (width - label.chars().count() as i32).max(4) as usize;
     let chars: Vec<char> = path.chars().collect();
     let path = if chars.len() > room {
         format!(
@@ -52,6 +52,12 @@ pub fn fit(label: &str, path: &str, width: i32) -> String {
         path.to_string()
     };
     escape_caption(&format!("{label}{path}"))
+}
+
+/// `label` and then `path`, cut to the row of a box `width` wide:
+/// [`fit_path`].
+pub fn fit(label: &str, path: &str, width: i32) -> String {
+    fit_path(label, path, width - 4)
 }
 
 /// `N bytes (P%)`, the line under each gauge; `percent` is the bar's own.

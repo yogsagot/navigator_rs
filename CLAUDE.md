@@ -986,6 +986,25 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Symlink display target (Python's `36cf754ba`): `DirEntry::link_target` (`Option<String>`, what `read_link` gives,
   read with the directory so painting costs no system call, shown lossily if not UTF-8), and the footer names a link
   `name -> target` as `ls -l` does, a dangling one included.
+- F8/Del remove file(s) (Python's `d0f10bf2c`): **F8 and Del are DN's `ERASER.PAS`**. nav's shared **`crate::job`**
+  (Python's `job.py`): `Job<Q, R>` -- stop, pause, resume, `wait_while_paused`, one question slot the worker
+  `ask`s and waits on (`POLL`), `take_question` and `PendingQuestion::answer` on the loop, `with_asker` for tests --
+  which `CopyJob` now `Deref`s to beside its progress. **`crate::fileerase`** is the model (`EraseRequest { sources,
+  recursive }`, `EraseQuestion::{NotEmpty, ReadOnly, Failure}`, `EraseReply::{Stop, No, Yes, All}`, `EraseJob`,
+  `run`): every entry counted first for the gauge, a non-empty directory asked about unless recursive, a file the
+  user may not write (`access(W_OK)`) asked about, All silencing both, a link never followed; Python's
+  monkeypatched `os.unlink` and `run` are the thread-local `fileerase::hooks` (`AFTER_UNLINK`, `RUN`, read by
+  `fileerase::runner()` on the loop). nav's `Delete { by_key }` (F8, Del) and `DeleteSingle { by_key }` (Shift+F8,
+  Shift+Del, the cursor's entry, never `..`; `Manager::cursor_entry`) are structs as `GoParent` is; the Del pair
+  sits in `Manager::gray_keys` and steps aside while the command line has text. Markup+Rust **`DeleteDialog`**
+  (*Yes*/*No* relabelled OK/Cancel, *Recursive delete* remembered per thread, focus on Yes; `cut` keeps a name's
+  ends), **`DeleteProgress`** (*Erase*, reading the job on a repeat as `CopyProgress` does) and **`EraseQuery`**
+  (*Confirm*, `kind` `not-empty`/`read-only` ordering the buttons through `slot`; Cancel/Esc stop). The manager's
+  copy watcher became **`watch_job(waker, work, job, make_box, answer)`**, generic over the job's question and
+  reply (the answer an async closure), shared by `copy_files` and `delete_files`, which both end in `forget_done` (untag what went in full, re-read
+  both panels); `StopOnDrop` holds any `Job`.
+  `copy_progress::fit_path` is `fit`'s cut without the box's margin. The golden desktop is Python's again (F8 no
+  longer grey).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -997,7 +1016,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `36cf754ba` "Symlink display target". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `d0f10bf2c` "F8/Del remove file(s)". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1007,7 +1026,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `d0f10bf2c` "F8/Del remove file(s)".
+Next: `f8962bbc3` "Navigator widgets grouped".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
