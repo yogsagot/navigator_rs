@@ -52,8 +52,8 @@ use crate::capabilities::Palette;
 use crate::clipboard;
 use crate::commands::{ApplicationCommands, Binding, Command, KeyTable, parse_key};
 use crate::events::{
-    CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, MouseAction, MouseButton,
-    MouseClickEvent, PasteEvent, ResizeEvent,
+    ClickOutsideEvent, CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, MouseAction,
+    MouseButton, MouseClickEvent, PasteEvent, ResizeEvent,
 };
 use crate::reactive::{arm_wake, flush_effects, set_wake};
 use crate::screen::{ScreenBuffer, render_diff};
@@ -1096,8 +1096,9 @@ fn hover(tree: &Tree, event: &MouseClickEvent) {
 /// underneath, and not the modal either, whose coordinates it is not in.
 ///
 /// Dismissing on an outside click is a *policy*, and belongs to whatever
-/// wants it: it can watch [`Hooks::on_mouse_click`], which still sees every action
-/// before any of this.
+/// widget wants it: a press that misses the modal is offered to the modal
+/// itself as a [`ClickOutsideEvent`], and what it does then is its own
+/// business.
 async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
     // A drag in progress goes to whatever is dragging, wherever the pointer
     // is: see `Tree::capture_mouse`.
@@ -1112,8 +1113,18 @@ async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
     };
     let (offset_x, offset_y) = tree.offset(modal);
     let local = event.translated(-offset_x, -offset_y);
-    if tree.frame(modal).contains(local.mouse().x, local.mouse().y) {
+    let press = local.mouse();
+    if tree.frame(modal).contains(press.x, press.y) {
         tree.dispatch_mouse(modal, &local).await;
+    } else if (event as &dyn std::any::Any).is::<MouseClickEvent>()
+        && press.action == MouseAction::Press
+        && !press.is_wheel()
+    {
+        // Dismissing on an outside click is the modal's policy: offer it
+        // the press, in its own coordinates, and let it decide.
+        let frame = tree.frame(modal);
+        let outside = ClickOutsideEvent::of(press).translated(-frame.x, -frame.y);
+        tree.deliver(modal, &outside).await;
     }
 }
 

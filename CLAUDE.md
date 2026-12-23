@@ -1108,6 +1108,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   read are one key here and two in Python, and `ESC ESC [ A` is Esc, `[`, `A` (crossterm reports the pair before
   the `[`) where Python reads Esc, Up. The pty driver's steps may now be a list of chunks written 15 ms apart (a
   sequence split across reads); its `escesc` mode doubles Esc on the Alt+E group list whole, split and apart.
+- Secondary modals close on a click outside (Python's `4dea889bc`): navkit's **`ClickOutsideEvent`** (a newtype
+  deref'ing to the press, as `DoubleClickEvent` is; `on_click_outside`): a left, middle or right *press* that misses
+  the top modal -- never a wheel, a move, a release or a double click -- is handed to that modal with
+  `Tree::deliver`, in its own coordinates, and navkit dismisses nothing itself. navml's Rust-only **`DropDown`**
+  (`widgets/dialog/drop_down/`; Python's mixin): modal, a shadow, `close_on_outside_click` (on), and
+  `drop_down::close` (moved from `history`, which re-exports it); `DropDown::build` puts the handler on the node.
+  `Calendar` and `TimePicker` embed it as their `base()`; `HistoryList`, whose base is its `ListViewer`, holds one
+  beside it (`drop_down`), since `base()` is one chain. `Dialog` gained the markup property
+  `close_on_outside_click` (off) and an instance handler that runs `Cancel` from the focus, as Esc does; nav's
+  `MkdirDialog` and `ChangeDirDialog` say yes in their markup, and `CompletionList` turns its drop-down's off (it is
+  over the command line, not a dialog). Tests beyond Python's: the time face closes too, and a click past the
+  completion list leaves it open.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1119,7 +1131,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1213dfd7d` "Esc-Esc handling". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `4dea889bc` "Secondary modals closes on click outside". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1129,7 +1141,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `4dea889bc` "Secondary modals closes on click outside".
+Next: `d76efd25b` "File attributes modal checks for changes before asking to close".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

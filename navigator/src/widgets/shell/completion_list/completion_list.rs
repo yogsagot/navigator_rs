@@ -47,8 +47,12 @@ pub struct CompletionList {
 
 impl CompletionList {
     pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
-        tree.insert_building(frame, |tree, id, geometry| CompletionList {
-            base: HistoryList::build(tree, id, geometry, None),
+        tree.insert_building(frame, |tree, id, geometry| {
+            let base = HistoryList::build(tree, id, geometry, None);
+            // Over the command line, not a dialog: a click past it is left
+            // alone, as it was before drop-downs closed on one.
+            base.drop_down.close_on_outside_click.set(false);
+            CompletionList { base }
         })
     }
 

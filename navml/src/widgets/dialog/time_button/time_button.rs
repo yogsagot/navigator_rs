@@ -29,6 +29,7 @@ use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 
 use crate::datetime::{TimeOfDay, format_time, now, parse};
+use crate::widgets::dialog::drop_down::DropDown;
 use crate::widgets::dialog::history::{History, HistoryHandle, Picker, close};
 use crate::widgets::dialog::masked_line::spans;
 
@@ -54,6 +55,8 @@ pub struct TimePicker {
     pub on_pick: Option<PickTime>,
     /// The first digit typed into the column, waiting for its second.
     typed: Option<u32>,
+    /// Modal, its shadow, and closed by a click past it.
+    pub base: DropDown,
 }
 
 impl TimePicker {
@@ -69,10 +72,10 @@ impl TimePicker {
         when: Option<TimeOfDay>,
         seconds: bool,
     ) -> WidgetId {
-        tree.insert_with(frame, move |geometry| {
-            geometry.modal.set(true);
+        tree.insert_building(frame, move |tree, id, geometry| {
             let when = when.unwrap_or_else(now);
             TimePicker {
+                base: DropDown::build(tree, id, geometry),
                 geometry,
                 values: Reactive::new([
                     when.hour,
@@ -242,15 +245,19 @@ impl Widget for TimePicker {
         &["value", "separator", "arrow"]
     }
 
-    fn has_shadow(&self) -> bool {
-        true
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.base)
     }
 
     /// Keep the rectangle the button worked out.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
 
     fn type_names(&self) -> Vec<&'static str> {
-        vec!["TimePicker"]
+        vec!["TimePicker", "DropDown"]
     }
 
     /// A modal face keeps every key: nothing behind it may act.

@@ -28,6 +28,9 @@ use navml::widgets::dialog::tree_view::TreeView;
 #: first is the name every generated `build` takes, the second a Rust keyword.
 ChangeDirDialog(Dialog):
     title: "Choose Directory"
+    #: Also opened from another dialog (Alt+T's MkDir, Copy's Tree), and holds
+    #: nothing a click could lose.
+    close_on_outside_click: true
 
     TreeView:
         id: directory_tree

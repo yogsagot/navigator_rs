@@ -56,6 +56,8 @@ use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 use crate::history::{SharedStore, shared};
 use crate::quick_search::begins_with;
 use crate::widgets::dialog::choice_line::ChoiceLine;
+use crate::widgets::dialog::drop_down::DropDown;
+pub use crate::widgets::dialog::drop_down::close;
 use crate::widgets::dialog::input_line::InputLine;
 use crate::widgets::dialog::list_viewer::{
     Item, ListKey, ListPainter, ListViewer, ListViewerMarkup,
@@ -415,6 +417,9 @@ pub struct HistoryList {
     pub type_to_search: Reactive<bool>,
     /// What has been typed, or `None` while no search is on.
     pub search: Reactive<Option<String>>,
+    /// What it shares with the other drop-downs: modal, and closed by a
+    /// click past it (Python's `DropDown` mixin).
+    pub drop_down: DropDown,
 }
 
 impl HistoryList {
@@ -431,9 +436,10 @@ impl HistoryList {
         geometry: Geometry,
         button: Option<HistoryHandle>,
     ) -> HistoryList {
-        geometry.modal.set(true);
+        let list = ListViewer::build(tree, id, geometry);
         HistoryList {
-            list: ListViewer::build(tree, id, geometry),
+            drop_down: DropDown::build(tree, id, geometry),
+            list,
             button,
             chooser: None,
             type_to_search: Reactive::new(false).named("HistoryList.type_to_search"),
@@ -547,21 +553,9 @@ impl ListPainter for HistoryList {
     }
 }
 
-/// Take list `id` down.  It leaves the arena once the dispatch is over, since
-/// it is the widget whose key is being handled.
-pub fn close(id: WidgetId, tree: &mut Tree) {
-    if let Some(parent) = tree.parent(id) {
-        tree.remove(parent, id);
-    }
-    if let Some(waker) = tree.waker() {
-        waker.call(move |context| context.tree.discard(id));
-    }
-}
-
 impl Widget for HistoryList {
-    /// `THistoryWindow` was a window, and cast a window's shadow.
     fn has_shadow(&self) -> bool {
-        true
+        self.drop_down.has_shadow()
     }
 
     /// Keep the rectangle the button worked out; a cascade must not refit it.
@@ -578,6 +572,7 @@ impl Widget for HistoryList {
     fn type_names(&self) -> Vec<&'static str> {
         let mut names = vec!["HistoryList"];
         names.extend(ListViewerMarkup::TYPE_NAMES);
+        names.extend(self.drop_down.type_names());
         names
     }
 

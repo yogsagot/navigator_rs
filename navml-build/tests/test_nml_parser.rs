@@ -139,7 +139,7 @@ fn the_dialog_is_read_the_way_its_generated_half_was_written() {
         .iter()
         .map(|d| d.name())
         .collect();
-    assert_eq!(declared, ["buttons", "prompt"]);
+    assert_eq!(declared, ["buttons", "prompt", "close_on_outside_click"]);
     let ids: Vec<&str> = document.ids().into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, ["message", "row", "ok", "no", "cancel", "info"]);
 

@@ -31,17 +31,18 @@ use navml::widgets::dialog::static_text::wrapped;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
     Button, Calendar, CheckBoxes, ChoiceField, ChoiceLine, Cluster, Control, DateButton, DateField,
-    Dialog, DockLayout, Field, GridLayout, History, HorizontalLayout, InputLine, Label, Layout,
-    ListViewer, MaskedField, MaskedLine, MenuBar, MenuBox, MenuItem, MenuLine, Modal, ProgressBar,
-    RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, TimeButton, TimeField,
-    TimePicker, Timer, TreeView, VerticalLayout, Window, WindowList, WindowManagerDialog,
+    Dialog, DockLayout, DropDown, Field, GridLayout, History, HorizontalLayout, InputLine, Label,
+    Layout, ListViewer, MaskedField, MaskedLine, MenuBar, MenuBox, MenuItem, MenuLine, Modal,
+    ProgressBar, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu, TimeButton,
+    TimeField, TimePicker, Timer, TreeView, VerticalLayout, Window, WindowList,
+    WindowManagerDialog,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 41] = [
+const WIDGETS: [(&str, Insert); 42] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
@@ -53,6 +54,7 @@ const WIDGETS: [(&str, Insert); 41] = [
     ("dialog/date_button", DateButton::insert),
     ("dialog/date_field", DateField::insert),
     ("dialog/dialog", Dialog::insert),
+    ("dialog/drop_down", DropDown::insert),
     ("dialog/field", Field::insert),
     ("dialog/history", History::insert),
     ("dialog/input_line", InputLine::insert),

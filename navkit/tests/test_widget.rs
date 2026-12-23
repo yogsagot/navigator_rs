@@ -1166,6 +1166,39 @@ fn a_click_outside_a_modal_reaches_nothing() {
 }
 
 #[test]
+fn a_press_outside_a_modal_is_offered_to_the_modal_itself() {
+    use navkit::events::ClickOutsideEvent;
+    let (mut app, root, behind, dialog) = modal_app();
+    let outside = Rc::new(RefCell::new(Vec::new()));
+    let seen = outside.clone();
+    let tree = &mut app.context.tree;
+    tree.set_handler::<ClickOutsideEvent, _>(dialog, move |_, event| {
+        seen.borrow_mut().push((event.x, event.y));
+        navkit::widget::handled(true)
+    });
+    tree.overlay(dialog);
+    // In the modal's own coordinates, which put it beyond its edges; only a
+    // press, never a wheel, a move, a release or a double-click.
+    let with = |button, action| MouseClickEvent {
+        button,
+        action,
+        ..click(2, 8)
+    };
+    for event in [
+        Event::MouseClick(click(2, 8)),
+        Event::MouseClick(with(MouseButton::WheelUp, MouseAction::Press)),
+        Event::MouseClick(with(MouseButton::Left, MouseAction::Release)),
+        Event::MouseClick(with(MouseButton::None, MouseAction::Move)),
+        Event::DoubleClick(DoubleClickEvent(click(2, 8))),
+    ] {
+        awaited(app.handle_now(event));
+    }
+    assert_eq!(*outside.borrow(), [(-8, 5)]);
+    assert!(mice(&app, behind).is_empty() && mice(&app, dialog).is_empty());
+    assert!(mice(&app, root).is_empty());
+}
+
+#[test]
 fn a_click_inside_a_modal_arrives_in_its_own_coordinates() {
     let (mut app, _, behind, dialog) = modal_app();
     app.context.tree.overlay(dialog);

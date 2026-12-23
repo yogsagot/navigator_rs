@@ -34,8 +34,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use navkit::application::{Waker, is_dispatching};
-use navkit::commands::{Binding, Command};
-use navkit::events::{CustomEvent, MouseClickEvent};
+use navkit::commands::{Binding, Command, binding};
+use navkit::events::{ClickOutsideEvent, CustomEvent, MouseClickEvent};
 use navkit::reactive::Reactive;
 use navkit::screen::Surface;
 use navkit::widget::{Geometry, find_mut};
@@ -190,6 +190,20 @@ impl Dialog {
         tree.set_handler::<SelectPrevious, _>(id, |tree, _| {
             tree.focus_next(true);
             handled(true)
+        });
+        // A click past the dialog is its Esc, where the dialog says so: asked
+        // as the Cancel command from where the keyboard is, exactly as the
+        // key asks it, so a dialog that answers Cancel its own way -- or
+        // refuses it -- does the same for the click.
+        let close_on_outside_click = markup.close_on_outside_click;
+        tree.set_handler::<ClickOutsideEvent, _>(id, move |tree, _| {
+            if !close_on_outside_click.get_untracked() {
+                return handled(false);
+            }
+            Box::pin(async move {
+                tree.run_command(&binding(Cancel)).await;
+                true
+            })
         });
         Dialog {
             markup,

@@ -5492,6 +5492,23 @@ fn chdir_run(places: &Path, actions: Vec<Action>) -> Application<Navigator> {
     app
 }
 
+/// Python's `test_the_small_dialogs_say_so_in_their_markup`, with the other
+/// small dialog its markup names.
+#[test]
+fn the_small_dialogs_close_on_a_click_outside() {
+    let (_directory, root) = places();
+    let mut tree = Tree::new();
+    let id = ChangeDirDialog::insert_at(&mut tree, Frame::default(), &root, true);
+    let dialog = tree.find::<navml::widgets::Dialog>(id).unwrap();
+    assert!(dialog.close_on_outside_click.get());
+    let id = MkdirDialog::insert(&mut tree, Frame::default());
+    let dialog = tree.find::<navml::widgets::Dialog>(id).unwrap();
+    assert!(dialog.close_on_outside_click.get());
+    let id = navml::widgets::Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<navml::widgets::Dialog>(id).unwrap();
+    assert!(!dialog.close_on_outside_click.get());
+}
+
 #[test]
 fn the_dialog_is_laid_out_as_ttreedialog_lays_it_out() {
     let (_directory, root) = places();
@@ -7726,6 +7743,27 @@ fn candidates_that_do_not_agree_are_listed() {
     );
     assert_eq!(line_value(&app), "ls beta/");
     assert_eq!(app.context.tree.modal(), None);
+}
+
+/// Beyond Python's: the list is over the command line, not a dialog, so a
+/// click past it leaves it open, where every other drop-down closes.
+#[test]
+fn a_click_outside_the_completion_list_leaves_it_open() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    completing(&app, 3, &["alpha", "beta"]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = typed("ls ");
+    actions.extend([
+        key("tab").into(),
+        press(0, 0, MouseButton::Left).into(),
+        note_list(&seen),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Some(vec!["alpha".to_string(), "beta".to_string()])]
+    );
 }
 
 #[test]

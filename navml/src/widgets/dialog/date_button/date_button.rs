@@ -54,6 +54,7 @@ use crate::datetime::{
     DAY_ABBREVIATIONS, Date, MAX_YEAR, MIN_YEAR, MONTH_NAMES, days_in_month, format_date, parse,
     today,
 };
+use crate::widgets::dialog::drop_down::DropDown;
 use crate::widgets::dialog::history::Chooser;
 use crate::widgets::dialog::history::{History, HistoryHandle, HistoryList, Picker, close};
 use crate::widgets::dialog::list_viewer::Item;
@@ -127,6 +128,8 @@ pub struct Calendar {
     pub section: Reactive<Section>,
     /// What the chosen day goes to, or `None` (Python's button stand-in).
     pub on_pick: Option<PickDay>,
+    /// Modal, its shadow, and closed by a click past it.
+    pub base: DropDown,
 }
 
 impl Calendar {
@@ -143,15 +146,13 @@ impl Calendar {
         on_pick: Option<PickDay>,
         day: Option<Date>,
     ) -> WidgetId {
-        tree.insert_with(frame, move |geometry| {
-            geometry.modal.set(true);
-            Calendar {
-                geometry,
-                day: Reactive::new(day.unwrap_or_else(today)).named("Calendar.day"),
-                first_weekday: Reactive::new(0).named("Calendar.first_weekday"),
-                section: Reactive::new(Section::Days).named("Calendar.section"),
-                on_pick,
-            }
+        tree.insert_building(frame, move |tree, id, geometry| Calendar {
+            base: DropDown::build(tree, id, geometry),
+            geometry,
+            day: Reactive::new(day.unwrap_or_else(today)).named("Calendar.day"),
+            first_weekday: Reactive::new(0).named("Calendar.first_weekday"),
+            section: Reactive::new(Section::Days).named("Calendar.section"),
+            on_pick,
         })
     }
 
@@ -382,16 +383,19 @@ impl Widget for Calendar {
         &["title", "arrow", "weekday", "day"]
     }
 
-    /// A window, as the history list is, and casts a window's shadow.
-    fn has_shadow(&self) -> bool {
-        true
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.base)
     }
 
     /// Keep the rectangle the button worked out; a cascade must not refit it.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
 
     fn type_names(&self) -> Vec<&'static str> {
-        vec!["Calendar"]
+        vec!["Calendar", "DropDown"]
     }
 
     /// A modal calendar keeps every key: nothing behind it may act.

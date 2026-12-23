@@ -97,6 +97,7 @@ pub trait CustomEvent: Any + fmt::Debug {
 impl CustomEvent for KeyEvent {}
 impl CustomEvent for MouseClickEvent {}
 impl CustomEvent for DoubleClickEvent {}
+impl CustomEvent for ClickOutsideEvent {}
 
 impl dyn CustomEvent {
     /// This event as a `T`, if it is one.
@@ -388,6 +389,40 @@ impl DoubleClickEvent {
 }
 
 impl std::ops::Deref for DoubleClickEvent {
+    type Target = MouseClickEvent;
+
+    fn deref(&self) -> &MouseClickEvent {
+        &self.0
+    }
+}
+
+/// A press that landed outside the modal holding the input.
+///
+/// Such a press reaches nothing in the tree -- the widgets under it are out
+/// of reach -- so navkit offers it to the modal itself, in the modal's own
+/// coordinates (which put it beyond its edges), under `on_click_outside`:
+/// [`crate::Tree::deliver`], its instance handler, else its
+/// [`crate::Widget::on_custom_event`].  Delivered for a button press only,
+/// never a wheel, a move, a release or a double-click.  What it *means* is
+/// the modal's: navkit dismisses nothing, and a modal that does not answer
+/// it ignores it as it always did.  Python subclasses `MouseClickEvent`;
+/// here it is a newtype that derefs to the press, as [`DoubleClickEvent`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickOutsideEvent(pub MouseClickEvent);
+
+impl ClickOutsideEvent {
+    /// The same press, re-raised as one that missed the modal.
+    pub fn of(press: &MouseClickEvent) -> ClickOutsideEvent {
+        ClickOutsideEvent(*press)
+    }
+
+    /// The same press, moved: it stays one that missed.
+    pub fn translated(&self, dx: i32, dy: i32) -> ClickOutsideEvent {
+        ClickOutsideEvent(self.0.translated(dx, dy))
+    }
+}
+
+impl std::ops::Deref for ClickOutsideEvent {
     type Target = MouseClickEvent;
 
     fn deref(&self) -> &MouseClickEvent {

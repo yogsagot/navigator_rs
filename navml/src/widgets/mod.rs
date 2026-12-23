@@ -43,6 +43,7 @@ pub use dialog::control::Control;
 pub use dialog::date_button::{Calendar, DateButton};
 pub use dialog::date_field::DateField;
 pub use dialog::dialog::Dialog;
+pub use dialog::drop_down::DropDown;
 pub use dialog::field::Field;
 pub use dialog::history::History;
 pub use dialog::input_line::InputLine;

@@ -27,8 +27,9 @@ pub mod widget;
 pub use application::{AppContext, Application, Hooks, Waker};
 pub use capabilities::TerminalInfo;
 pub use events::{
-    CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, Modifiers, ModifiersEvent,
-    MouseAction, MouseButton, MouseClickEvent, PasteEvent, Posted, ResizeEvent, emitted,
+    ClickOutsideEvent, CustomEvent, DoubleClickEvent, Event, EventType, KeyEvent, Modifiers,
+    ModifiersEvent, MouseAction, MouseButton, MouseClickEvent, PasteEvent, Posted, ResizeEvent,
+    emitted,
 };
 pub use screen::{Cell, Region, ScreenBuffer, Surface, View};
 pub use style::{Color, DEFAULT_STYLE, Style};

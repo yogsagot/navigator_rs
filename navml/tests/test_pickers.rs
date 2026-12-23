@@ -868,3 +868,124 @@ fn home_and_end_in_the_month_list_go_to_january_and_december() {
         date(2026, 1, 15)
     );
 }
+
+// -- a click outside --------------------------------------------------------------
+
+/// The dialog the date field's line is in.
+fn dialog_of(on: &Picking) -> WidgetId {
+    let mut id = on.date_line();
+    while on.tree().get::<Dialog>(id).is_none() {
+        id = on.tree().parent(id).unwrap();
+    }
+    id
+}
+
+/// Where `id`'s own `x`, `y` are on the screen.
+fn on_screen(tree: &Tree, id: WidgetId, x: i32, y: i32) -> (i32, i32) {
+    let (offset_x, offset_y) = tree.offset(id);
+    let frame = tree.frame(id);
+    (offset_x + frame.x + x, offset_y + frame.y + y)
+}
+
+#[test]
+fn a_click_outside_the_calendar_closes_it_and_leaves_the_dialog() {
+    let mut on = dropped_calendar();
+    let line = on.date_line();
+    let dialog = dialog_of(&on);
+    on.press([key("pagedown")]);
+    // Inside the dialog, past the calendar.
+    let width = on.tree().frame(dialog).width;
+    let (x, y) = on_screen(on.tree(), dialog, width - 3, 1);
+    on.handle([click(x, y, MouseButton::Left)]);
+    assert_eq!(on.modal(), dialog);
+    assert_eq!(on.line_value(line), "15-10-2026");
+    // Outside everything: the dialog is the outermost and stays.
+    on.handle([click(0, 0, MouseButton::Left)]);
+    assert_eq!(on.modal(), dialog);
+}
+
+#[test]
+fn a_click_outside_a_list_over_the_calendar_closes_only_the_list() {
+    let mut on = dropped_calendar();
+    let calendar = on.modal();
+    on.press([typed('m')]);
+    assert!(on.modal_is::<HistoryList>());
+    on.handle([click(0, 0, MouseButton::Left)]);
+    assert_eq!(on.modal(), calendar);
+}
+
+#[test]
+fn the_wheel_and_a_release_outside_dismiss_nothing() {
+    let mut on = dropped_calendar();
+    let calendar = on.modal();
+    on.handle([
+        click(0, 0, MouseButton::WheelUp),
+        Event::MouseClick(MouseClickEvent {
+            x: 0,
+            y: 0,
+            button: MouseButton::Left,
+            action: MouseAction::Release,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }),
+    ]);
+    assert_eq!(on.modal(), calendar);
+}
+
+/// Beyond Python's: the face is a drop-down too.
+#[test]
+fn a_click_outside_the_time_face_closes_it() {
+    let mut on = Picking::new(12);
+    let clock = on.time_line();
+    on.app.context.tree.focus(clock);
+    on.press([alt("down")]);
+    assert!(on.modal_is::<TimePicker>());
+    on.handle([click(0, 0, MouseButton::Left)]);
+    assert!(on.modal_is::<Dialog>());
+}
+
+#[test]
+fn a_dialog_cancels_on_a_click_outside_only_where_it_says_so() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(80, 24));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Container, Frame::default());
+    let outer = Dialog::insert(tree, Frame::default());
+    let inner = Dialog::insert(tree, Frame::default());
+    {
+        let dialog = tree.get::<Dialog>(outer).unwrap();
+        dialog.modal_width.set(50);
+        dialog.modal_height.set(14);
+        let dialog = tree.get::<Dialog>(inner).unwrap();
+        dialog.modal_width.set(20);
+        dialog.modal_height.set(6);
+        dialog.close_on_outside_click.set(true);
+    }
+    app.set_root(Some(root));
+    settle();
+    app.context.tree.overlay(outer);
+    app.context.tree.overlay(inner);
+    settle();
+    awaited(app.handle_now(click(0, 0, MouseButton::Left)));
+    settle();
+    let tree = &app.context.tree;
+    assert_eq!(tree.modal(), Some(outer));
+    assert!(tree.get::<Dialog>(inner).unwrap().result.get().is_cancel());
+    assert!(!tree.is_mounted(inner));
+    awaited(app.handle_now(click(0, 0, MouseButton::Left)));
+    settle();
+    assert_eq!(app.context.tree.modal(), Some(outer));
+}
+
+#[test]
+fn a_dialog_does_not_close_on_a_click_outside_by_default() {
+    let mut tree = Tree::new();
+    let dialog = Dialog::insert(&mut tree, Frame::default());
+    assert!(
+        !tree
+            .get::<Dialog>(dialog)
+            .unwrap()
+            .close_on_outside_click
+            .get()
+    );
+}

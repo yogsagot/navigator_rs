@@ -20,6 +20,7 @@ pub mod date_button;
 pub mod date_field;
 #[allow(clippy::module_inception)]
 pub mod dialog;
+pub mod drop_down;
 pub mod field;
 pub mod history;
 pub mod input_line;
