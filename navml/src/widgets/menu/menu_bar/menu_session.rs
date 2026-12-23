@@ -24,9 +24,8 @@
 //! handlers run.
 
 use navkit::events::{KeyEvent, MouseAction, MouseButton, MouseClickEvent};
-use navkit::style::{Color, DEFAULT_STYLE};
 use navkit::widget::Geometry;
-use navkit::{Frame, Handled, Style, Surface, Tree, Widget, WidgetId};
+use navkit::{Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::widgets::dialog::control::parse_shortcut;
 use crate::widgets::menu::menu_bar::menu_bar::{BarState, MenuBar};
@@ -34,14 +33,8 @@ use crate::widgets::menu::menu_box::MenuBox;
 use crate::widgets::menu::menu_item::MenuItem;
 use crate::widgets::menu::sub_menu::{Entry, entries, kind_of, text_of};
 
-/// Turbo Vision's `ShadowAttr`: dark grey on black, over whatever character
-/// was there.  A constant in the original too, rather than a palette slot,
-/// so DOS Navigator's Colors dialog never offered it.
-pub const SHADOW: Style = Style {
-    fg: Some(Color::Indexed(8)),
-    bg: Some(Color::Indexed(0)),
-    ..DEFAULT_STYLE
-};
+/// Re-exported: what a menu box casts, which tests read here.
+pub use navkit::style::SHADOW;
 
 /// What an open menu knows: its bar, and the widget that had the keyboard.
 #[derive(Debug, Clone, Copy)]
@@ -390,46 +383,6 @@ impl Widget for MenuSession {
     ) -> Handled<'a> {
         let session = self.session;
         Box::pin(session.click(tree, id, event))
-    }
-
-    /// Each box over its own shadow, the boxes in the order they opened.
-    ///
-    /// Not every shadow first and the boxes after, which would let a parent
-    /// box paint over the shadow of the box nested in it.  Turbo Vision drew
-    /// a view's shadow as part of drawing that view, so a nested box shades
-    /// its parent; a shadow laid down just before its box is the same order.
-    ///
-    /// Two columns down the right and one row along the bottom, offset by
-    /// one row and two columns, as Turbo Vision's `sfShadow` falls, over
-    /// whatever is already on the screen beneath it.
-    fn render_before_child(
-        &self,
-        _id: WidgetId,
-        tree: &Tree,
-        child: WidgetId,
-        surface: &mut dyn Surface,
-    ) {
-        if tree.get::<MenuBox>(child).is_none() {
-            return;
-        }
-        let frame = tree.frame(child);
-        let mut cells: Vec<(i32, i32)> = (1..=frame.height)
-            .flat_map(|y| {
-                [
-                    (frame.x + frame.width, frame.y + y),
-                    (frame.x + frame.width + 1, frame.y + y),
-                ]
-            })
-            .collect();
-        cells.extend((2..frame.width).map(|x| (frame.x + x, frame.y + frame.height)));
-        for (x, y) in cells {
-            if 0 <= x && x < surface.width() && 0 <= y && y < surface.height() {
-                let cell = surface.get(x, y);
-                if let Some(char) = cell.text.chars().next() {
-                    surface.set_cell(x, y, char, SHADOW);
-                }
-            }
-        }
     }
 }
 

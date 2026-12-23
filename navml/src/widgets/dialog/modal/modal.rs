@@ -222,6 +222,11 @@ impl Modal {
 }
 
 impl Widget for Modal {
+    /// Turbo Vision's shadow, laid after the dim so it is at full strength.
+    fn has_shadow(&self) -> bool {
+        true
+    }
+
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
         Component::layout(&self.markup, width, height);
     }

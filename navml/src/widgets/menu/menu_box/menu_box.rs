@@ -154,6 +154,11 @@ impl MenuBox {
 }
 
 impl Widget for MenuBox {
+    /// A dropped box casts Turbo Vision's shadow, as every menu box did.
+    fn has_shadow(&self) -> bool {
+        true
+    }
+
     /// An entry's row and its marked letter.  Both take `:selected` and
     /// `:disabled`, which are the four combinations the Colors dialog's
     /// *Menus* group has a slot for.

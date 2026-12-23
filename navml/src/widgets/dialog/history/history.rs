@@ -325,6 +325,11 @@ pub fn close(id: WidgetId, tree: &mut Tree) {
 }
 
 impl Widget for HistoryList {
+    /// `THistoryWindow` was a window, and cast a window's shadow.
+    fn has_shadow(&self) -> bool {
+        true
+    }
+
     /// Keep the rectangle the button worked out; a cascade must not refit it.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
 

@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use navkit::events::{CustomEvent, DoubleClickEvent, Event, MouseAction, MouseButton};
 use navkit::reactive::flush_effects;
-use navkit::style::{Color, DEFAULT_STYLE};
+use navkit::style::{Color, DEFAULT_STYLE, SHADOW};
 use navkit::stylesheet::parse;
 use navkit::testing::{Action, FakeTerminal, NoHooks, RecordingWidget, awaited, run_app};
 use navkit::{
@@ -1368,6 +1368,114 @@ fn a_closed_modal_leaves_nothing_dimmed() {
     assert!(is_dim(&painted(&tree, root), 0, 0));
     tree.remove(root, dialog);
     assert!(!is_dim(&painted(&tree, root), 0, 0));
+}
+
+// -- shadows ------------------------------------------------------------------
+
+/// A [`Filled`] that casts a shadow.
+struct Shaded;
+
+impl Widget for Shaded {
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        Filled.render(frame, surface);
+    }
+
+    fn has_shadow(&self) -> bool {
+        true
+    }
+}
+
+fn shaded_cells(x: i32, y: i32, width: i32, height: i32) -> Vec<(i32, i32)> {
+    let mut cells: Vec<(i32, i32)> = (1..=height)
+        .flat_map(|row| [(x + width, y + row), (x + width + 1, y + row)])
+        .collect();
+    cells.extend((2..width).map(|column| (x + column, y + height)));
+    cells
+}
+
+/// `buffer`'s cell at `x`, `y` as its character and its style.
+fn cell_at(buffer: &ScreenBuffer, x: i32, y: i32) -> (String, Style) {
+    let cell = buffer.get(x, y);
+    (cell.text.to_string(), cell.style)
+}
+
+#[test]
+fn a_shadow_falls_two_columns_right_and_one_row_down() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Filled, frame(0, 0, 12, 8));
+    let shaded = tree.insert_child(root, Shaded, frame(2, 1, 5, 3));
+    tree.geometry(shaded)
+        .inline_style
+        .set(Declarations::parse("fg: 4").unwrap());
+    let mut buffer = ScreenBuffer::new(12, 8, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    let expected = shaded_cells(2, 1, 5, 3);
+    for y in 0..8 {
+        for x in 0..12 {
+            if (2..7).contains(&x) && (1..4).contains(&y) {
+                continue; // the widget itself
+            }
+            let (char, style) = cell_at(&buffer, x, y);
+            // The character beneath is kept; only its colours change.
+            assert_eq!(char, "x");
+            assert_eq!(style == SHADOW, expected.contains(&(x, y)), "{x},{y}");
+        }
+    }
+}
+
+#[test]
+fn a_shadow_is_clipped_by_the_parent() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Filled, frame(0, 0, 6, 4));
+    tree.insert_child(root, Shaded, frame(3, 1, 3, 3));
+    let mut buffer = ScreenBuffer::new(8, 6, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    assert_eq!(cell_at(&buffer, 6, 2), (" ".to_string(), DEFAULT_STYLE));
+    assert_eq!(cell_at(&buffer, 4, 4), (" ".to_string(), DEFAULT_STYLE));
+}
+
+#[test]
+fn a_later_sibling_shades_an_earlier_one_and_not_the_reverse() {
+    let mut tree = Tree::new();
+    let root = tree.insert(Filled, frame(0, 0, 20, 10));
+    let lower = tree.insert_child(root, Shaded, frame(0, 0, 6, 4));
+    let upper = tree.insert_child(root, Shaded, frame(3, 2, 6, 4));
+    let mut buffer = ScreenBuffer::new(20, 10, DEFAULT_STYLE);
+    tree.render_tree(root, &mut buffer);
+    assert!(tree.frame(lower).contains(5, 3) && tree.frame(upper).contains(5, 3));
+    // Lower's shadow would fall on (6, 3), under upper: upper covers it.
+    assert_ne!(buffer.get(6, 3).style, SHADOW);
+    // Upper's shadow falls on lower's bottom-right corner region outside upper.
+    assert_eq!(cell_at(&buffer, 9, 3), ("x".to_string(), SHADOW));
+}
+
+#[test]
+fn a_modal_shadow_is_laid_over_the_dim_at_full_strength() {
+    let (mut tree, root, dialog) = dimming_tree(true);
+    tree.set_shadow(dialog, true);
+    // Bound, or overlay() lays the dialog out over the whole screen.
+    let geometry = tree.geometry(dialog);
+    geometry.width.bind(|| 20);
+    geometry.height.bind(|| 4);
+    tree.overlay(dialog);
+    let buffer = painted(&tree, root);
+    for (x, y) in shaded_cells(10, 3, 20, 4) {
+        assert_eq!(cell_at(&buffer, x, y), ("x".to_string(), SHADOW), "{x},{y}");
+    }
+    assert!(is_dim(&buffer, 0, 0));
+    assert!(is_dim(&buffer, 10, 7)); // the bottom row starts two in
+}
+
+/// A shadow is a fact about the kind of widget, read at insert down its
+/// bases, as `edits_text` is; [`Tree::set_shadow`] changes one widget's.
+#[test]
+fn a_shadow_is_declared_by_the_widget_and_set_per_instance() {
+    let mut tree = Tree::new();
+    let shaded = tree.insert(Shaded, frame(0, 0, 4, 2));
+    let plain = tree.insert(Filled, frame(0, 0, 4, 2));
+    assert!(tree.has_shadow(shaded) && !tree.has_shadow(plain));
+    tree.set_shadow(shaded, false);
+    assert!(!tree.has_shadow(shaded));
 }
 
 /// Python's `Application(dim_modal=...)`: the application's option, kept on

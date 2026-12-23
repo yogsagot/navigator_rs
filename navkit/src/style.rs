@@ -175,4 +175,14 @@ pub const DEFAULT_STYLE: Style = Style {
     terminal_palette: false,
 };
 
+/// Turbo Vision's `ShadowAttr`: dark grey on black, over whatever character
+/// was there -- what a widget whose [`crate::Widget::has_shadow`] says so
+/// casts.  A constant in the original too, rather than a palette slot, so
+/// DOS Navigator's Colors dialog never offered it.
+pub const SHADOW: Style = Style {
+    fg: Some(DARK_GRAY),
+    bg: Some(BLACK),
+    ..DEFAULT_STYLE
+};
+
 pub const RESET_SGR: &str = "\x1b[0m";

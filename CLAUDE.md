@@ -814,6 +814,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   its release. The sheet's `Button:default` rules became `:am_default`, and the caption repeats the button's four
   rules (`Button StaticText`, ...). The pty driver's `dialog` mode presses, drags off and back onto, and releases
   off a button, and sends a legacy and a kitty Space (after a bare Shift, for the reason above).
+- Shadows (Python's `5cf49aa12`): **Turbo Vision's drop shadow is navkit's** -- `Widget::has_shadow()` (Python's
+  `shadow` class attribute; read down `base()` at insert as `edits_text` is, kept on the node, `Tree::has_shadow`;
+  `Tree::set_shadow(id, ..)` is Python's per-instance assignment), painted by `Tree::render_tree` into the *parent's*
+  surface just before the widget and after a modal's dim, so the parent clips it, a later sibling covers it and a
+  dialog's own is at full strength: `style::SHADOW` (dark grey on black, moved from navml's menu session, which
+  re-exports it) over the characters two columns down the right and one row along the bottom from two in. On for
+  `Window` (so `Manager`, clipped away while zoomed), `Modal` (so every `Dialog`), `MenuBox` and `HistoryList` (so
+  nav's `CompletionList`, which embeds it, as Python's subclass inherits it). `MenuSession`'s
+  `render_before_child` shadow is gone; navkit keeps the hook. The modal's dim now restyles through the parent's
+  surface, which a view forwards to the whole screen as before.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -825,14 +835,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `306c06e5a` "Button design". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `5cf49aa12` "Shadows". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
 `1e6a8fdcd` "readme" touch only docs. `cba790e83` "Screenshot" is skipped, as `1da32abfb` was: it changes only the
 screenshot tool and its docs.) `f43ce4387` "Tests fix" only brought Python's tests up to the Edit window step's `no` button and the key bar's
 Edit, which the Rust tests already had but for the parser test's "the other three" handlers. `306c06e5a` "Button
-design" only swaps the button's markers. Next: `5cf49aa12` "Shadows".
+design" only swaps the button's markers. Next: `d5a6dcc0b` "Panel display mode".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

@@ -779,6 +779,12 @@ impl Window {
 }
 
 impl Widget for Window {
+    /// A window casts Turbo Vision's shadow (`sfShadow`), framed or not.
+    /// Zoomed, it falls outside the desktop and is clipped away.
+    fn has_shadow(&self) -> bool {
+        true
+    }
+
     /// [`Shape::fit`]: clamped into the desktop, or filling it when zoomed.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, width: i32, height: i32) {
         self.shape().fit(width, height);

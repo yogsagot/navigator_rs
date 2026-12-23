@@ -51,7 +51,7 @@ use crate::glyphs::{
 };
 use crate::reactive::{Computed, Effect, Reactive, effect, revision};
 use crate::screen::Surface;
-use crate::style::{DEFAULT_STYLE, Style};
+use crate::style::{DEFAULT_STYLE, SHADOW, Style};
 use crate::stylesheet::{
     Declarations, PartRequest, STYLE_FIELDS, Stylable, StyleProperty, Stylesheet, Value, parts_of,
 };
@@ -325,6 +325,28 @@ impl Stylable for Geometry {
 
 /// Whether the widget whose `x` cell is `own` is `start` or one of its
 /// ancestors -- read reactively, so a reparenting re-answers it.
+/// The shadow of a widget at `frame`, into its parent's `surface`, over what
+/// is there.
+///
+/// Part of painting the widget itself, as Turbo Vision drew it: a sibling
+/// painted later covers it, one painted earlier is shaded by it.  Laid after
+/// a modal's dim, so a dialog's own shadow is at full strength.  A wide
+/// character's empty continuation cell is left alone, and so is anything
+/// outside the surface, which a view clips.
+fn paint_shadow(frame: &Frame, surface: &mut dyn Surface) {
+    let (x0, y0, width, height) = (frame.x, frame.y, frame.width, frame.height);
+    let right = (1..=height).flat_map(|y| [(x0 + width, y0 + y), (x0 + width + 1, y0 + y)]);
+    let bottom = (2..width).map(|x| (x0 + x, y0 + height));
+    for (x, y) in right.chain(bottom) {
+        if x < 0 || y < 0 || x >= surface.width() || y >= surface.height() {
+            continue;
+        }
+        if let Some(char) = surface.get(x, y).text.chars().next() {
+            surface.set_cell(x, y, char, SHADOW);
+        }
+    }
+}
+
 fn holds(own: Reactive<i32>, start: Option<Geometry>) -> bool {
     let mut current = start;
     while let Some(geometry) = current {
@@ -932,6 +954,19 @@ pub trait Widget: Any {
         true
     }
 
+    /// Whether this widget casts Turbo Vision's drop shadow (`sfShadow`):
+    /// two columns down its right and one row along its bottom, offset one
+    /// row and two columns, painted [`crate::style::SHADOW`] over whatever is
+    /// already there.  Painted by [`Tree::render_tree`] into the *parent's*
+    /// surface, since it lies outside the widget, so the parent clips it.
+    /// Python's `shadow` class attribute: read once, when the widget is
+    /// inserted, and true if any of its [`Widget::base`]s says so;
+    /// [`Tree::set_shadow`] changes one widget's, as Python's instance
+    /// assignment does.
+    fn has_shadow(&self) -> bool {
+        false
+    }
+
     /// Paint on this widget's surface just before `child` is painted, over
     /// whatever the children before it left there.
     ///
@@ -1333,6 +1368,9 @@ struct Node {
     handles: Rc<BTreeSet<TypeId>>,
     /// What [`Widget::edits_text`] said of it, down its bases.
     edits_text: bool,
+    /// What [`Widget::has_shadow`] said of it, down its bases, or what
+    /// [`Tree::set_shadow`] said since.
+    has_shadow: bool,
 }
 
 impl Node {
@@ -1348,6 +1386,7 @@ impl Node {
             keys: Rc::default(),
             handles: Rc::default(),
             edits_text: false,
+            has_shadow: false,
         }
     }
 
@@ -1363,8 +1402,10 @@ impl Node {
         );
         let mut level = Some(widget);
         self.edits_text = false;
+        self.has_shadow = false;
         while let Some(widget) = level {
             self.edits_text |= widget.edits_text();
+            self.has_shadow |= widget.has_shadow();
             level = widget.base();
         }
     }
@@ -2112,7 +2153,6 @@ impl Tree {
         if !frame.visible {
             return;
         }
-        let mut own = surface.view(frame.x, frame.y, frame.width, frame.height);
         if self.is_dim_modal
             && self.modal() == Some(id)
             && node
@@ -2120,8 +2160,13 @@ impl Tree {
                 .as_ref()
                 .is_none_or(|widget| widget.dims_beneath())
         {
-            own.restyle_whole(&mut |style| Style { dim: true, ..style });
+            // The whole screen, whichever view it is asked through.
+            surface.restyle_whole(&mut |style| Style { dim: true, ..style });
         }
+        if node.has_shadow {
+            paint_shadow(&frame, surface);
+        }
+        let mut own = surface.view(frame.x, frame.y, frame.width, frame.height);
         if let Some(widget) = &node.behaviour {
             widget.render_in_tree(id, self, &frame, &mut own);
         }
@@ -2506,6 +2551,21 @@ impl Tree {
     /// answers while the widget is out of the tree running a handler.
     pub fn edits_text(&self, id: WidgetId) -> bool {
         self.nodes.get(id).is_some_and(|node| node.edits_text)
+    }
+
+    /// Whether `id` casts a shadow: what its [`Widget::has_shadow`] said at
+    /// insert, unless [`Tree::set_shadow`] said otherwise since.
+    pub fn has_shadow(&self, id: WidgetId) -> bool {
+        self.nodes.get(id).is_some_and(|node| node.has_shadow)
+    }
+
+    /// Make `id` cast a shadow, or not -- Python's `widget.shadow = True`
+    /// on one instance.  Repaints.
+    pub fn set_shadow(&mut self, id: WidgetId, has_shadow: bool) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.has_shadow = has_shadow;
+            self.invalidate();
+        }
     }
 
     /// Mount this subtree, then let the tree settle the focus.

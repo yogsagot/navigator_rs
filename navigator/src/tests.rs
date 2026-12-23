@@ -3107,6 +3107,42 @@ fn a_nested_menu_shades_the_box_it_opened_from() {
     assert_eq!(buffer.get(x, y).style, SHADOW);
 }
 
+/// Two columns down the right, one row along the bottom starting two in --
+/// and the file manager, zoomed, casts one that the desktop clips away.
+#[test]
+fn a_dialog_and_a_window_cast_turbo_visions_shadow() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let look = Action::call(move |context| {
+        let tree = &context.tree;
+        let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+        tree.render_tree(tree.root().expect("a root"), &mut buffer);
+        let d = tree.frame(tree.modal().expect("the dialog is open"));
+        let style = |x, y| buffer.get(x, y).style;
+        let right = (0..2).all(|dx| style(d.x + d.width + dx, d.y + 1) == SHADOW);
+        let bottom = [
+            style(d.x + 1, d.y + d.height),
+            style(d.x + 2, d.y + d.height),
+        ];
+        record
+            .lock()
+            .unwrap()
+            .push((right, bottom[0] != SHADOW, bottom[1] == SHADOW));
+    });
+    let actions = vec![key("f7").into(), Action::call(|_| {}), look];
+    run_app(&mut app, actions).unwrap_or(());
+    assert_eq!(*seen.lock().unwrap(), [(true, true, true)]);
+    let tree = &app.context.tree;
+    let manager = managers(tree)[0];
+    assert!(tree.has_shadow(manager));
+    let window = tree
+        .find::<navml::widgets::window::Window>(manager)
+        .unwrap();
+    assert!(window.zoomed.get());
+}
+
 #[test]
 fn every_menu_has_an_id_a_plugin_can_reach_it_by() {
     let (_directory, root) = fixture();
