@@ -20,7 +20,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use navkit::events::{CustomEvent, EventType, KeyEvent, MouseButton, MouseClickEvent};
+use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::glyphs;
 use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD};
 use navkit::reactive::{Computed, Reactive};
@@ -433,6 +433,18 @@ fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<Stri
     (entries, error)
 }
 
+/// Whether `name` begins with `pattern`, `*` standing for any run of
+/// characters and `?` for any one: Midnight Commander's quick search, as
+/// Python's `re.match` of the translated pattern reads it.
+fn begins_with(name: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => true,
+        Some('*') => (0..=name.len()).any(|skip| begins_with(&name[skip..], &pattern[1..])),
+        Some('?') => !name.is_empty() && begins_with(&name[1..], &pattern[1..]),
+        Some(&literal) => name.first() == Some(&literal) && begins_with(&name[1..], &pattern[1..]),
+    }
+}
+
 /// `number` with a comma between each group of three digits: Python's
 /// `f"{number:,}"`.
 fn grouped(number: u64) -> String {
@@ -492,6 +504,14 @@ pub struct Panel {
     /// across a re-read of the same directory, less the names that went,
     /// and cleared by a change of directory.
     pub marked: Reactive<Marked>,
+    /// What Ctrl+S's quick search has typed so far, or `None` when the panel
+    /// is not searching -- `Some("")` is searching with nothing typed yet.
+    /// Every character kept names at least one entry: one that would name
+    /// none is refused, as Midnight Commander refuses it.
+    pub quick_search: Reactive<Option<String>>,
+    /// Whether the quick search runs: what [`Widget::edits_text_now`] hands
+    /// the tree, so the command line's Enter, Home, End and Tab step aside.
+    searching: Computed<bool>,
     /// The directory the last rescan read, which tells a re-read (keep the
     /// tags) from a move (drop them).
     listed: Rc<RefCell<Option<PathBuf>>>,
@@ -577,6 +597,8 @@ impl Panel {
             });
             rows.get() * (whole.max(1) as i32)
         });
+        let quick_search: Reactive<Option<String>> =
+            Reactive::new(None).named("Panel.quick_search");
         Panel {
             base,
             path: Reactive::new(path).named("Panel.path"),
@@ -590,6 +612,9 @@ impl Panel {
             detail_columns: detail,
             list_columns: listed,
             marked: Reactive::new(Marked::new()).named("Panel.marked"),
+            quick_search,
+            searching: Computed::new(move || quick_search.with(Option::is_some))
+                .named("Panel.searching"),
             listed: Rc::new(RefCell::new(None)),
             return_to: Rc::new(RefCell::new(None)),
             keep: Rc::new(RefCell::new(None)),
@@ -601,7 +626,7 @@ impl Panel {
     /// Re-read the directory, whenever the path or the token changes.
     fn rescan(&self) -> impl Fn() + 'static {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
-        let show_hidden = self.show_hidden;
+        let (show_hidden, quick_search) = (self.show_hidden, self.quick_search);
         let (keep, listed, marked) = (self.keep.clone(), self.listed.clone(), self.marked);
         let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
         move || {
@@ -614,6 +639,7 @@ impl Panel {
             let mut tags = marked.get_untracked();
             if listed.borrow().as_ref() != Some(&here) {
                 tags.clear();
+                quick_search.set(None);
             } else if !tags.is_empty() {
                 tags.retain(|name| listing.iter().any(|entry| &entry.name == name));
             }
@@ -880,6 +906,73 @@ impl Panel {
         }
     }
 
+    // -- quick search -------------------------------------------------------
+
+    /// What the footer says before what the search has typed.
+    pub const SEARCH_LABEL: &'static str = " Search: ";
+
+    /// Ctrl+S: start searching, with nothing typed yet.
+    pub fn start_quick_search(&self) {
+        if self.quick_search.get_untracked().is_none() {
+            self.quick_search.set(Some(String::new()));
+        }
+    }
+
+    /// The first entry from `start` on, wrapping, whose name `text` begins.
+    ///
+    /// Case folded, and `*` and `?` are wildcards, as they are in Midnight
+    /// Commander's; everything else is literal.  `..` is never found: it is
+    /// not a name anybody searches for.  Python compiles a regular
+    /// expression; no allowed crate has one, and a prefix with two
+    /// wildcards is a few lines by hand.
+    fn find(&self, text: &str, start: usize) -> Option<usize> {
+        let pattern: Vec<char> = text.to_lowercase().chars().collect();
+        let names: Vec<String> = self.entries().into_iter().map(|entry| entry.name).collect();
+        (0..names.len())
+            .map(|step| (start + step) % names.len())
+            .find(|&index| {
+                let name = &names[index];
+                name != ".."
+                    && begins_with(&name.to_lowercase().chars().collect::<Vec<_>>(), &pattern)
+            })
+    }
+
+    /// A key while searching: true if the search took it.
+    ///
+    /// Enter and Esc end the search where it stands.  Any other key that is
+    /// not the search's ends it too and is declined, so it goes on to do
+    /// what it always does -- Down moves, F3 views.
+    fn search_key(&self, event: &KeyEvent) -> bool {
+        let text = self.quick_search.get_untracked().unwrap_or_default();
+        let cursor = self.cursor.get_untracked().max(0) as usize;
+        if event.is_printable()
+            && let Some(char) = event.char
+        {
+            let typed = format!("{text}{char}");
+            if let Some(found) = self.find(&typed, cursor) {
+                self.cursor.set(found as i32);
+                self.quick_search.set(Some(typed));
+            }
+            return true;
+        }
+        if event.matches(&["backspace"]) {
+            let mut shorter = text;
+            shorter.pop();
+            self.quick_search.set(Some(shorter));
+            return true;
+        }
+        if event.matches(&["ctrl+s"]) {
+            if !text.is_empty()
+                && let Some(found) = self.find(&text, cursor + 1)
+            {
+                self.cursor.set(found as i32);
+            }
+            return true;
+        }
+        self.quick_search.set(None);
+        event.matches(&["enter", "escape"])
+    }
+
     /// In the list mode Left and Right move a column, as DN's `kbLeft` and
     /// `kbRight` did.  Otherwise they are declined, and reach the command
     /// line.
@@ -1019,7 +1112,12 @@ impl Panel {
 
     /// The selected name, or an item count when there is nothing to name --
     /// or, with entries tagged, how much they hold.
+    ///
+    /// While searching, what the search has typed instead.
     pub fn footer_text(&self) -> String {
+        if let Some(text) = self.quick_search.get() {
+            return format!("{}{text} ", Panel::SEARCH_LABEL);
+        }
         let marked = self.marked_entries();
         let summary = if !marked.is_empty() {
             // DN's info line: `dlBytesIn` and `dlSelectedFiles`.
@@ -1246,6 +1344,31 @@ impl Widget for Panel {
         tree.effect(id, self.rescan()).named("Panel.rescan");
         self.base.declare_clamp(id, tree);
         tree.effect(id, self.follow()).named("Panel.follow_cursor");
+        // The search ends when the keyboard leaves the panel.
+        let (geometry, quick_search) = (self.geometry, self.quick_search);
+        tree.effect(id, move || {
+            if !geometry.focus_within.get() && quick_search.get_untracked().is_some() {
+                quick_search.set(None);
+            }
+        })
+        .named("Panel.end_search_unfocused");
+    }
+
+    fn edits_text_now(&self) -> Option<Computed<bool>> {
+        Some(self.searching)
+    }
+
+    /// While searching, the caret after what has been typed, on the footer.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        let text = self.quick_search.get()?;
+        if !self.base.framed.get() {
+            return None;
+        }
+        let width = self.geometry.width.get();
+        let x = ListViewer::label_x(width, &self.footer_text())
+            + char_count(Panel::SEARCH_LABEL)
+            + char_count(&text);
+        Some((x.min(width - 2), self.geometry.height.get() - 1))
     }
 
     /// Enter on an executable, going up to whoever runs commands.
@@ -1260,6 +1383,12 @@ impl Widget for Panel {
         event: &'a KeyEvent,
     ) -> Handled<'a> {
         Box::pin(async move {
+            if self.quick_search.get_untracked().is_some()
+                && !self.geometry.inert.get()
+                && self.search_key(event)
+            {
+                return true;
+            }
             if self.column_key(event) {
                 return true;
             }
@@ -1274,6 +1403,9 @@ impl Widget for Panel {
         tree: &'a mut Tree,
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
+        if event.action == MouseAction::Press && !event.is_wheel() {
+            self.quick_search.set(None);
+        }
         handled(self.base.take_press_with(id, tree, event, self))
     }
 

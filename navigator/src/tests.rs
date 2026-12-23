@@ -1275,6 +1275,194 @@ fn ctrl_h_changes_only_the_active_panel() {
     assert!(names(right(&app)).contains(&".hidden".to_string()));
 }
 
+// -- quick search (Ctrl+S) ----------------------------------------------------
+
+/// `text` typed one key at a time, a capital with Shift: Python's `keys`.
+fn cased(text: &str) -> Vec<Action> {
+    text.chars()
+        .map(|char| {
+            KeyEvent {
+                char: Some(char),
+                shift: char.is_uppercase(),
+                ..key(&char.to_lowercase().to_string())
+            }
+            .into()
+        })
+        .collect()
+}
+
+/// Ctrl+S, then `actions`.
+fn searching(root: &Path, actions: Vec<Action>) -> Application<Navigator> {
+    let mut app = navigator(root);
+    let mut all = vec![ctrl("s").into()];
+    all.extend(actions);
+    run_app(&mut app, all).unwrap();
+    app
+}
+
+/// Record the left panel's selected name.
+fn note_selected(seen: &Arc<Mutex<Vec<String>>>) -> Action {
+    let probe = seen.clone();
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let left = tree.get::<Manager>(shell.manager).unwrap().left;
+        let panel = tree.get::<Panel>(left).unwrap();
+        probe.lock().unwrap().push(selected(panel));
+    })
+}
+
+#[test]
+fn ctrl_s_jumps_to_the_first_name_the_typing_begins() {
+    let (_directory, root) = fixture();
+    let app = searching(&root, cased("T"));
+    let panel = left(&app);
+    assert_eq!(selected(panel), "two.txt");
+    assert_eq!(panel.quick_search.get(), Some("T".to_string()));
+    // Typed into the search, not onto the command line.
+    assert_eq!(command_line(&app).value(), "");
+}
+
+#[test]
+fn a_character_that_names_nothing_is_refused() {
+    let (_directory, root) = fixture();
+    let app = searching(&root, cased("bx"));
+    let panel = left(&app);
+    assert_eq!(panel.quick_search.get(), Some("b".to_string()));
+    assert_eq!(selected(panel), "beta");
+}
+
+#[test]
+fn the_search_takes_wildcards_and_backspace() {
+    let (_directory, root) = fixture();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = cased("*.t");
+    actions.push(note_selected(&seen));
+    actions.extend([key("backspace").into(), key("backspace").into()]);
+    let probe = seen.clone();
+    actions.push(Action::call(move |context| {
+        let tree = &context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let left = tree.get::<Manager>(shell.manager).unwrap().left;
+        let search = tree.get::<Panel>(left).unwrap().quick_search.get();
+        probe.lock().unwrap().push(search.unwrap());
+    }));
+    actions.extend(cased("?w"));
+    let app = searching(&root, actions);
+    assert_eq!(*seen.lock().unwrap(), ["one.txt", "*"]);
+    assert_eq!(selected(left(&app)), "two.txt");
+}
+
+#[test]
+fn ctrl_s_again_finds_the_next_match_and_wraps() {
+    let (_directory, root) = fixture();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = cased("*txt");
+    actions.extend([
+        note_selected(&seen),
+        ctrl("s").into(),
+        note_selected(&seen),
+        ctrl("s").into(),
+        note_selected(&seen),
+    ]);
+    searching(&root, actions);
+    assert_eq!(*seen.lock().unwrap(), ["one.txt", "two.txt", "one.txt"]);
+}
+
+#[test]
+fn the_search_never_finds_the_parent_entry() {
+    let (_directory, root) = fixture();
+    let app = searching(&root, cased("."));
+    assert_eq!(left(&app).quick_search.get(), Some(String::new()));
+    assert_eq!(left(&app).cursor.get(), 0);
+}
+
+#[test]
+fn enter_ends_the_search_and_stays_without_running_the_line() {
+    let (_directory, root) = fixture();
+    let mut app = quiet_navigator(&root);
+    let mut actions = vec![recording()];
+    actions.extend(cased("ls"));
+    actions.push(ctrl("s").into());
+    actions.extend(cased("be"));
+    actions.push(key("enter").into());
+    run_app(&mut app, actions).unwrap();
+    let panel = left(&app);
+    assert_eq!(panel.quick_search.get(), None);
+    assert_eq!(selected(panel), "beta");
+    assert_eq!(panel.path.get(), root);
+    assert_eq!(command_line(&app).value(), "ls");
+    assert_eq!(console(&app).ran.borrow().clone().unwrap(), []);
+}
+
+#[test]
+fn another_key_ends_the_search_and_does_its_job() {
+    let (_directory, root) = fixture();
+    let mut actions = cased("a");
+    actions.push(key("down").into());
+    let app = searching(&root, actions);
+    let panel = left(&app);
+    assert_eq!(panel.quick_search.get(), None);
+    assert_eq!(selected(panel), "beta");
+}
+
+#[test]
+fn tab_ends_the_search_and_switches_panel() {
+    let (_directory, root) = fixture();
+    let mut actions = cased("o");
+    actions.push(key("tab").into());
+    let app = searching(&root, actions);
+    assert_eq!(left(&app).quick_search.get(), None);
+    assert_eq!(manager(&app).active_panel.get(), manager(&app).right);
+}
+
+/// Rust only: Python tests none of the three other ways a search ends.
+#[test]
+fn a_click_a_move_and_losing_the_keyboard_end_the_search() {
+    let (_directory, root) = fixture();
+    // A press in the panel.
+    let mut actions = cased("t");
+    actions.push(press(5, 5, MouseButton::Left).into());
+    let app = searching(&root, actions);
+    assert_eq!(left(&app).quick_search.get(), None);
+    // A change of directory.
+    let mut actions = cased("a");
+    actions.push(left_to(root.join("alpha")));
+    let app = searching(&root, actions);
+    assert_eq!(left(&app).path.get(), root.join("alpha"));
+    assert_eq!(left(&app).quick_search.get(), None);
+    // The keyboard going elsewhere.
+    let mut actions = cased("o");
+    actions.push(Action::call(|context| {
+        let tree = &mut context.tree;
+        let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+        let right = tree.get::<Manager>(shell.manager).unwrap().right;
+        tree.focus(right);
+    }));
+    let app = searching(&root, actions);
+    assert_eq!(left(&app).quick_search.get(), None);
+}
+
+#[test]
+fn the_search_shows_on_the_footer_with_the_caret_after_it() {
+    let (_directory, root) = fixture();
+    let app = searching(&root, cased("tw"));
+    let panel = left(&app);
+    let footer = panel.footer_text();
+    assert_eq!(footer, " Search: tw ");
+    let x = navml::widgets::dialog::list_viewer::ListViewer::label_x(
+        panel.geometry.width.get(),
+        &footer,
+    );
+    assert_eq!(
+        Widget::cursor_position(panel),
+        Some((
+            x + " Search: tw".chars().count() as i32,
+            panel.geometry.height.get() - 1
+        ))
+    );
+}
+
 #[test]
 fn the_panel_menu_carries_ctrl_h() {
     let (_directory, root) = fixture();

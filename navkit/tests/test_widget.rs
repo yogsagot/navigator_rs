@@ -1820,3 +1820,30 @@ fn edits_text_is_read_at_insert_and_down_the_bases() {
     assert!(tree.edits_text(derived));
     assert!(!tree.edits_text(plain));
 }
+
+/// Python's `edits_text` property, as a file panel's quick search has it:
+/// the widget hands over a cell, and the node's answer follows it -- while
+/// the widget is out of the tree too.
+#[test]
+fn edits_text_follows_the_cell_a_widget_hands_over() {
+    use navkit::reactive::{Computed, Reactive};
+
+    struct Searching(Reactive<bool>);
+    impl Widget for Searching {
+        fn edits_text_now(&self) -> Option<Computed<bool>> {
+            let on = self.0;
+            Some(Computed::new(move || on.get()))
+        }
+    }
+    let on = Reactive::new(false);
+    let mut tree = Tree::new();
+    let id = tree.insert(Searching(on), Frame::default());
+    assert!(!tree.edits_text(id));
+    on.set(true);
+    assert!(tree.edits_text(id));
+    let lifted = tree.lift_widget(id).unwrap();
+    assert!(tree.edits_text(id));
+    tree.restore_widget(id, lifted);
+    on.set(false);
+    assert!(!tree.edits_text(id));
+}

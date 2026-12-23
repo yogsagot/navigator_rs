@@ -24,9 +24,9 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    ChangeDirectory, Edit, GoParent, InvertSelection, MakeDirectory, QuickView, Rescan,
-    SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup,
-    View, ViewAsHex, ViewAsText,
+    ChangeDirectory, Edit, GoParent, InvertSelection, MakeDirectory, QuickSearch, QuickView,
+    Rescan, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree,
+    UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::command_line::CommandLine;
@@ -305,6 +305,11 @@ impl Manager {
             // Ctrl+H: the active panel's dot-files, hidden or shown.
             if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.toggle_hidden();
+            }
+        } else if event.downcast_ref::<QuickSearch>().is_some() {
+            // Ctrl+S: the active panel starts its quick search.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.start_quick_search();
             }
         } else if event.downcast_ref::<GoParent>().is_some() {
             if let Some(panel) = tree.get::<Panel>(panel) {
@@ -955,9 +960,10 @@ impl Widget for Manager {
             .then(|| Manager::shows_hidden(tree, self.active_panel.get()))
     }
 
-    /// Tagging is the active panel's, and not while the tree or the quick
-    /// view standing beside it has the keyboard -- those are not a listing.
-    /// Asked of a menu too, where neither has it and the panel is meant.
+    /// Tagging and the quick search are the active panel's, and not while
+    /// the tree or the quick view standing beside it has the keyboard --
+    /// those are not a listing.  Asked of a menu too, where neither has it
+    /// and the panel is meant.
     fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
         let command = command as &dyn std::any::Any;
         let by_key = if let Some(select) = command.downcast_ref::<SelectGroup>() {
@@ -969,7 +975,7 @@ impl Widget for Manager {
         } else if let Some(go) = command.downcast_ref::<GoParent>() {
             // Disabled with text on the line, Backspace edits it.
             go.by_key
-        } else if command.is::<ToggleMark>() {
+        } else if command.is::<ToggleMark>() || command.is::<QuickSearch>() {
             false
         } else {
             return true;
@@ -992,6 +998,7 @@ impl Widget for Manager {
             EventType::of::<ToggleHidden>(),
             EventType::of::<ToggleMark>(),
             EventType::of::<GoParent>(),
+            EventType::of::<QuickSearch>(),
             EventType::of::<SelectGroup>(),
             EventType::of::<UnselectGroup>(),
             EventType::of::<InvertSelection>(),

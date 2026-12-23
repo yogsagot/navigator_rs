@@ -178,6 +178,14 @@ commands! {
     /// xfce4-terminal, GNOME Terminal, xterm -- and is Backspace anywhere
     /// else, where the menu is the way in.
     ToggleHidden => "Hidden";
+    /// Ctrl+S: type the start of a name and the active panel's cursor jumps
+    /// to it.
+    ///
+    /// Midnight Commander's key and its rules, since DOS Navigator 1.51's
+    /// panel quick search -- the *Quick search* choice in `dlgPanelSetup`,
+    /// started by an Alt+letter -- has no handler in the published source to
+    /// follow.  DN's Alt+letters stay the panel commands they are bound to.
+    QuickSearch => "Search";
     /// Shift+F1, `cmPanelArcFiles`.
     ArchiveFiles => "Arc";
     /// Shift+F2, `cmExtractArchive`.

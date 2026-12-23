@@ -466,6 +466,13 @@ impl ListViewer {
         }
     }
 
+    /// Where a title or footer of `text` starts in a list `width` wide:
+    /// centred on the frame.
+    pub fn label_x(width: i32, text: &str) -> i32 {
+        let length = text.chars().count() as i32;
+        ((width - length).div_euclid(2)).max(1)
+    }
+
     fn render_label(
         &self,
         frame: &Frame,
@@ -477,9 +484,8 @@ impl ListViewer {
         if text.is_empty() {
             return;
         }
-        let length = text.chars().count() as i32;
         surface.draw_text(
-            ((frame.width - length).div_euclid(2)).max(1),
+            ListViewer::label_x(frame.width, text),
             y,
             text,
             self.geometry.part_style(part, &[], &[]),

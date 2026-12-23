@@ -1190,6 +1190,17 @@ pub trait Widget: Any {
         false
     }
 
+    /// The changing form of [`Widget::edits_text`], for a widget that takes
+    /// typed text only some of the time -- a file panel while its quick
+    /// search runs.  Python's `edits_text` became a property there; Rust
+    /// reads a node's answer while its widget is lifted, so the widget hands
+    /// over a cell at insert, read each time [`Tree::edits_text`] is asked.
+    /// Opt-in: `None`, the default, leaves the fixed answer alone.  The first
+    /// base that offers one gives it.
+    fn edits_text_now(&self) -> Option<Computed<bool>> {
+        None
+    }
+
     /// Whether this widget will run `command` now.  Asked only of a widget
     /// that handles it, and only when it is the nearest one to the focus
     /// that does -- see [`Tree::command_target`].
@@ -1379,6 +1390,8 @@ struct Node {
     handles: Rc<BTreeSet<TypeId>>,
     /// What [`Widget::edits_text`] said of it, down its bases.
     edits_text: bool,
+    /// What [`Widget::edits_text_now`] handed over, down its bases.
+    edits_text_now: Option<Computed<bool>>,
     /// What [`Widget::has_shadow`] said of it, down its bases, or what
     /// [`Tree::set_shadow`] said since.
     has_shadow: bool,
@@ -1397,6 +1410,7 @@ impl Node {
             keys: Rc::default(),
             handles: Rc::default(),
             edits_text: false,
+            edits_text_now: None,
             has_shadow: false,
         }
     }
@@ -1413,9 +1427,13 @@ impl Node {
         );
         let mut level = Some(widget);
         self.edits_text = false;
+        self.edits_text_now = None;
         self.has_shadow = false;
         while let Some(widget) = level {
             self.edits_text |= widget.edits_text();
+            if self.edits_text_now.is_none() {
+                self.edits_text_now = widget.edits_text_now();
+            }
             self.has_shadow |= widget.has_shadow();
             level = widget.base();
         }
@@ -2588,10 +2606,13 @@ impl Tree {
     }
 
     /// Whether `id` takes typed text as a whole: what its
-    /// [`Widget::edits_text`] said at insert.  Read off the node, so it
-    /// answers while the widget is out of the tree running a handler.
+    /// [`Widget::edits_text`] said at insert, or else what the cell its
+    /// [`Widget::edits_text_now`] handed over says now.  Read off the node,
+    /// so it answers while the widget is out of the tree running a handler.
     pub fn edits_text(&self, id: WidgetId) -> bool {
-        self.nodes.get(id).is_some_and(|node| node.edits_text)
+        self.nodes
+            .get(id)
+            .is_some_and(|node| node.edits_text || node.edits_text_now.is_some_and(|now| now.get()))
     }
 
     /// Whether `id` casts a shadow: what its [`Widget::has_shadow`] said at
