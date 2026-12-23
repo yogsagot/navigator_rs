@@ -41,7 +41,7 @@
 //!
 //! Python's `Subshell` calls back (`on_output`, `on_finished`, `on_exit`);
 //! here the pty's handlers reach the loop with an `AppContext` and nothing
-//! else, so the owner ([`crate::widgets::console::Console`]) hands them over
+//! else, so the owner ([`crate::widgets::shell::console::Console`]) hands them over
 //! as a [`Connection`], and each step answers with a [`Report`] of what
 //! happened rather than calling anybody.
 
@@ -1203,7 +1203,7 @@ mod tests {
     use navkit::Application;
     use navkit::testing::{FakeTerminal, NoHooks};
 
-    use crate::widgets::console::console::prompt_cells;
+    use crate::widgets::shell::console::console::prompt_cells;
 
     const SHELLS: [&str; 3] = ["bash", "zsh", "sh"];
 

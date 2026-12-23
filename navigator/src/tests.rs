@@ -40,7 +40,7 @@ use navkit::events::DoubleClickEvent;
 use navkit::widget::ClipboardRequest;
 
 use crate::subshell::CompletionsReady;
-use crate::widgets::completion_list::CompletionList;
+use crate::widgets::shell::completion_list::CompletionList;
 
 use navkit::commands::Binding;
 
@@ -64,27 +64,27 @@ use crate::commands::OpenTreeWindow;
 use crate::commands::{Help, InvertSelection, Quit, ToggleConsole};
 use crate::scheme::{THEMES, default_scheme, load_scheme, theme_names};
 use crate::widgets::about_dialog::AboutDialog;
-use crate::widgets::change_dir_dialog::ChangeDirDialog;
-use crate::widgets::clock::Clock;
-use crate::widgets::command_line::CommandLine;
-use crate::widgets::console::Console;
-use crate::widgets::directory_tree::DirectoryTree;
-use crate::widgets::directory_tree::directory_tree::{
+use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
+use crate::widgets::manager::manager::ManagerMarkup;
+use crate::widgets::manager::panel::DirEntry;
+use crate::widgets::manager::panel::panel::{Column, MIN_NAME_WIDTH, ShowMode};
+use crate::widgets::manager::select_dialog::SelectDialog;
+use crate::widgets::shell::clock::Clock;
+use crate::widgets::shell::command_line::CommandLine;
+use crate::widgets::shell::console::Console;
+use crate::widgets::shell::keybar::KeyBar;
+use crate::widgets::shell::main_menu::MainMenu;
+use crate::widgets::shell::shell::ShellMarkup;
+use crate::widgets::tree::change_dir_dialog::ChangeDirDialog;
+use crate::widgets::tree::directory_tree::DirectoryTree;
+use crate::widgets::tree::directory_tree::directory_tree::{
     count_files, directory_node, files_line, path_of, show_path,
 };
-use crate::widgets::edit_window::EditWindow;
-use crate::widgets::file_viewer::ViewMode;
-use crate::widgets::file_window::FileWindow;
-use crate::widgets::keybar::KeyBar;
-use crate::widgets::main_menu::MainMenu;
-use crate::widgets::manager::ManagerMarkup;
-use crate::widgets::mkdir_dialog::MkdirDialog;
-use crate::widgets::panel::DirEntry;
-use crate::widgets::panel::panel::{Column, MIN_NAME_WIDTH, ShowMode};
-use crate::widgets::quick_viewer::QuickViewer;
-use crate::widgets::select_dialog::SelectDialog;
-use crate::widgets::shell::ShellMarkup;
-use crate::widgets::tree_window::TreeWindow;
+use crate::widgets::tree::tree_window::TreeWindow;
+use crate::widgets::viewer::file_viewer::ViewMode;
+use crate::widgets::viewer::file_window::FileWindow;
+use crate::widgets::viewer::quick_viewer::QuickViewer;
 use crate::widgets::{Manager, Panel, Shell};
 use navml::commands::OpenMenu;
 use navml::widgets::Field;
@@ -1191,7 +1191,7 @@ fn the_list_mode_draws_no_divider_after_the_last_column() {
 
 #[test]
 fn fit_text_ends_a_name_cut_short_in_an_ellipsis() {
-    use crate::widgets::panel::panel::fit_text;
+    use crate::widgets::manager::panel::panel::fit_text;
     assert_eq!(fit_text("short", 10), "short");
     assert_eq!(fit_text("exactly10!", 10), "exactly10!");
     assert_eq!(fit_text("a_rather_long_name.txt", 10), "a_rathe...");
@@ -1202,7 +1202,7 @@ fn fit_text_ends_a_name_cut_short_in_an_ellipsis() {
 
 #[test]
 fn skip_cells_drops_the_start_of_a_name() {
-    use crate::widgets::panel::panel::skip_cells;
+    use crate::widgets::manager::panel::panel::skip_cells;
     assert_eq!(skip_cells("abcdef", 0), "abcdef");
     assert_eq!(skip_cells("abcdef", 2), "cdef");
     assert_eq!(skip_cells("日本語", 2), "本語");
@@ -1212,7 +1212,7 @@ fn skip_cells_drops_the_start_of_a_name() {
 
 #[test]
 fn window_text_marks_both_ends_of_a_scrolled_name() {
-    use crate::widgets::panel::panel::window_text;
+    use crate::widgets::manager::panel::panel::window_text;
     assert_eq!(window_text("abcdefghijkl", 0, 8), "abcde...");
     assert_eq!(window_text("abcdefghijkl", 2, 8), "...fg...");
     // Scrolled to its end, only the leading marker: cells 4 to 12.

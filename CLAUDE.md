@@ -224,8 +224,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   that file is stale, and Python's finder likewise refuses to claim a package. Python's `register` walk and its
   `_forget` eviction have no counterpart (one `Root` covers every depth; a `Resolver` lives for one build). The flat
   shape stays legal: navml-build's `Crate` test fixture is flat on purpose, with a nested section of its own. Tests
-  reach shipped files through one `shipped(stem, suffix)`/`widget(name)` helper per file. nav's `panel/mod.rs` and
-  `manager/mod.rs` re-export a second name only the tests read, `#[cfg_attr(not(test), allow(unused_imports))]`.
+  reach shipped files through one `shipped(stem, suffix)`/`widget(name)` helper per file. nav's `manager/panel/mod.rs` and
+  `manager/manager/mod.rs` re-export a second name only the tests read, `#[cfg_attr(not(test), allow(unused_imports))]`.
 - A child's event reaches the hand-written half as `on_<id>_<event>` (navml's `Dialog`, the fifth component). Python's
   generated base declares a declining stub per (id'd child, emitted event) that the hand-written class overrides;
   Rust's is a generated trait with default methods (`DialogEvents`, `async fn on_ok_click(&mut self, id, tree,
@@ -275,8 +275,9 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `Dir::State`/`Dir::Cache` and a `file://` source, using a throwaway `GNUPGHOME` -- and the rpm half only in CI.
 - nav's own layout (Python's `navigator/` package after `4f64a7867`): `main.rs` keeps the command line and the
   `Navigator` hooks; `scheme.rs` the sheet (`load_scheme`, `default_scheme` -- parsed once per thread, Python's
-  `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a directory per screen (`panel`, `console`, `main_menu`,
-  `keybar`, `manager`) and the screen as markup, `shell/shell.nml` + `shell/shell.rs`. nav's `build.rs` runs navml-build over `src`
+  `@cache` -- `theme_names`, `DEFAULT_THEME`); `widgets/` a directory per screen, in groups since `f8962bbc3` (`shell/`,
+  `manager/`, `file_ops/`, `tree/`, `viewer/`, `editor/`; `about_dialog/` at the top), and the screen as markup,
+  `shell/shell/shell.nml` + `shell/shell/shell.rs`. nav's `build.rs` runs navml-build over `src`
   (Python's `python -m navml build navml navigator`) with two roots: `crate`, and `navml` spelled `::navml`, whose
   `src` navml's build script publishes (`links = "navml"`, `cargo::metadata=src=..`, read as `DEP_NAVML_SRC`), so
   `MkdirDialog(Dialog)` resolves navml's components from a crates.io build as from the workspace. `Shell::screen(tree, left, right, scheme)` is its only
@@ -349,7 +350,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   by the type, a `compile_fail` example); a zero period panics where Python raises `ValueError`. `Repeat::fire`
   (behind `testing`) queues a tick, for Python's test calling `_fire`. navml's **`Timer`** is Rust only (Python's
   is Python only): `interval: Reactive<i32>` ms, armed by a mounted effect, stopped in `unmounting`,
-  `is_ticking()`, emits `TimerEvent` (`on_timer`). nav's **`Clock`** (markup + Rust, `widgets/clock/`) sits in the
+  `is_ticking()`, emits `TimerEvent` (`on_timer`). nav's **`Clock`** (markup + Rust, `widgets/shell/clock/`) sits in the
   Shell after the menu bar; its time is `Clock::now: fn() -> (u32, u32)`, `wall_clock` by default (libc
   `localtime_r`: std has no local time, and this is the UI edge), which the golden test pins to `12:34` where Python
   monkeypatches its module's `now`. Python's test at `f8b88db47` still asserts the old 1000 ms interval; ours
@@ -460,7 +461,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   takes the first binding in the table's key order, where Python takes insertion order). The generator delegates
   `render_in_tree`/`render_before_child`/`render_after` of a markup-only derived component to its base. navml's
   `OpenMenu` (cmMenu); the desktop's keys are now Alt+Z (zoom) and Ctrl+F4 (close). nav: markup-only
-  **`MainMenu(MenuBar)`** (`widgets/main_menu/`, DOS Navigator's whole menu, ids `system`, `file`, `file_view`, ...;
+  **`MainMenu(MenuBar)`** (`widgets/shell/main_menu/`, DOS Navigator's whole menu, ids `system`, `file`, `file_view`, ...;
   Rust strings, `Quit::default()`), the `Shell` handles `OpenMenu` and opens Alt+letter from its `on_key`, F10 is the
   menu (quit is Alt+X, or File > Exit), the commands carry DOS Navigator's status-line titles (`PullDown` gone), the
   `KeyBar` is a `TStatusLine` (`KeyBar::items(tree, width)`, a click runs the item and is always claimed), and the
@@ -485,7 +486,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   **`TreeCells`**, a `Copy` handle of the view's cells, so an effect can steer a view. `ListPainter` gained
   `row_selected` (a tree does not fill the cursor's line), and the list's scroll bar is `rows + header` tall
   (Python's change). navkit gained `Repeats::is_running`. nav: `commands::ToggleTree` (Ctrl+T, Manager > Directory
-  tree); Rust-only **`DirectoryTree`** (`widgets/directory_tree/`: `directory_root`, `show_path(cells, path)`,
+  tree); Rust-only **`DirectoryTree`** (`widgets/tree/directory_tree/`: `directory_root`, `show_path(cells, path)`,
   `count_files`, `files_line`, the two info rows, `rows` rebound two shorter, `show`/`reload`); the Manager's `DirectoryTree` child is **`id:
   directory_tree`**, since `tree` is the name every generated `build` takes, so Python's `on_tree_chosen` is
   `on_directory_tree_chosen`. `Manager::tree_replaces` steers `active_panel`; `toggle_tree` places the tree before
@@ -499,14 +500,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `DirectoryTree` inherits `ChosenEvent` (its re-declaration is gone). `ListViewer` gained markup properties
   `framed`, `inset` and `inner_width` (bound in the root block; `rows` and the bar's `y` read `inset`), and
   `TreeView` paints and hit-tests through them. nav: `commands::ChangeDirectory` (Alt+T, Panel > Change
-  directory), markup+Rust **`ChangeDirDialog(Dialog)`** (`widgets/change_dir_dialog/`; `insert_at(tree, frame,
+  directory), markup+Rust **`ChangeDirDialog(Dialog)`** (`widgets/tree/change_dir_dialog/`; `insert_at(tree, frame,
   start)`, `buttons_row` of five, OK's answer an `Answer::of(PathBuf)`), whose ids `directory_tree` and `location`
   are Python's `tree` and `where` (a generated `build`'s parameter, a Rust keyword). Its buttons are built after
   the tree and `Dialog`'s own row is hidden, so `Dialog::focus_order` already gives Python's order. MkDir over
   it is a spawned task that reaches the tree back through `Waker::call`; the manager's error dialog is the shared
   `manager::cannot_make_directory`.
 - Change directory window (Python's `69b811c2d`): `commands::OpenTreeWindow` (Disk > Directory tree) and markup+Rust
-  **`TreeWindow(Window)`** (`widgets/tree_window/`; `insert_at(tree, frame, start)`, a frameless `DirectoryTree`
+  **`TreeWindow(Window)`** (`widgets/tree/tree_window/`; `insert_at(tree, frame, start)`, a frameless `DirectoryTree`
   child `id: directory_tree` sized one column into the frame, so its bar stands on the frame's right edge; `keys:`
   Escape closes, Ctrl+R/Alt+R `Rescan`, which it handles; `mounted` focuses the tree). Its generated
   `on_directory_tree_chosen` stub declines, so `ChosenEvent` walks up to the **`Shell`**, which handles
@@ -615,7 +616,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `busy` cell; `start(id, tree)`, `run(id, tree, command, cwd)` (a quiet console, or a start that fails, answers
   `CommandFinished` 127 at once), keys go to the program only while busy, the caret only while busy; `ran` records
   what `run` would have run (Python's tests replace `console.run`). navml's `InputLine` gained `build_accepting` and
-  public `replace_selection`/`move_to`. nav's Rust-only **`CommandLine`** (`widgets/command_line/`, embeds
+  public `replace_selection`/`move_to`. nav's Rust-only **`CommandLine`** (`widgets/shell/command_line/`, embeds
   `InputLine`, not focusable, `prompt` part, history `"command"` on Ctrl+E/Ctrl+X, Escape clears): **its prompt is
   asked when it paints** (`render_in_tree` calls a `PromptSource` the `Shell` sets, `Shell::command_prompt`), since a
   binding cannot find the active panel; the scroll and the caret it painted are kept for the questions asked
@@ -696,7 +697,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   while idle, copies; a double click takes a word; Escape clears). `commands::CompleteCommandLine` is Tab in the
   application's table, enabled as Enter is plus `Console::can_complete`. The `Shell`: one candidate completes (`/` for
   a directory, else a space, shell specials backslashed), agreeing ones extend, others open nav's Rust-only
-  **`CompletionList`** (`widgets/completion_list/`, embeds `HistoryList` -- whose `button` is now an `Option`, with
+  **`CompletionList`** (`widgets/shell/completion_list/`, embeds `HistoryList` -- whose `button` is now an `Option`, with
   `build`, `selected` and a public `close` -- and dims nothing). Python hands the list two callables; **here it
   raises `CompletionChosen` and `CompletionTyped` up to the `Shell`**, which refills and moves the lifted list
   through its `items`/`cursor` cells and `Geometry`. Up/Down on the idle, focused console walk the shell's history
@@ -706,7 +707,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   keyboard while neither does (the console after Ctrl+O, a dialog), not the left one; a private `last_panel` cell,
   kept by an effect registered in `Manager::mounted`. `Shell::command_directory` is public, for the test.
 - Enter to run executable (Python's `e08390f06`): Enter (or a double click) on a file the user may execute
-  (`libc::access(X_OK)`, Python's `os.access`) raises nav's **`ExecuteFile { path }`** (`widgets/panel/`, in
+  (`libc::access(X_OK)`, Python's `os.access`) raises nav's **`ExecuteFile { path }`** (`widgets/manager/panel/`, in
   `Panel::emits`) up to the `Shell`, which runs `./name` (escaped) unless a program is running; any other file is
   left alone. `commands::InsertName` (Ctrl+Enter, Alt+Enter) and `InsertPath` (Ctrl+Shift+Enter, Alt+Shift+Enter)
   in Manager's `keys:` block, handled by the `Shell` and enabled while the active panel has an entry: the name, the
@@ -730,7 +731,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   UTF-8 is prefix-free, so nothing backtracks; `find_iter` is non-overlapping, as `re.finditer`). It runs on a
   `std::thread` through a `Send` **`Finder`** (path, size, or the bytes of a file that reported none), and
   **`SearchJob`** is two atomics. Python's module `last_search` is the thread's (`last_search`/`set_last_search`),
-  as `history::shared` is. Rust-only **`FileViewer`** (`widgets/file_viewer/`: `ViewMode`, reactive
+  as `history::shared` is. Rust-only **`FileViewer`** (`widgets/viewer/file_viewer/`: `ViewMode`, reactive
   `path`/`size`/`mode`/`wrap`/`filter`/`top`/`x_delta`/`cursor`/`hit`, computed `info_text`; `Clone`, every field a
   handle, so the quick view's effect steers it; `open`, `show(source)`, `close_file`, `seek`, `scroll_rows`,
   `cycle_mode`, `toggle_wrap`, `show_hit`, `key(name)`); markup+Rust **`FileWindow(Window)`** (`insert_for(tree,
@@ -766,7 +767,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   be, so `Code` holds Python's numbers -- a code point, or `U+DC00 + byte` from `Code::escaped` -- and
   `decode`/`encode_into` are the exact pair. `glyph` cannot ask `unicodedata`: a C1 control is `·`, as in the
   viewer, and any other character `char_width` gives no columns is not drawn. Rust-only **`FileEditor`**
-  (`widgets/file_editor/`; `Clone`, every field a handle -- the buffer an `Rc<RefCell<EditBuffer>>`, `revision`
+  (`widgets/editor/file_editor/`; `Clone`, every field a handle -- the buffer an `Rc<RefCell<EditBuffer>>`, `revision`
   standing for the text -- so methods take `&self`; `open(path, new)`, `save`, `type_text`, `insert_text`,
   `go_column`, `follow`, `seal`; computed `modified`, `line_count`, `info_text`; the `:overwrite` state; its own key
   table of the editor commands, handled in `on_custom_event`; the size follow is an effect registered in `mounted`,
@@ -859,7 +860,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   line holds anything (`command_line_has_text` walks up to the `Shell`), so the key falls through and types, and
   every tagging command while the tree or the quick view has the focus within. The menu's entries are the
   `::default()` instances. Gray `+`/`-` spawn `manager::select_group`, which `Dialog::execute`s markup+Rust
-  **`SelectDialog(Dialog)`** (`widgets/select_dialog/`: `property select`, the title bound to it, `insert_with(tree,
+  **`SelectDialog(Dialog)`** (`widgets/manager/select_dialog/`: `property select`, the title bound to it, `insert_with(tree,
   frame, select, invert)`; the mask opens on `history::shared()`'s newest `"select"` or `*.*`, selected; OK answers
   `Answer::of((String, bool))`); `Panel::select_group(mask, select, invert)` matches `;`-separated patterns case
   folded with a hand-written **`fnmatch`** (`*`, `?`, `[seq]`, `[!seq]`, ranges; `x.*` also matching a dotless name),
@@ -952,7 +953,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   answers with a `Reply`; `pause`/`resume`/`stop`. Python's monkeypatched `os.rename`, `_free_space`, `CHUNK` and
   `open` are the thread-local `filecopy::hooks` (tests only); `umask()` is read once, on the loop's thread. Known
   difference: extended attributes are not copied (no allowed crate, and std has none). Markup+Rust **`CopyDialog(Dialog)`**
-  (`widgets/copy_dialog/`; `insert_for(tree, frame, entries, here, other, hidden, is_move)`, `prompt_for`,
+  (`widgets/file_ops/copy_dialog/`; `insert_for(tree, frame, entries, here, other, hidden, is_move)`, `prompt_for`,
   `target_for`, `accept`, `buttons_row`; Python's `move` and button `tree` are `is_move` and `tree_button`; the mode
   and options a thread-local session, as `history::shared`; F10 is nav's `ChooseTarget`, which the Tree button
   shares, opening `ChangeDirDialog` from a spawned task), **`CopyProgress(Dialog)`** (free `fit`/`count` for its
@@ -975,7 +976,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   link included); Python's `os.path.abspath`/`relpath` are **`filelink::absolute`/`relative_path`**, by hand over path
   components (std has neither; no link is followed). The target is read by `filecopy::resolve_target`, and
   `filecopy::error_message(path, error)` is public (Python's `error_message(error)` reads the name off the `OSError`;
-  a Rust error carries no path, so the caller passes it). Markup+Rust **`LinkDialog(Dialog)`** (`widgets/link_dialog/`:
+  a Rust error carries no path, so the caller passes it). Markup+Rust **`LinkDialog(Dialog)`** (`widgets/file_ops/link_dialog/`:
   Copy's dialog cut down, `insert_for(tree, frame, entries, here, other, hidden)`, `prompt_for`, `RELATIVE`, one
   session-remembered box, history `"link"`, button `tree_button`). Python's shared `choose_target_line(dialog, ..)` is
   `copy_dialog::choose_target_line(tree, target, here, hidden)`, taking the target `Field`'s id, which either dialog
@@ -1005,6 +1006,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   both panels); `StopOnDrop` holds any `Job`.
   `copy_progress::fit_path` is `fit`'s cut without the box's margin. The golden desktop is Python's again (F8 no
   longer grey).
+- Navigator widgets grouped (Python's `f8962bbc3`): **nav's `widgets/` is grouped by purpose, as navml's is** --
+  `shell/` (`shell`, `clock`, `command_line`, `completion_list`, `console`, `keybar`, `main_menu`), `manager/`
+  (`manager`, `panel`, `select_dialog`), `file_ops/` (the copy, move, link, mkdir and erase dialogs, progress boxes
+  and queries), `tree/` (`change_dir_dialog`, `directory_tree`, `tree_window`), `viewer/` (`file_viewer`,
+  `file_window`, `goto_dialog`, `quick_viewer`, `search_progress`, `viewer_find_dialog`) and `editor/`
+  (`edit_window`, `file_editor`); `about_dialog/` belongs to none. A group's `mod.rs` is a doc comment and its
+  `pub mod` lines, re-exporting nothing (the `shell` and `manager` groups allow `module_inception` for their
+  namesake member); `crate::widgets::{Manager, Panel, Shell}` stay the way in, as Python's `_WIDGETS` keeps
+  `from navigator.widgets import Panel`. Every path gained its group (`crate::widgets::manager::panel::Panel`,
+  `OUT_DIR/widgets/manager/panel/...`); `generate_directory` prunes the halves the old paths left. Nothing else
+  changed: the resolver needed no rule for a group named like its member, nor for one named `tree`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1016,7 +1028,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d0f10bf2c` "F8/Del remove file(s)". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `f8962bbc3` "Navigator widgets grouped". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1026,7 +1038,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `f8962bbc3` "Navigator widgets grouped".
+Next: `9ca8e54dd` "Divider color style".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

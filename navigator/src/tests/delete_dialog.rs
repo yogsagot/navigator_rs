@@ -25,13 +25,15 @@ use super::copy_dialog::{
 use crate::commands::{Delete, DeleteSingle};
 use crate::fileerase::{self, ERASING_FILE, EraseJob, EraseQuestion, EraseRequest};
 use crate::widgets::Shell;
-use crate::widgets::command_line::CommandLine;
-use crate::widgets::delete_dialog::DeleteDialog;
-use crate::widgets::delete_dialog::delete_dialog::{NAME_WIDTH, RECURSIVE, cut, prompt_for};
-use crate::widgets::delete_progress::DeleteProgress;
-use crate::widgets::delete_progress::delete_progress::count;
-use crate::widgets::erase_query::EraseQuery;
-use crate::widgets::main_menu::MainMenu;
+use crate::widgets::file_ops::delete_dialog::DeleteDialog;
+use crate::widgets::file_ops::delete_dialog::delete_dialog::{
+    NAME_WIDTH, RECURSIVE, cut, prompt_for,
+};
+use crate::widgets::file_ops::delete_progress::DeleteProgress;
+use crate::widgets::file_ops::delete_progress::delete_progress::count;
+use crate::widgets::file_ops::erase_query::EraseQuery;
+use crate::widgets::shell::command_line::CommandLine;
+use crate::widgets::shell::main_menu::MainMenu;
 
 // -- the dialogs --------------------------------------------------------------
 
@@ -55,7 +57,7 @@ fn a_long_name_loses_its_middle() {
 }
 
 /// A Delete dialog in a tree of its own, laid out.
-fn dialog(entries: &[crate::widgets::panel::DirEntry], here: &Path) -> (Tree, WidgetId) {
+fn dialog(entries: &[crate::widgets::manager::panel::DirEntry], here: &Path) -> (Tree, WidgetId) {
     let mut tree = Tree::new();
     let id = DeleteDialog::insert_for(&mut tree, Frame::default(), entries, here);
     tree.set_root(Some(id));

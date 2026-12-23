@@ -1,0 +1,71 @@
+use crate::commands::{AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode};
+use crate::commands::{ReverseSearch, SearchAgain, SearchFor, Unwrap};
+use crate::widgets::viewer::file_viewer::FileViewer;
+use crate::widgets::viewer::file_viewer::file_viewer::bar_units;
+use navml::commands::CloseWindow;
+use navml::widgets::dialog::scroll_bar::ScrollBar;
+use navml::widgets::dialog::static_text::StaticText;
+use navml::widgets::window::Window;
+
+#: F3: DOS Navigator's `TFileWindow` (`FVIEWER.PAS`).
+#:
+#: A standard window titled with the file's path, the viewer filling the
+#: inside of its frame, `TViewScroll` on the right frame column and
+#: `TViewInfo` over the bottom one -- the three views `TFileWindow.Init`
+#: inserts, in the places it puts them.
+#:
+#: **It opens zoomed**, where DN reused the last viewer's rectangle
+#: (`LastViewerBounds`) and filled the desktop only the first time.  Taken
+#: to match the file manager, which opens zoomed too; the zoom icon gives the
+#: window its own rectangle back.
+FileWindow(Window):
+    zoomed: true
+
+    #: `StatusDef hcView`, in its order: the plain row, then Ctrl's and
+    #: Shift's.  What DN bound there and Navigator cannot do yet -- Shift+F2
+    #: Store, Shift+F5 Save as, Shift+F6 XLat -- is left out, so the bar closes
+    #: up round it.  Ctrl+L continues a search with no caption, as it did.
+    #: F3 closes the viewer, as Midnight Commander's does -- not DN's, which
+    #: bound nothing there -- and has no caption either, so the line is DN's.
+    keys:
+        escape: CloseWindow
+        f3: CloseViewer
+        f2: Unwrap
+        f4: HexMode
+        f5: GotoAddress
+        f6: AddFilter
+        f7: SearchFor
+        ctrl+f7: ReverseSearch
+        shift+f7: ContinueSearch
+        ctrl+l: SearchAgain
+
+    FileViewer:
+        id: viewer
+        x: 1
+        y: 1
+        width: (parent.width - 2).max(0)
+        height: (parent.height - 2).max(0)
+
+    #: On the frame's right column, a row in from each corner.  Its value is
+    #: the byte offset on top -- `TViewScroll` counted bytes, not lines, which
+    #: is what lets a gigabyte have a thumb without being counted first.  A
+    #: bar's value is an `i32`, so past 2 GiB it counts in larger units
+    #: (`bar_units`).
+    ScrollBar:
+        id: bar
+        x: parent.width - 1
+        y: 1
+        width: 1
+        height: (parent.height - 2).max(0)
+        value: bar_units(viewer.top, viewer.size)
+        maximum: bar_units(viewer.size, viewer.size)
+        page: bar_units(i64::from(viewer.width * viewer.height), viewer.size).max(1)
+
+    #: `TViewInfo`: over the bottom frame, a column in, as wide as it says.
+    StaticText:
+        id: info
+        x: 1
+        y: (parent.height - 1).max(0)
+        width: (viewer.info_text.chars().count() as i32).min((parent.width - 3).max(0))
+        height: 1
+        text: viewer.info_text

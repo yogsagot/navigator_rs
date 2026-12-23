@@ -25,10 +25,10 @@ use crate::viewer::{
     dump_row_bytes, group_digits, hex_row, hex_row_bytes, last_search, set_last_search,
     slow_searches,
 };
-use crate::widgets::file_viewer::{FileViewer, ViewMode};
-use crate::widgets::file_window::FileWindow;
-use crate::widgets::search_progress::search_progress::SearchProgress;
-use crate::widgets::viewer_find_dialog::ViewerFindDialog;
+use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
+use crate::widgets::viewer::file_window::FileWindow;
+use crate::widgets::viewer::search_progress::search_progress::SearchProgress;
+use crate::widgets::viewer::viewer_find_dialog::ViewerFindDialog;
 use crate::widgets::{Manager, Shell};
 
 /// `data` in a file of its own, opened.
@@ -752,7 +752,7 @@ fn look(seen: &Arc<Mutex<Vec<QuickLook>>>) -> Action {
         let manager = manager_in(context);
         let tree = &context.tree;
         let quick = tree
-            .get::<crate::widgets::quick_viewer::QuickViewer>(manager.quick)
+            .get::<crate::widgets::viewer::quick_viewer::QuickViewer>(manager.quick)
             .unwrap();
         (
             manager.replaced.get() == Some(manager.right),
@@ -830,7 +830,7 @@ fn tab_takes_the_keyboard_into_the_quick_view_and_the_keys_scroll_it() {
                 let manager = manager_in(context);
                 let tree = &context.tree;
                 let quick = tree
-                    .get::<crate::widgets::quick_viewer::QuickViewer>(manager.quick)
+                    .get::<crate::widgets::viewer::quick_viewer::QuickViewer>(manager.quick)
                     .unwrap();
                 (
                     tree.focused() == Some(quick.viewer),
@@ -844,7 +844,7 @@ fn tab_takes_the_keyboard_into_the_quick_view_and_the_keys_scroll_it() {
                 let manager = manager_in(context);
                 let tree = &context.tree;
                 let quick = tree
-                    .get::<crate::widgets::quick_viewer::QuickViewer>(manager.quick)
+                    .get::<crate::widgets::viewer::quick_viewer::QuickViewer>(manager.quick)
                     .unwrap();
                 (
                     tree.focused() == Some(manager.left),
@@ -893,7 +893,7 @@ fn ctrl_t_swaps_the_quick_view_for_the_tree_in_the_same_place() {
 /// empty, so a zero there panicked at start.
 #[test]
 fn the_scroll_bar_counts_bytes_until_they_pass_an_i32() {
-    use crate::widgets::file_viewer::file_viewer::{bar_offset, bar_units};
+    use crate::widgets::viewer::file_viewer::file_viewer::{bar_offset, bar_units};
     assert_eq!(bar_units(0, 0), 0);
     assert_eq!(bar_units(900, 900), 900);
     let huge = 4 * i64::from(i32::MAX);

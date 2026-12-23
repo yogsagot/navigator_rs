@@ -1,9 +1,20 @@
-//! The `Shell` screen: the bars, the console and the desktop.
+//! The screen around the windows: the root `Shell`, the console behind the
+//! desktop, the menu bar's `MainMenu` and `Clock`, the key bar, and the command
+//! line with its completion drop-down.
+//!
+//! A **group**, not a component: every member is its own component directory
+//! in here, and this file re-exports none of them.  Reach a member through its
+//! own directory:
+//!
+//! ```text
+//! use crate::widgets::shell::shell::Shell;
+//! ```
 
+pub mod clock;
+pub mod command_line;
+pub mod completion_list;
+pub mod console;
+pub mod keybar;
+pub mod main_menu;
 #[allow(clippy::module_inception)]
 pub mod shell;
-
-// The second name is read by the tests alone, and an unused re-export warns
-// in a binary.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use shell::{Shell, ShellMarkup};

@@ -1,0 +1,70 @@
+use crate::commands::SaveText;
+use crate::widgets::editor::file_editor::FileEditor;
+use navml::commands::CloseWindow;
+use navml::widgets::dialog::scroll_bar::ScrollBar;
+use navml::widgets::dialog::static_text::StaticText;
+use navml::widgets::window::Window;
+
+#: F4: DOS Navigator's `TEditWindow` (`MICROED.PAS`).
+#:
+#: A standard window titled `Edit - ` and the file's path, the editor filling
+#: the inside of its frame, a vertical scroll bar on the right frame column, a
+#: horizontal one along the bottom frame, and `TInfoLine` over the bottom
+#: frame's left end -- the views `TEditWindow.Init` inserts, in the places it
+#: puts them.  **It opens zoomed**, as the viewer does.
+#:
+#: Both scroll bars and the info line show only while the window is active, as
+#: `TFileEditor.SetState` hid the bars and `TInfoLine.Draw` drew nothing.
+EditWindow(Window):
+    zoomed: true
+
+    #: `StatusDef hcEditor`: what it captions.  The editing keys are the
+    #: editor's own table, and Esc and Alt+F3 close the window, asking first
+    #: about a text that has changed.
+    keys:
+        escape: CloseWindow
+        alt+f3: CloseWindow
+        f2: SaveText
+
+    FileEditor:
+        id: editor
+        x: 1
+        y: 1
+        width: (parent.width - 2).max(0)
+        height: (parent.height - 2).max(0)
+
+    #: Its value is the cursor's line, as `VScroll` was `Delta.Y`.
+    ScrollBar:
+        id: vbar
+        visible: root.active
+        x: parent.width - 1
+        y: 1
+        width: 1
+        height: (parent.height - 2).max(0)
+        value: editor.line as i32
+        maximum: (editor.line_count as i32 - 1).max(0)
+        page: editor.height.max(1)
+
+    #: From column 24 to the corner, as `ChangeBounds` sized it; its range is
+    #: DN's 0 to 255 until the cursor goes further.
+    ScrollBar:
+        id: hbar
+        orientation: "horizontal"
+        visible: root.active
+        x: 24
+        y: (parent.height - 1).max(0)
+        width: (parent.width - 26).max(0)
+        height: 1
+        value: editor.col as i32
+        maximum: (editor.col as i32).max(255)
+        page: editor.width.max(1)
+
+    #: `TInfoLine`: over the bottom frame, two columns in, as wide as it says.
+    StaticText:
+        id: info
+        visible: root.active
+        x: 2
+        y: (parent.height - 1).max(0)
+        width: (editor.info_text.chars().count() as i32).min((parent.width - 4).max(0))
+        height: 1
+        text: editor.info_text

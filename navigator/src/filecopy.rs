@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::job::{Asker, Job, Stopped};
-use crate::widgets::panel::panel::error_text;
+use crate::widgets::manager::panel::panel::error_text;
 
 /// The copy modes, which are the dialog's radio buttons in order.
 pub const OVERWRITE: i64 = 0;
@@ -414,7 +414,7 @@ pub fn run(request: &CopyRequest, job: &CopyJob, cwd: &Path) -> Vec<PathBuf> {
 /// on the loop's thread first ([`Manager`]'s copy does), as Python reads it
 /// at import.
 ///
-/// [`Manager`]: crate::widgets::manager::Manager
+/// [`Manager`]: crate::widgets::manager::manager::Manager
 pub fn umask() -> u32 {
     static UMASK: OnceLock<u32> = OnceLock::new();
     *UMASK.get_or_init(|| {

@@ -11,7 +11,7 @@
 
 use navkit::stylesheet::{Source, Stylesheet, read};
 
-use crate::widgets::panel::Panel;
+use crate::widgets::manager::panel::Panel;
 
 /// What the screens are made of: the rules, in terms of variables it does
 /// not define.  It does not parse on its own; a palette always follows it.

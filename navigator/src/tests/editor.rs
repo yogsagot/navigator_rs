@@ -17,10 +17,10 @@ use tempfile::TempDir;
 
 use super::{desktop, quiet_navigator, row_of, typed};
 use crate::Navigator;
-use crate::widgets::command_line::CommandLine;
-use crate::widgets::edit_window::EditWindow;
-use crate::widgets::file_editor::FileEditor;
-use crate::widgets::panel::Panel;
+use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::editor::file_editor::FileEditor;
+use crate::widgets::manager::panel::Panel;
+use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::{Manager, Shell};
 
 use crate::editor::buffer::{EditBuffer, Merge};

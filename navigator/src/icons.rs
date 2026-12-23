@@ -98,7 +98,7 @@ pub const BY_EXTENSION: [(&str, char); 53] = [
 ];
 
 /// A file's *type* -> glyph, keyed by Midnight Commander's one-character
-/// mark ([`DirEntry::type_mark`](crate::widgets::panel::DirEntry::type_mark)),
+/// mark ([`DirEntry::type_mark`](crate::widgets::manager::panel::DirEntry::type_mark)),
 /// so the Nerd tier says with a glyph what the others say with `@` or `*`.
 /// The type wins over the extension: an executable `build.sh` is shown as
 /// something to run, and a link to a directory as a link.  Drawn only from

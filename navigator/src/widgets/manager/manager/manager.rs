@@ -1,0 +1,1674 @@
+//! The handlers behind `manager.nml`.
+//!
+//! The file manager window.  What the document says is the two panels, their
+//! geometry and the keys; what is left here is the logic -- what the commands
+//! do, which panel is active, and where the panels open.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use navkit::application::Waker;
+use navkit::commands::{Binding, Command};
+use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
+use navkit::reactive::{Computed, Reactive, untracked};
+use navkit::timers::Repeat;
+use navkit::widget::Geometry;
+use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
+use navml::widgets::desktop::Desktop;
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::control::escape_caption;
+use navml::widgets::dialog::dialog::{Answer, Dialog, DialogError};
+use navml::widgets::dialog::list_viewer::Item;
+use navml::widgets::dialog::tree_view::ChosenEvent;
+use navml::widgets::window::Window;
+use tokio::sync::oneshot;
+
+use crate::commands::{
+    ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection, MakeDirectory,
+    MakeLink, QuickSearch, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel,
+    ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
+    ViewAsText,
+};
+use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
+use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
+use crate::filelink::{self, LinkRequest};
+use crate::job::Job;
+use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::file_ops::copy_dialog::CopyDialog;
+use crate::widgets::file_ops::copy_progress::CopyProgress;
+use crate::widgets::file_ops::delete_dialog::DeleteDialog;
+use crate::widgets::file_ops::delete_progress::DeleteProgress;
+use crate::widgets::file_ops::erase_query::EraseQuery;
+use crate::widgets::file_ops::link_dialog::LinkDialog;
+use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
+use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
+use crate::widgets::manager::panel::panel::error_text;
+use crate::widgets::manager::panel::{DirEntry, Panel};
+use crate::widgets::manager::select_dialog::SelectDialog;
+use crate::widgets::shell::command_line::CommandLine;
+use crate::widgets::shell::shell::Shell;
+use crate::widgets::tree::change_dir_dialog::ChangeDirDialog;
+use crate::widgets::tree::directory_tree::DirectoryTree;
+use crate::widgets::tree::directory_tree::directory_tree::{path_of, show_path};
+use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
+use crate::widgets::viewer::file_window::FileWindow;
+use crate::widgets::viewer::file_window::file_window::{PROGRESS_DELAY, PROGRESS_TICK, close_box};
+use crate::widgets::viewer::quick_viewer::QuickViewer;
+use crate::widgets::viewer::quick_viewer::quick_viewer::show_in;
+
+/// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
+/// module so the document's `use` lines cannot collide with this file's.
+///
+/// `dead_code` is allowed because the generated half declares every id for
+/// whoever reads it, which in a binary may be nobody -- no mistake in either
+/// half.
+#[allow(dead_code)]
+mod manager_nml {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/widgets/manager/manager/manager_nml.rs"
+    ));
+}
+
+pub use manager_nml::{ManagerEvents, ManagerMarkup};
+
+/// A panel's `path` and `selected`, as `Copy` handles.
+type PanelCells = (Reactive<PathBuf>, Computed<Option<Item>>);
+
+/// The file manager: two panels, in a window on the desktop.
+pub struct Manager {
+    pub markup: ManagerMarkup,
+    /// Whichever panel has the keyboard, or had it last.
+    ///
+    /// **Last, not "the left one"**, while the focus is somewhere else --
+    /// the console after Ctrl+O, a dialog.  DOS Navigator's active panel
+    /// stayed active while its user screen was up, and a command typed then
+    /// ran in *its* directory; answering "left" whenever neither panel held
+    /// the keyboard sent the shell back to the left panel's directory the
+    /// moment the console was shown.  While the tree stands in for one
+    /// panel, the other is the active one whether or not it holds the
+    /// keyboard: it is the one the tree steers.
+    pub active_panel: Computed<WidgetId>,
+    /// The panel that is not the active one, showing or not.
+    ///
+    /// While the tree or the quick view stands in for it, it is the panel
+    /// they stand in for: its directory is still where DN's
+    /// `cmPushFirstName` would have pointed a copy.
+    pub passive_panel: Computed<WidgetId>,
+    /// The two panels' `path` cells and `selected` computeds, kept so a
+    /// panel's directory and entry can be read while the panel is out of the
+    /// tree running its own key or click -- Enter on an executable runs it in
+    /// that directory, a Ctrl+double click types the entry's name.
+    panel_cells: [PanelCells; 2],
+    /// The quick view's `FileViewer`: what Tab gives the keyboard to.
+    quick_viewer: WidgetId,
+    /// The panel that last held the keyboard: what `active_panel` answers
+    /// while neither does.  Kept by an effect registered in `mounted`.
+    last_panel: Reactive<Option<WidgetId>>,
+    /// The panel something else stands in for -- the directory tree
+    /// (Ctrl+T) or the quick view (Ctrl+Q) -- and that something, or `None`
+    /// for both while the two panels are showing.  DOS Navigator's
+    /// `LType`/`RType`: one side at a time is ever not a panel.  Reactive, so
+    /// `active_panel` and the follow effects move with them.
+    pub replaced: Reactive<Option<WidgetId>>,
+    pub replacement: Reactive<Option<WidgetId>>,
+    /// The panel the directory tree stands in for, or `None` while there is
+    /// none.
+    pub tree_replaces: Computed<Option<WidgetId>>,
+    /// How long the tree's cursor has to rest before the panel follows it:
+    /// [`Manager::LOCATE_DELAY`] unless a test shortens it, as Python's
+    /// monkeypatches the class attribute.
+    pub locate_delay: Reactive<Duration>,
+}
+
+impl std::ops::Deref for Manager {
+    type Target = ManagerMarkup;
+
+    fn deref(&self) -> &ManagerMarkup {
+        &self.markup
+    }
+}
+
+impl Manager {
+    /// DOS Navigator's thirty ticks of the 18.2 Hz timer (`NeedLocated`).
+    pub const LOCATE_DELAY: Duration = Duration::from_millis(1648);
+
+    pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_building(frame, Manager::build)
+    }
+
+    /// The file manager on `left` and `right`, not yet on a desktop.
+    ///
+    /// **Where the panels open is seeded rather than bound.**  A markup
+    /// property line compiles to a binding, and [`Panel::enter`] assigns
+    /// `path` every time the user descends a directory.  So a property a
+    /// widget *navigates* can be given a starting value by its parent and
+    /// cannot be bound to one.
+    pub fn on(tree: &mut Tree, left: PathBuf, right: PathBuf) -> WidgetId {
+        let id = Manager::insert(tree, Frame::default());
+        let manager = tree.get::<Manager>(id).expect("a Manager");
+        let (left_panel, right_panel) = (manager.left, manager.right);
+        tree.get::<Panel>(left_panel)
+            .expect("a Panel")
+            .path
+            .set(left);
+        tree.get::<Panel>(right_panel)
+            .expect("a Panel")
+            .path
+            .set(right);
+        id
+    }
+
+    pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Manager {
+        let mut base = Window::build(tree, id, geometry);
+        // The panels' frames are this window's frame.
+        base.framed = false;
+        let markup = ManagerMarkup::build(tree, id, base);
+        let (left, right) = (markup.left, markup.right);
+        let (left_geometry, right_geometry) = (tree.geometry(left), tree.geometry(right));
+        let replaced = Reactive::new(None).named("Manager.replaced");
+        let replacement = Reactive::new(None).named("Manager.replacement");
+        let directory = markup.directory_tree;
+        let tree_replaces = Computed::new(move || {
+            if replacement.get() == Some(directory) {
+                replaced.get()
+            } else {
+                None
+            }
+        })
+        .named("Manager.tree_replaces");
+        let last_panel = Reactive::new(None).named("Manager.last_panel");
+        let active_panel = Computed::new(move || match replaced.get() {
+            Some(replaced) if replaced == left => right,
+            Some(_) => left,
+            None if right_geometry.is_focused() => right,
+            None if left_geometry.is_focused() => left,
+            None => last_panel.get().unwrap_or(left),
+        })
+        .named("Manager.active_panel");
+        let passive_panel = Computed::new(move || {
+            if active_panel.get() == left {
+                right
+            } else {
+                left
+            }
+        })
+        .named("Manager.passive_panel");
+        tree.geometry(markup.directory_tree).visible.set(false);
+        tree.geometry(markup.quick).visible.set(false);
+        let cells = |panel: WidgetId| {
+            let panel = tree.get::<Panel>(panel).expect("a Panel");
+            (panel.path, panel.selected)
+        };
+        let panel_cells = [cells(left), cells(right)];
+        let quick_viewer = tree
+            .get::<QuickViewer>(markup.quick)
+            .expect("a QuickViewer")
+            .viewer;
+        let mut markup = markup;
+        markup.base.set_list_name(move |tree, id| {
+            Manager::list_name(tree, id, left, right, replaced, active_panel)
+        });
+        Manager {
+            markup,
+            active_panel,
+            passive_panel,
+            last_panel,
+            panel_cells,
+            quick_viewer,
+            replaced,
+            replacement,
+            tree_replaces,
+            locate_delay: Reactive::new(Manager::LOCATE_DELAY).named("Manager.locate_delay"),
+        }
+    }
+
+    /// The active panel's directory: what the window list shows for the
+    /// manager `id`.
+    ///
+    /// DOS Navigator's double window passed `cmGetName` on to its panel.  A
+    /// window in the background has lost the keyboard, so which panel was
+    /// active is read off what it will get back -- the desktop's saved focus
+    /// -- not off the focus.
+    fn list_name(
+        tree: &Tree,
+        id: WidgetId,
+        left: WidgetId,
+        right: WidgetId,
+        replaced: Reactive<Option<WidgetId>>,
+        active_panel: Computed<WidgetId>,
+    ) -> String {
+        let saved = Window::desktop_of(tree, id)
+            .and_then(|desktop| tree.get::<Desktop>(desktop))
+            .and_then(|desktop| desktop.saved_focus(id));
+        let panel = match saved {
+            Some(saved)
+                if replaced.get_untracked().is_none()
+                    && !tree.holds(id, tree.focused())
+                    && (saved == left || saved == right) =>
+            {
+                saved
+            }
+            _ => active_panel.get_untracked(),
+        };
+        Manager::path_of(tree, panel)
+            .get_untracked()
+            .display()
+            .to_string()
+    }
+
+    /// The entry under `panel`'s cursor, unless it is `..`: what
+    /// `cmSingleDel` takes, whatever is tagged.
+    pub fn cursor_entry(tree: &Tree, panel: WidgetId) -> Option<DirEntry> {
+        tree.get::<Panel>(panel)?
+            .selected_entry()
+            .filter(|entry| entry.name != "..")
+    }
+
+    /// DN's `GetSelection`: the tagged entries of `panel`, or else the one
+    /// under its cursor.
+    ///
+    /// Empty when nothing is tagged and the cursor is on `..`, which is never
+    /// a thing to copy.
+    pub fn selection(tree: &Tree, panel: WidgetId) -> Vec<DirEntry> {
+        let Some(panel) = tree.get::<Panel>(panel) else {
+            return Vec::new();
+        };
+        let marked = panel.marked_entries();
+        if !marked.is_empty() {
+            return marked;
+        }
+        match panel.selected_entry() {
+            Some(entry) if entry.name != ".." => vec![entry],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The directory the active panel shows: read through the panel's cell,
+    /// so it answers while the panel itself is out of the tree.
+    pub fn active_path(&self) -> PathBuf {
+        self.active_cells().0.get()
+    }
+
+    /// The active panel's directory and the entry under its cursor, if any;
+    /// read as [`Manager::active_path`] is.
+    pub fn active_entry(&self) -> Option<(PathBuf, DirEntry)> {
+        let (path, selected) = self.active_cells();
+        let entry = selected.get()?.get::<DirEntry>().cloned()?;
+        Some((path.get(), entry))
+    }
+
+    fn active_cells(&self) -> PanelCells {
+        let [left, right] = self.panel_cells;
+        if self.active_panel.get() == self.left {
+            left
+        } else {
+            right
+        }
+    }
+
+    /// The path cell of panel `panel`.
+    fn path_of(tree: &Tree, panel: WidgetId) -> Reactive<PathBuf> {
+        tree.get::<Panel>(panel).expect("a Panel").path
+    }
+
+    /// Move the keyboard to the other panel, or between the panel and what
+    /// stands in for the other one.
+    pub fn switch_panel(&self, tree: &Tree) {
+        if let Some(replacement) = self.replacement.get_untracked() {
+            let target = if tree.geometry(replacement).focus_within.get_untracked() {
+                self.active_panel.get_untracked()
+            } else {
+                self.focus_target(replacement)
+            };
+            tree.focus(target);
+            return;
+        }
+        tree.focus(self.passive_panel.get());
+    }
+
+    // -- commands -----------------------------------------------------------
+    //
+    // The keys are the markup's `keys:` block.  Alt+X is not among them: a
+    // way out of Navigator cannot live on a window the user can close, so it
+    // is the application's.
+
+    /// Run one of the panel commands; false for anything else.
+    fn command(&self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
+        let panel = self.active_panel.get();
+        if event.downcast_ref::<SwitchPanel>().is_some() {
+            self.switch_panel(tree);
+        } else if event.downcast_ref::<Rescan>().is_some() {
+            if tree.geometry(self.directory_tree).is_focused() {
+                if let Some(directory) = tree.get::<DirectoryTree>(self.directory_tree) {
+                    directory.reload();
+                }
+            } else if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.reload();
+            }
+        } else if event.downcast_ref::<ToggleTree>().is_some() {
+            self.toggle_tree(tree);
+        } else if event.downcast_ref::<ToggleShowMode>().is_some() {
+            // Ctrl+Y: the active panel's next show mode -- simple, detailed,
+            // list.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.cycle_view_mode();
+            }
+        } else if event.downcast_ref::<ToggleHidden>().is_some() {
+            // Ctrl+H: the active panel's dot-files, hidden or shown.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.toggle_hidden();
+            }
+        } else if let Some(scroll) = event.downcast_ref::<ScrollNames>() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.scroll_names(scroll.step);
+            }
+        } else if event.downcast_ref::<QuickSearch>().is_some() {
+            // Ctrl+S: the active panel starts its quick search.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.start_quick_search();
+            }
+        } else if event.downcast_ref::<GoParent>().is_some() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.go_up();
+            }
+        } else if event.downcast_ref::<ToggleMark>().is_some() {
+            // Insert: tag the active panel's entry and step down.
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.toggle_mark();
+            }
+        } else if let Some(invert) = event.downcast_ref::<InvertSelection>() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.invert_marks(invert.directories);
+            }
+        } else if let Some(select) = event.downcast_ref::<SelectGroup>() {
+            // Started, not awaited, for the reason `MakeDirectory` gives.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(select_group(waker, panel, true, select.invert));
+            }
+        } else if let Some(unselect) = event.downcast_ref::<UnselectGroup>() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(select_group(waker, panel, false, unselect.invert));
+            }
+        } else if event.downcast_ref::<QuickView>().is_some() {
+            self.toggle_quick_view(tree);
+        } else if event.downcast_ref::<View>().is_some()
+            || event.downcast_ref::<ViewAsText>().is_some()
+        {
+            self.view(id, tree, ViewMode::Text);
+        } else if event.downcast_ref::<ViewAsHex>().is_some() {
+            self.view(id, tree, ViewMode::Hex);
+        } else if event.downcast_ref::<Edit>().is_some() {
+            self.edit(id, tree);
+        } else if event.downcast_ref::<ChangeDirectory>().is_some() {
+            // Started, not awaited, for the reason `MakeDirectory` gives.
+            if let Some(waker) = tree.waker() {
+                let found = tree.get::<Panel>(panel).expect("a Panel");
+                let (path, hidden) = (found.path.get(), found.show_hidden.get());
+                let _ = tree.spawn(change_directory(waker, panel, path, hidden));
+            }
+        } else if event.downcast_ref::<Delete>().is_some()
+            || event.downcast_ref::<DeleteSingle>().is_some()
+        {
+            // F8 and Del `cmPanelErase`; Shift+F8 and Shift+Del `cmSingleDel`,
+            // the cursor's entry whatever is tagged.  Started, for the reason
+            // `MakeDirectory` gives.
+            let entries = if event.downcast_ref::<DeleteSingle>().is_some() {
+                Manager::cursor_entry(tree, panel).into_iter().collect()
+            } else {
+                Manager::selection(tree, panel)
+            };
+            if let (Some(waker), false) = (tree.waker(), entries.is_empty()) {
+                let here = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let delete = DeleteFiles {
+                    panel,
+                    other: self.passive_panel.get(),
+                    entries,
+                    here,
+                };
+                let _ = tree.spawn(delete_files(waker, delete));
+            }
+        } else if event.downcast_ref::<Copy>().is_some()
+            || event.downcast_ref::<RenameMove>().is_some()
+            || event.downcast_ref::<MakeLink>().is_some()
+        {
+            // F5 `cmCopyFiles`, F6 `cmMoveFiles`: the same dialog, F6's with
+            // *Remove source* ticked; Shift+F5 its own, cut down from it.
+            // Started, for the reason `MakeDirectory` gives.
+            let is_link = event.downcast_ref::<MakeLink>().is_some();
+            let is_move = event.downcast_ref::<RenameMove>().is_some();
+            let entries = Manager::selection(tree, panel);
+            if let (Some(waker), false) = (tree.waker(), entries.is_empty()) {
+                let other = self.passive_panel.get();
+                let found = tree.get::<Panel>(panel).expect("a Panel");
+                let (here, hidden) = (found.path.get(), found.show_hidden.get());
+                let there = tree.get::<Panel>(other).expect("a Panel").path.get();
+                let copy = CopyFiles {
+                    panel,
+                    other,
+                    entries,
+                    here,
+                    there,
+                    hidden,
+                    is_move,
+                };
+                if is_link {
+                    let _ = tree.spawn(make_links(waker, copy));
+                } else {
+                    let _ = tree.spawn(copy_files(waker, copy));
+                }
+            }
+        } else if event.downcast_ref::<MakeDirectory>().is_some() {
+            // **Started, not awaited.**  A handler that waits for a dialog
+            // holds the event queue's only consumer, so the dialog is never
+            // painted and the key that would dismiss it is never dispatched.
+            // `spawn` lets this handler return, the batch finish and the
+            // frame appear -- see `Dialog::execute`, which refuses the
+            // mistake.
+            if let Some(waker) = tree.waker() {
+                let path = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let _ = tree.spawn(make_directory(waker, panel, path));
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+impl Manager {
+    /// The Gray keys, merged with the markup's `keys:` block, which names a
+    /// command and cannot construct one with its fields.  Each says
+    /// `by_key`, so it steps aside while the command line has text;
+    /// Shift+Gray `+`/`-` open the dialog with *Except mask* ticked, as DN's
+    /// `ShiftState and 3 <> 0` did, and Ctrl+Gray `*` inverts the
+    /// directories too (`kbCtrlGAst`).
+    ///
+    /// **And the plain `+`, `-` and `*`**, Midnight Commander's rule.  Only
+    /// a terminal that reports the keypad on its own -- the kitty protocol
+    /// -- can tell Gray `+` from the other one, and VTE (xfce4-terminal,
+    /// GNOME Terminal) and PyCharm's JediTerm send a bare `+` for both.
+    /// Binding the character too makes the keys work everywhere; what it
+    /// costs is starting a command with one of the three from the panel,
+    /// and after any other character they type as usual.
+    ///
+    /// Backspace is here too, as DN's `fmoBackGoesBack` had it: `GoParent`
+    /// with `by_key` while the line is empty, and Shift+Backspace and
+    /// Ctrl+PgUp, which go up whatever it holds.
+    pub fn gray_keys() -> Vec<(&'static str, Binding)> {
+        let select = |invert| {
+            Rc::new(SelectGroup {
+                invert,
+                by_key: true,
+            }) as Binding
+        };
+        let unselect = |invert| {
+            Rc::new(UnselectGroup {
+                invert,
+                by_key: true,
+            }) as Binding
+        };
+        let flip = |directories| {
+            Rc::new(InvertSelection {
+                directories,
+                by_key: true,
+            }) as Binding
+        };
+        vec![
+            ("plus", select(false)),
+            ("-", unselect(false)),
+            ("*", flip(false)),
+            ("kp_plus", select(false)),
+            ("kp_minus", unselect(false)),
+            ("kp_multiply", flip(false)),
+            ("shift+kp_plus", select(true)),
+            ("shift+kp_minus", unselect(true)),
+            ("ctrl+kp_multiply", flip(true)),
+            // DN's `fmoBackGoesBack`: Backspace goes up while the command
+            // line is empty, and Shift+Backspace and Ctrl+PgUp whatever it
+            // holds.
+            ("backspace", Rc::new(GoParent { by_key: true }) as Binding),
+            ("shift+backspace", Rc::new(GoParent::default()) as Binding),
+            ("ctrl+pageup", Rc::new(GoParent::default()) as Binding),
+            // DN's `fmoDelErase`: Del deletes while the command line is
+            // empty, and edits the line otherwise; Shift+Del is the menu's
+            // single delete.
+            ("delete", Rc::new(Delete { by_key: true }) as Binding),
+            (
+                "shift+delete",
+                Rc::new(DeleteSingle { by_key: true }) as Binding,
+            ),
+            // Scrolling a name too long for its column; the list mode's
+            // panel takes these first and moves a column instead.
+            ("left", Rc::new(ScrollNames { step: -1 }) as Binding),
+            ("right", Rc::new(ScrollNames { step: 1 }) as Binding),
+        ]
+    }
+
+    /// Whether `panel` lists its dot-files; true for one out of the tree.
+    fn shows_hidden(tree: &Tree, panel: WidgetId) -> bool {
+        tree.get::<Panel>(panel)
+            .is_none_or(|panel| panel.show_hidden.get())
+    }
+
+    /// Whether the command line of the screen this window is on holds
+    /// anything -- a blank included, as for Space.  False with none.
+    fn command_line_has_text(id: WidgetId, tree: &Tree) -> bool {
+        let mut current = tree.parent(id);
+        while let Some(widget) = current {
+            if let Some(shell) = tree.get::<Shell>(widget) {
+                return tree
+                    .get::<CommandLine>(shell.command_line)
+                    .is_some_and(|line| !line.value().is_empty());
+            }
+            current = tree.parent(widget);
+        }
+        false
+    }
+
+    // -- the directory tree -------------------------------------------------
+
+    /// Ctrl+T: `SwitchView(dtTree)`.
+    pub fn toggle_tree(&self, tree: &mut Tree) {
+        self.switch_view(tree, self.directory_tree);
+    }
+
+    /// Ctrl+Q: `SwitchView(dtView)`, and the view loads the file under the
+    /// cursor.
+    pub fn toggle_quick_view(&self, tree: &mut Tree) {
+        self.switch_view(tree, self.quick);
+    }
+
+    /// What takes the keyboard when Tab goes to `replacement`: the quick
+    /// view's viewer, or the tree itself.
+    fn focus_target(&self, replacement: WidgetId) -> WidgetId {
+        if replacement == self.quick {
+            self.quick_viewer
+        } else {
+            replacement
+        }
+    }
+
+    /// DOS Navigator's `SwitchView`: `view` in the passive panel's place, or
+    /// out of it.
+    ///
+    /// The **passive** panel gives way to `view`, in its place, and the
+    /// keyboard stays with the active one.  Asking again for the view that is
+    /// showing puts the panel back -- and gives it the keyboard if the view
+    /// had it, as the original re-selected the panel it restored.  Asking for
+    /// the *other* view swaps it in where the first one stood, and the
+    /// keyboard goes back to the active panel, as `SwitchView` selected it.
+    pub fn switch_view(&self, tree: &mut Tree, view: WidgetId) {
+        let (current, replaced) = (
+            self.replacement.get_untracked(),
+            self.replaced.get_untracked(),
+        );
+        if current == Some(view) {
+            let had_keys = tree.geometry(view).focus_within.get_untracked();
+            tree.geometry(view).visible.set(false);
+            if let Some(replaced) = replaced {
+                tree.geometry(replaced).visible.set(true);
+            }
+            self.replacement.set(None);
+            self.replaced.set(None);
+            if had_keys && let Some(replaced) = replaced {
+                tree.focus(replaced);
+            }
+            tree.invalidate();
+            return;
+        }
+        let active = self.active_panel.get_untracked();
+        let mut had_keys = false;
+        let passive = match (current, replaced) {
+            (Some(current), Some(replaced)) => {
+                had_keys = tree.geometry(current).focus_within.get_untracked();
+                tree.geometry(current).visible.set(false);
+                replaced
+            }
+            _ => self.passive_panel.get_untracked(),
+        };
+        let index = tree
+            .children(self.panels)
+            .iter()
+            .filter(|&&child| child != view)
+            .position(|&child| child == passive)
+            .expect("the passive panel is in the row");
+        tree.place_child(self.panels, view, index);
+        if view == self.directory_tree {
+            let path = Manager::path_of(tree, active).get_untracked();
+            let hidden = Manager::shows_hidden(tree, active);
+            if let Some(directory) = tree.get::<DirectoryTree>(view) {
+                directory.set_show_hidden(hidden);
+                directory.show(&path);
+            }
+        }
+        tree.geometry(passive).visible.set(false);
+        tree.geometry(view).visible.set(true);
+        self.replaced.set(Some(passive));
+        self.replacement.set(Some(view));
+        if had_keys {
+            tree.focus(active);
+        }
+        tree.invalidate();
+    }
+
+    /// The quick view shows whatever the active panel's cursor is on:
+    /// `SendLocated`, as an effect.
+    fn quick_view_follows_panel(&self, id: WidgetId, tree: &mut Tree) {
+        let (replacement, quick, active, left) =
+            (self.replacement, self.quick, self.active_panel, self.left);
+        let [left_cells, right_cells] = self.panel_cells;
+        let viewer = tree
+            .get::<FileViewer>(self.quick_viewer)
+            .expect("a FileViewer")
+            .clone();
+        tree.effect(id, move || {
+            if replacement.get() != Some(quick) {
+                return;
+            }
+            let (path, selected) = if active.get() == left {
+                left_cells
+            } else {
+                right_cells
+            };
+            let entry = selected
+                .get()
+                .and_then(|item| item.get::<DirEntry>().cloned());
+            let directory = path.get();
+            let shown = entry
+                .filter(|entry| !entry.is_dir)
+                .map(|entry| directory.join(entry.name));
+            untracked(|| show_in(&viewer, shown.as_deref()));
+        })
+        .named("Manager.quick_view_follows_panel");
+    }
+
+    /// F3: `cmFileView`, the selected file in a viewer window on this
+    /// window's desktop.
+    ///
+    /// A directory is passed over: DN counted its size (`CountLen`), which
+    /// is not written yet, and `..` has nothing to show.  A file that will
+    /// not open is said so, as a directory that will not be made is.
+    /// Started, not awaited, for that dialog's sake.
+    fn view(&self, id: WidgetId, tree: &mut Tree, mode: ViewMode) {
+        let Some((directory, entry)) = self.active_entry() else {
+            return;
+        };
+        let Some(desktop) = Window::desktop_of(tree, id) else {
+            return;
+        };
+        if entry.is_dir {
+            return;
+        }
+        if let Some(waker) = tree.waker() {
+            let _ = tree.spawn(view_file(waker, desktop, directory, entry.name, mode));
+        }
+    }
+
+    /// F4: `cmEditFile`, the selected file in an editor window on this
+    /// window's desktop.
+    ///
+    /// A directory and `..` are passed over, as DN's `cmEditFile` passed
+    /// them; a file that will not open is said so.  Started, not awaited, for
+    /// that dialog's sake.
+    fn edit(&self, id: WidgetId, tree: &mut Tree) {
+        let Some((directory, entry)) = self.active_entry() else {
+            return;
+        };
+        let Some(desktop) = Window::desktop_of(tree, id) else {
+            return;
+        };
+        if entry.is_dir {
+            return;
+        }
+        if let Some(waker) = tree.waker() {
+            let _ = tree.spawn(edit_file(waker, desktop, directory, entry.name));
+        }
+    }
+
+    /// The tree's two follow rules, as effects: Python's `_tree_follows_panel`
+    /// and `_panel_follows_tree`.
+    /// Keep [`Manager::last_panel`]: whichever panel takes the keyboard.
+    fn remember_panel(&self, id: WidgetId, tree: &mut Tree) {
+        let (left, right) = (self.left, self.right);
+        let (left_geometry, right_geometry) = (tree.geometry(left), tree.geometry(right));
+        let last_panel = self.last_panel;
+        tree.effect(id, move || {
+            if right_geometry.is_focused() {
+                last_panel.set(Some(right));
+            } else if left_geometry.is_focused() {
+                last_panel.set(Some(left));
+            }
+        });
+    }
+
+    fn follow_effects(&self, id: WidgetId, tree: &mut Tree) {
+        let (left, directory) = (self.left, self.directory_tree);
+        let (left_path, right_path) = (
+            Manager::path_of(tree, self.left),
+            Manager::path_of(tree, self.right),
+        );
+        let path_of = move |panel: WidgetId| if panel == left { left_path } else { right_path };
+        let view = tree
+            .get::<DirectoryTree>(directory)
+            .expect("a DirectoryTree");
+        let (cells, selected_path) = (view.view.cells(), view.selected_path);
+        let switch = view.hidden_switch();
+        let hidden_of = |panel: WidgetId| tree.get::<Panel>(panel).expect("a Panel").show_hidden;
+        let (left_hidden, right_hidden) = (hidden_of(self.left), hidden_of(self.right));
+        let tree_geometry = tree.geometry(directory);
+        let (replaces, active, delay) = (self.tree_replaces, self.active_panel, self.locate_delay);
+
+        // The tree's cursor goes wherever the active panel goes: `cmChangeTree`.
+        tree.effect(id, move || {
+            if replaces.get().is_none() {
+                return;
+            }
+            let panel = active.get();
+            let path = path_of(panel).get();
+            let hidden = if panel == left {
+                left_hidden
+            } else {
+                right_hidden
+            }
+            .get();
+            untracked(|| {
+                switch.set(hidden);
+                if !DirectoryTree::shows(selected_path.get(), &path) {
+                    show_path(cells, &path);
+                }
+            });
+        })
+        .named("Manager.tree_follows_panel");
+
+        // A cursor at rest in a focused tree takes the panel with it: DOS
+        // Navigator's `NeedLocated`.  Every move restarts the wait, and the
+        // panel moves only once the cursor has stayed put for the delay.
+        // The wait is a repeat that cancels itself on its first tick, since
+        // an effect holds no tree to spawn a task from, and a repeat
+        // registry is a handle it can hold.
+        let repeats = tree.repeats();
+        let pending: Rc<RefCell<Option<Repeat>>> = Rc::new(RefCell::new(None));
+        tree.effect(id, move || {
+            let (path, focused) = (selected_path.get(), tree_geometry.is_focused());
+            untracked(|| {
+                if let Some(waiting) = pending.borrow_mut().take() {
+                    waiting.cancel();
+                }
+                let Some(path) = path else { return };
+                if replaces.get().is_none() || !focused || !repeats.is_running() {
+                    return;
+                }
+                let slot = pending.clone();
+                let repeat = repeats.call_every(delay.get(), move |_tree| {
+                    if let Some(me) = slot.borrow_mut().take() {
+                        me.cancel();
+                    }
+                    if tree_geometry.is_focused()
+                        && selected_path.get_untracked().as_ref() == Some(&path)
+                    {
+                        path_of(active.get_untracked()).set(path.clone());
+                    }
+                    Box::pin(async {})
+                });
+                *pending.borrow_mut() = Some(repeat);
+            });
+        })
+        .named("Manager.panel_follows_tree");
+    }
+}
+
+/// Open `name` in `directory` in a viewer on `desktop`, or say why not.
+async fn view_file(
+    waker: Waker,
+    desktop: WidgetId,
+    directory: PathBuf,
+    name: String,
+    mode: ViewMode,
+) {
+    let (sender, receiver) = oneshot::channel();
+    let path = directory.join(&name);
+    waker.call(move |context| {
+        let tree = &mut context.tree;
+        let refused = match FileWindow::insert_for(tree, Frame::default(), &path, mode) {
+            Ok(window) => {
+                Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+                None
+            }
+            Err(error) => Some(error_text(&error)),
+        };
+        let _ = sender.send(refused);
+    });
+    let Ok(Some(reason)) = receiver.await else {
+        return;
+    };
+    let _ = Dialog::execute(&waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Cannot view file".to_string());
+        dialog.prompt.set(format!("{name}: {reason}"));
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+/// Open `name` in `directory` in an editor on `desktop`, or say why not.
+async fn edit_file(waker: Waker, desktop: WidgetId, directory: PathBuf, name: String) {
+    let path = directory.join(&name);
+    let refused = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            match EditWindow::insert_for(tree, Frame::default(), &path, false) {
+                Ok(window) => {
+                    Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+                    None
+                }
+                Err(error) => Some(error_text(&error)),
+            }
+        })
+        .await
+        .flatten();
+    let Some(reason) = refused else {
+        return;
+    };
+    let _ = Dialog::execute(&waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Cannot edit file".to_string());
+        dialog.prompt.set(format!("{name}: {reason}"));
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+impl ManagerEvents for Manager {
+    /// Enter in the tree: the panel goes there now, not after the pause.
+    ///
+    /// Named by the generator's `on_<id>_<event>` convention.
+    async fn on_directory_tree_chosen(
+        &mut self,
+        _id: WidgetId,
+        tree: &mut Tree,
+        event: &ChosenEvent,
+    ) -> bool {
+        if let Some(path) = path_of(&event.node) {
+            Manager::path_of(tree, self.active_panel.get_untracked()).set(path);
+        }
+        true
+    }
+}
+
+/// F7: ask for a name, and make it in the active panel.
+///
+/// The shape every file operation will take: start a dialog, wait for its
+/// answer in a task, act, and tell the panel to look again.  The rescan is a
+/// token rather than a call because the panel's listing follows its path and
+/// its token -- which is what makes "the directory changed" and "the user
+/// pressed Ctrl+R" the same code path.
+///
+/// The task holds no tree, so what it needs of one comes with it: the
+/// panel, and its path as F7 found it -- which is still its path when the
+/// dialog answers, since nothing outside a modal dialog takes input.  The
+/// dialogs are built on the loop ([`Dialog::execute`]) and the rescan is
+/// asked of it ([`navkit::Waker::call`]).
+pub async fn make_directory(waker: Waker, panel: WidgetId, path: PathBuf) {
+    let Ok(answer) =
+        Dialog::execute(&waker, |tree| MkdirDialog::insert(tree, Frame::default())).await
+    else {
+        return;
+    };
+    let Some(name) = answer.get::<String>().filter(|name| !name.is_empty()) else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir(path.join(name)) {
+        cannot_make_directory(&waker, &error).await;
+    }
+    waker.call(move |context| {
+        if let Some(panel) = context.tree.get::<Panel>(panel) {
+            panel.reload();
+        }
+    });
+}
+
+/// Gray `+`/`-`: ask for a mask, then tag or untag what it matches.
+///
+/// `panel` is taken before the dialog is, for the reason
+/// [`change_directory`] gives.
+pub async fn select_group(waker: Waker, panel: WidgetId, select: bool, invert: bool) {
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        SelectDialog::insert_with(tree, Frame::default(), select, invert)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some((mask, except_mask)) = answer.get::<(String, bool)>().cloned() else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<Panel>(panel) {
+            found.select_group(&mask, select, except_mask);
+        }
+    });
+}
+
+/// Alt+T: *Choose Directory*, and the active panel goes where it says.
+///
+/// `panel` is the panel that asked, remembered before the dialog takes the
+/// keyboard: while it is up the focus is in the dialog, and which panel was
+/// active is no longer something the focus can say.
+pub async fn change_directory(waker: Waker, panel: WidgetId, path: PathBuf, hidden: bool) {
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        ChangeDirDialog::insert_at(tree, Frame::default(), &path, hidden)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(chosen) = answer.get::<PathBuf>().cloned() else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<Panel>(panel) {
+            found.path.set(chosen);
+            context.tree.focus(panel);
+        }
+    });
+}
+
+// -- copying and moving -------------------------------------------------------
+
+/// What F5 or F6 found when it was pressed: the panel that asked and the
+/// other one, what was selected, and where each panel is.
+pub struct CopyFiles {
+    pub panel: WidgetId,
+    pub other: WidgetId,
+    pub entries: Vec<DirEntry>,
+    pub here: PathBuf,
+    pub there: PathBuf,
+    /// The panel's `show_hidden`, for the dialog's directory tree.
+    pub hidden: bool,
+    pub is_move: bool,
+}
+
+/// Tells the worker to stop when the task is dropped -- Navigator going --
+/// rather than leave it copying, or asking, behind it.
+struct StopOnDrop<Q, R>(Job<Q, R>);
+
+impl<Q, R> Drop for StopOnDrop<Q, R> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Ask where, copy on a thread, and let both panels look again.
+///
+/// `make_directory`'s shape with a worker in the middle: the copy runs on a
+/// thread so the loop keeps painting, and [`watch_copy`] stands between the
+/// two -- the progress box once the copy has taken a moment, and every
+/// question the worker puts, one at a time.  What was copied in full is
+/// untagged, as DN deselected each file as it went; what was skipped keeps
+/// its tag.
+pub async fn copy_files(waker: Waker, copy: CopyFiles) {
+    // Read on the loop's thread, before any worker could race it.
+    filecopy::umask();
+    let CopyFiles {
+        panel,
+        other,
+        entries,
+        here,
+        there,
+        hidden,
+        is_move,
+    } = copy;
+    let dialog_here = here.clone();
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        CopyDialog::insert_for(
+            tree,
+            Frame::default(),
+            &entries,
+            &dialog_here,
+            Some(&there),
+            hidden,
+            is_move,
+        )
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<CopyRequest>().cloned() else {
+        return;
+    };
+    let job = CopyJob::new();
+    let _stop = StopOnDrop((*job).clone());
+    let (finished, work) = oneshot::channel();
+    let (worker_job, worker_here) = (job.clone(), here);
+    std::thread::spawn(move || {
+        let _ = finished.send(filecopy::run(&request, &worker_job, &worker_here));
+    });
+    let done = watch_copy(&waker, work, &job, is_move).await;
+    forget_done(&waker, panel, other, &done);
+}
+
+/// After a copy, a move or a delete: untag in `panel` what was `done` in
+/// full, and let both panels look again.  What was kept keeps its tag.
+fn forget_done(waker: &Waker, panel: WidgetId, other: WidgetId, done: &[PathBuf]) {
+    let names: HashSet<String> = done
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    waker.call(move |context| {
+        let tree = &context.tree;
+        if let Some(found) = tree.get::<Panel>(panel) {
+            if !names.is_empty() {
+                let mut marked = found.marked.get();
+                marked.retain(|name| !names.contains(name));
+                found.marked.set(marked);
+            }
+            found.reload();
+        }
+        if let Some(found) = tree.get::<Panel>(other) {
+            found.reload();
+        }
+    });
+}
+
+/// The progress box: its `execute`, and its id once the loop has built it.
+struct ProgressBox {
+    answer: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Answer, DialogError>>>>,
+    id: oneshot::Receiver<WidgetId>,
+}
+
+impl ProgressBox {
+    /// Put up the box `make` builds.
+    fn show(
+        waker: &Waker,
+        make: impl FnOnce(&mut Tree) -> WidgetId + Send + 'static,
+    ) -> ProgressBox {
+        let (shown, id) = oneshot::channel();
+        let waker = waker.clone();
+        let answer = Box::pin(async move {
+            Dialog::execute(&waker, move |tree| {
+                let id = make(tree);
+                let _ = shown.send(id);
+                id
+            })
+            .await
+        });
+        ProgressBox { answer, id }
+    }
+
+    /// Take the box down, answering nothing.  It may not be up yet -- the
+    /// loop builds it when `answer` is first polled -- so its id is waited
+    /// for while it is driven.
+    async fn close(self, waker: &Waker) {
+        let ProgressBox { answer, id } = self;
+        let close = async {
+            if let Ok(id) = id.await {
+                waker.call(move |context| close_box(&mut context.tree, id));
+            }
+        };
+        let _ = tokio::join!(close, answer);
+    }
+}
+
+/// What woke the watcher.
+enum Woke<T> {
+    Finished(T),
+    BoxClosed,
+    Tick,
+}
+
+/// The progress box, *Stop*, and the worker's questions, until `work` ends;
+/// answer what it copied in full.
+async fn watch_copy(
+    waker: &Waker,
+    work: oneshot::Receiver<Vec<PathBuf>>,
+    job: &CopyJob,
+    is_move: bool,
+) -> Vec<PathBuf> {
+    let box_job = job.clone();
+    watch_job(
+        waker,
+        work,
+        job,
+        move |tree| CopyProgress::insert_for(tree, Frame::default(), is_move, box_job.clone()),
+        async |question| answer_copy_question(waker, question).await,
+    )
+    .await
+}
+
+/// A worker's progress box, its one button, and its questions, until
+/// `work` ends; answer what `work` did.
+///
+/// The box is `make_box`'s, put up once the work has taken
+/// `PROGRESS_DELAY`; it reads the job itself.  Each question the worker puts
+/// goes to `answer`, one at a time.  The box closing -- its button, or Esc
+/// -- holds the worker and asks `dlQueryAbort` before anything stops.
+async fn watch_job<Q, R, T: Default>(
+    waker: &Waker,
+    mut work: oneshot::Receiver<T>,
+    job: &Job<Q, R>,
+    make_box: impl Fn(&mut Tree) -> WidgetId + Clone + Send + 'static,
+    answer: impl AsyncFn(&Q) -> R,
+) -> T {
+    let started = Instant::now();
+    let mut shown: Option<ProgressBox> = None;
+    loop {
+        let woke = {
+            let closed = async {
+                match shown.as_mut() {
+                    Some(shown) => {
+                        let _ = (&mut shown.answer).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                done = &mut work => Woke::Finished(done.unwrap_or_default()),
+                () = closed => Woke::BoxClosed,
+                () = tokio::time::sleep(PROGRESS_TICK) => Woke::Tick,
+            }
+        };
+        match woke {
+            Woke::Finished(done) => {
+                if let Some(shown) = shown.take() {
+                    shown.close(waker).await;
+                }
+                return done;
+            }
+            Woke::BoxClosed => {
+                // *Stop*, or Esc: `dlQueryAbort` before anything stops.
+                shown = None;
+                job.pause();
+                if ask_yes_no(waker, "Abort operation?".to_string(), "Confirm").await {
+                    job.stop();
+                }
+                job.resume();
+                continue;
+            }
+            Woke::Tick => {}
+        }
+        if let Some(pending) = job.take_question() {
+            let reply = answer(&pending.question).await;
+            pending.answer(reply);
+            continue;
+        }
+        if shown.is_none() && !job.is_stopped() && started.elapsed() >= PROGRESS_DELAY {
+            shown = Some(ProgressBox::show(waker, make_box.clone()));
+        }
+    }
+}
+
+/// A yes-no-cancel question; true only for Yes.
+async fn ask_yes_no(waker: &Waker, prompt: String, title: &'static str) -> bool {
+    let answer = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set(title.to_string());
+        dialog.prompt.set(prompt);
+        dialog.buttons.set("yes-no-cancel".to_string());
+        id
+    })
+    .await;
+    answer.is_ok_and(|answer| answer.get::<bool>() == Some(&true))
+}
+
+/// Put one of the worker's questions to the user, and answer as it expects.
+async fn answer_copy_question(waker: &Waker, question: &Question) -> Reply {
+    let yes = |yes: bool| if yes { Reply::Yes } else { Reply::Stop };
+    match question {
+        Question::Overwrite(overwrite) => {
+            let overwrite = overwrite.clone();
+            let answer = Dialog::execute(waker, move |tree| {
+                OverwriteQuery::insert_for(tree, Frame::default(), &overwrite)
+            })
+            .await;
+            match answer
+                .ok()
+                .and_then(|answer| answer.get::<OverwriteAnswer>().cloned())
+            {
+                Some(choice) => Reply::Choice(choice),
+                None => Reply::Stop,
+            }
+        }
+        // DN's `dlQueryCreateDir`.
+        Question::CreateDirectory { path } => {
+            let prompt = format!(
+                "Would you like to create directory {}?",
+                escape_caption(&path.display().to_string())
+            );
+            yes(ask_yes_no(waker, prompt, "Confirm").await)
+        }
+        // DN's `erNotDiskSpace1`: Yes goes on without this file.
+        Question::NoRoom { dest, .. } => {
+            let name = dest
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let prompt = format!(
+                "There is not enough room to copy file {}. Copy other files?",
+                escape_caption(&name)
+            );
+            yes(ask_yes_no(waker, prompt, "Warning").await)
+        }
+        Question::Failure { message, .. } => yes(ask_skip(waker, message).await),
+    }
+}
+
+/// An error with *Skip* and *Cancel*: true to go on without this file.
+async fn ask_skip(waker: &Waker, message: &str) -> bool {
+    let prompt = escape_caption(message);
+    let answer = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Error".to_string());
+        dialog.prompt.set(prompt);
+        dialog.buttons.set("ok-cancel".to_string());
+        let ok = dialog.ok;
+        let text = tree.get::<Button>(ok).expect("a Button").text;
+        text.unbind();
+        text.set("~S~kip".to_string());
+        id
+    })
+    .await;
+    answer.is_ok_and(|answer| answer.get::<bool>() == Some(&true))
+}
+
+// -- deleting -----------------------------------------------------------------
+
+/// What F8 or Shift+F8 found when it was pressed.
+pub struct DeleteFiles {
+    pub panel: WidgetId,
+    pub other: WidgetId,
+    pub entries: Vec<DirEntry>,
+    pub here: PathBuf,
+}
+
+/// Ask, delete on a thread, and let both panels look again.
+///
+/// [`copy_files`]' shape: the Delete dialog, then the eraser on a thread
+/// with [`watch_job`] between the two -- the *Erase* box, and the worker's
+/// *not empty*, *read-only* and failure questions.  What went is untagged;
+/// what was kept keeps its tag.
+pub async fn delete_files(waker: Waker, delete: DeleteFiles) {
+    let DeleteFiles {
+        panel,
+        other,
+        entries,
+        here,
+    } = delete;
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        DeleteDialog::insert_for(tree, Frame::default(), &entries, &here)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<EraseRequest>().cloned() else {
+        return;
+    };
+    let job = EraseJob::new();
+    let _stop = StopOnDrop((*job).clone());
+    let (finished, work) = oneshot::channel();
+    let (worker_job, run) = (job.clone(), fileerase::runner());
+    std::thread::spawn(move || {
+        let _ = finished.send(run(&request, &worker_job));
+    });
+    let box_job = job.clone();
+    let done = watch_job(
+        &waker,
+        work,
+        &job,
+        move |tree| DeleteProgress::insert_for(tree, Frame::default(), box_job.clone()),
+        async |question| answer_erase_question(&waker, question).await,
+    )
+    .await;
+    forget_done(&waker, panel, other, &done);
+}
+
+/// Put one of the eraser's questions to the user, and answer as it expects.
+async fn answer_erase_question(waker: &Waker, question: &EraseQuestion) -> EraseReply {
+    match question {
+        EraseQuestion::Failure { message, .. } => {
+            if ask_skip(waker, message).await {
+                EraseReply::Yes
+            } else {
+                EraseReply::Stop
+            }
+        }
+        _ => {
+            let question = question.clone();
+            let answer = Dialog::execute(waker, move |tree| {
+                EraseQuery::insert_for(tree, Frame::default(), &question)
+            })
+            .await;
+            answer
+                .ok()
+                .and_then(|answer| answer.get::<EraseReply>().copied())
+                .unwrap_or(EraseReply::Stop)
+        }
+    }
+}
+
+// -- symbolic links -----------------------------------------------------------
+
+/// Ask where, link each entry there, and let both panels look again.
+///
+/// [`copy_files`]' shape without the worker: the target is read as Copy's
+/// is, a directory that is not there yet is offered as Copy offers it, and a
+/// link that cannot be made puts Copy's *Skip* / *Cancel*.  What was linked
+/// is untagged.  `copy.is_move` is not read.
+pub async fn make_links(waker: Waker, copy: CopyFiles) {
+    let CopyFiles {
+        panel,
+        other,
+        entries,
+        here,
+        there,
+        hidden,
+        ..
+    } = copy;
+    let dialog_here = here.clone();
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        LinkDialog::insert_for(
+            tree,
+            Frame::default(),
+            &entries,
+            &dialog_here,
+            Some(&there),
+            hidden,
+        )
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<LinkRequest>().cloned() else {
+        return;
+    };
+    let linked = link_each(&waker, &request, &here).await;
+    waker.call(move |context| {
+        let tree = &context.tree;
+        if let Some(found) = tree.get::<Panel>(panel) {
+            if !linked.is_empty() {
+                let mut marked = found.marked.get();
+                marked.retain(|name| !linked.contains(name));
+                found.marked.set(marked);
+            }
+            found.reload();
+        }
+        if let Some(found) = tree.get::<Panel>(other) {
+            found.reload();
+        }
+    });
+}
+
+/// Make the links `request` asks for; answer the names of the sources
+/// linked.
+async fn link_each(
+    waker: &Waker,
+    request: &LinkRequest,
+    here: &std::path::Path,
+) -> HashSet<String> {
+    let mut linked = HashSet::new();
+    let destination = filecopy::resolve_target(&request.target, &request.sources, here);
+    if destination.create {
+        let prompt = format!(
+            "Would you like to create directory {}?",
+            escape_caption(&destination.directory.display().to_string())
+        );
+        if !ask_yes_no(waker, prompt, "Confirm").await {
+            return linked;
+        }
+        if let Err(error) = std::fs::create_dir_all(&destination.directory) {
+            ask_skip(
+                waker,
+                &filecopy::error_message(&destination.directory, &error),
+            )
+            .await;
+            return linked;
+        }
+    }
+    for source in &request.sources {
+        let dest = destination.path_for(source);
+        if let Err(error) = filelink::make_link(source, &dest, request.relative) {
+            if !ask_skip(waker, &filecopy::error_message(&dest, &error)).await {
+                break;
+            }
+            continue;
+        }
+        if let Some(name) = source.file_name() {
+            linked.insert(name.to_string_lossy().into_owned());
+        }
+    }
+    linked
+}
+
+/// Say that a directory could not be made, and why, and wait for OK.
+pub async fn cannot_make_directory(waker: &Waker, error: &std::io::Error) {
+    let prompt = error_text(error);
+    let _ = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog
+            .modal()
+            .title
+            .set("Cannot make directory".to_string());
+        dialog.prompt.set(prompt);
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+impl Widget for Manager {
+    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
+        self.markup.base.layout(id, tree, width, height);
+    }
+
+    fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.mounted(id, tree);
+        self.remember_panel(id, tree);
+        self.follow_effects(id, tree);
+        self.quick_view_follows_panel(id, tree);
+    }
+
+    fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.markup.base.unmounting(id, tree);
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.markup.base.render(frame, surface);
+    }
+
+    fn render_after(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.markup.base.render_after(frame, surface);
+    }
+
+    fn intercept_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.intercept_mouse_click(id, tree, event)
+    }
+
+    fn intercept_double_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.intercept_double_click(id, tree, event)
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_mouse_click(id, tree, event)
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_double_click(id, tree, event)
+    }
+
+    /// Window's: the keyboard move mode Ctrl+F5 starts.
+    fn on_key<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        self.markup.base.on_key(id, tree, event)
+    }
+
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        let mut keys = ManagerMarkup::keys();
+        keys.extend(Manager::gray_keys());
+        keys
+    }
+
+    /// Ctrl+H is ticked in the menu while the active panel shows its
+    /// dot-files.
+    fn checks(&self, _id: WidgetId, tree: &Tree, command: &dyn Command) -> Option<bool> {
+        (command as &dyn std::any::Any)
+            .is::<ToggleHidden>()
+            .then(|| Manager::shows_hidden(tree, self.active_panel.get()))
+    }
+
+    /// Tagging and the quick search are the active panel's, and not while
+    /// the tree or the quick view standing beside it has the keyboard --
+    /// those are not a listing.  Asked of a menu too, where neither has it
+    /// and the panel is meant.
+    fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        let command = command as &dyn std::any::Any;
+        let by_key = command
+            .downcast_ref::<Delete>()
+            .map(|delete| delete.by_key)
+            .or_else(|| {
+                command
+                    .downcast_ref::<DeleteSingle>()
+                    .map(|delete| delete.by_key)
+            });
+        if by_key == Some(true) && Manager::command_line_has_text(id, tree) {
+            // Disabled, so Del deletes a character and Shift+Del cuts.
+            return false;
+        }
+        if command.is::<DeleteSingle>() {
+            return !(tree.geometry(self.directory_tree).focus_within.get()
+                || tree.geometry(self.quick).focus_within.get())
+                && Manager::cursor_entry(tree, self.active_panel.get()).is_some();
+        }
+        if command.is::<Copy>()
+            || command.is::<RenameMove>()
+            || command.is::<MakeLink>()
+            || command.is::<Delete>()
+        {
+            // DN's `GetSelection` answering nil: nothing tagged and the
+            // cursor on `..`, or a listing that is not a panel's.
+            return !(tree.geometry(self.directory_tree).focus_within.get()
+                || tree.geometry(self.quick).focus_within.get())
+                && !Manager::selection(tree, self.active_panel.get()).is_empty();
+        }
+        if let Some(scroll) = command.downcast_ref::<ScrollNames>() {
+            // Disabled with text on the line, or nothing to scroll that way,
+            // so the key moves the caret.
+            return !(tree.geometry(self.directory_tree).focus_within.get()
+                || tree.geometry(self.quick).focus_within.get())
+                && !Manager::command_line_has_text(id, tree)
+                && tree
+                    .get::<Panel>(self.active_panel.get())
+                    .is_some_and(|panel| panel.can_scroll_names(scroll.step));
+        }
+        let by_key = if let Some(select) = command.downcast_ref::<SelectGroup>() {
+            select.by_key
+        } else if let Some(unselect) = command.downcast_ref::<UnselectGroup>() {
+            unselect.by_key
+        } else if let Some(invert) = command.downcast_ref::<InvertSelection>() {
+            invert.by_key
+        } else if let Some(go) = command.downcast_ref::<GoParent>() {
+            // Disabled with text on the line, Backspace edits it.
+            go.by_key
+        } else if command.is::<ToggleMark>() || command.is::<QuickSearch>() {
+            false
+        } else {
+            return true;
+        };
+        if by_key && Manager::command_line_has_text(id, tree) {
+            // Disabled, so the key falls through and types its character.
+            return false;
+        }
+        !(tree.geometry(self.directory_tree).focus_within.get()
+            || tree.geometry(self.quick).focus_within.get())
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        vec![
+            EventType::of::<SwitchPanel>(),
+            EventType::of::<Rescan>(),
+            EventType::of::<MakeDirectory>(),
+            EventType::of::<Copy>(),
+            EventType::of::<RenameMove>(),
+            EventType::of::<MakeLink>(),
+            EventType::of::<Delete>(),
+            EventType::of::<DeleteSingle>(),
+            EventType::of::<ToggleTree>(),
+            EventType::of::<ToggleShowMode>(),
+            EventType::of::<ToggleHidden>(),
+            EventType::of::<ToggleMark>(),
+            EventType::of::<GoParent>(),
+            EventType::of::<QuickSearch>(),
+            EventType::of::<ScrollNames>(),
+            EventType::of::<SelectGroup>(),
+            EventType::of::<UnselectGroup>(),
+            EventType::of::<InvertSelection>(),
+            EventType::of::<ChangeDirectory>(),
+            EventType::of::<QuickView>(),
+            EventType::of::<View>(),
+            EventType::of::<ViewAsText>(),
+            EventType::of::<ViewAsHex>(),
+            EventType::of::<Edit>(),
+        ]
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        if self.command(id, tree, event) {
+            return handled(true);
+        }
+        self.markup.base.on_custom_event(id, tree, event)
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.markup.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.markup.base)
+    }
+
+    fn type_names(&self) -> Vec<&'static str> {
+        ManagerMarkup::TYPE_NAMES.to_vec()
+    }
+}
