@@ -58,7 +58,8 @@ type Kept = (PathBuf, String, i32, i32);
 pub type Marked = BTreeSet<String>;
 
 /// One line in a panel: a name, whether it is a directory, its size, its
-/// permission bits, when it was last modified and whether it is a symlink.
+/// permission bits, when it was last modified, who owns it and whether it is
+/// a symlink.
 ///
 /// `mode` is the link's *target*'s, except for a link pointing nowhere,
 /// where there is no target to describe and it is the link's own.
@@ -79,6 +80,33 @@ pub struct DirEntry {
     /// What the link holds, if it is one and could be read: shown, not
     /// followed, so a name that is not UTF-8 is shown with `�`.
     pub link_target: Option<String>,
+    /// `st_uid` and `st_gid`; `None` for an entry that could not be read.
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+}
+
+/// A user's or group's name by id, asked once per id rather than once per row
+/// painted (Python's `lru_cache`): the password and group databases do not
+/// change under a running listing often enough to matter.  The thread's, as
+/// the application runs on one.
+fn cached_name(kind: char, id: u32) -> String {
+    thread_local! {
+        static NAMES: std::cell::RefCell<std::collections::HashMap<(char, u32), String>> =
+            std::cell::RefCell::default();
+    }
+    NAMES.with(|names| {
+        names
+            .borrow_mut()
+            .entry((kind, id))
+            .or_insert_with(|| {
+                if kind == 'u' {
+                    crate::fileattr::user_name(id)
+                } else {
+                    crate::fileattr::group_name(id)
+                }
+            })
+            .clone()
+    })
 }
 
 impl DirEntry {
@@ -187,12 +215,27 @@ impl DirEntry {
         )
     }
 
+    /// `user:group`, as `ls -l` names them, a number where no name is
+    /// known, and blank for an entry that could not be read.
+    ///
+    /// DOS had no owners, so DN had no such column; this is the detailed
+    /// mode's one addition beyond reading DN's columns for POSIX.
+    pub fn display_owner(&self) -> String {
+        match (self.uid, self.gid) {
+            (Some(uid), Some(gid)) => {
+                format!("{}:{}", cached_name('u', uid), cached_name('g', gid))
+            }
+            _ => String::new(),
+        }
+    }
+
     /// What one detailed-mode column shows of this entry.
     fn column_text(&self, column: Column) -> String {
         match column {
             Column::Name => self.name.clone(),
             Column::Size => self.display_size(),
             Column::Attributes => self.display_attributes(),
+            Column::Owner => self.display_owner(),
             Column::Date => self.display_date(),
         }
     }
@@ -222,6 +265,8 @@ fn entry_of(name: String, metadata: &std::fs::Metadata) -> DirEntry {
         mtime: metadata.mtime() as f64 + f64::from(metadata.mtime_nsec() as u32) / 1e9,
         is_link: false,
         link_target: None,
+        uid: Some(metadata.uid()),
+        gid: Some(metadata.gid()),
     }
 }
 
@@ -260,6 +305,7 @@ pub enum Column {
     Name,
     Size,
     Attributes,
+    Owner,
     Date,
 }
 
@@ -270,26 +316,49 @@ impl Column {
             Column::Name => "Name",
             Column::Size => "Size",
             Column::Attributes => "Attr",
+            Column::Owner => "Owner",
             Column::Date => "Date",
         }
     }
 
-    /// How wide the column is; the name's takes what is left.
-    pub fn width(self) -> i32 {
+    /// How wide the column is; the name's takes what is left, and the
+    /// owner's is measured off the listing ([`owner_width`]), so `None`.
+    pub fn width(self) -> Option<i32> {
         match self {
-            Column::Name => 0,
-            Column::Size => 8,
-            Column::Attributes => 9,
-            Column::Date => 14,
+            Column::Name => Some(0),
+            Column::Size => Some(8),
+            Column::Attributes => Some(9),
+            Column::Owner => None,
+            Column::Date => Some(14),
         }
     }
 }
 
 /// The detailed mode's columns after the name, left to right.
-pub const DETAIL_ORDER: [Column; 3] = [Column::Size, Column::Attributes, Column::Date];
+pub const DETAIL_ORDER: [Column; 4] = [
+    Column::Size,
+    Column::Attributes,
+    Column::Owner,
+    Column::Date,
+];
 
 /// The columns given up, in this order, when the name would get too narrow.
-pub const DROP_ORDER: [Column; 2] = [Column::Attributes, Column::Date];
+pub const DROP_ORDER: [Column; 3] = [Column::Owner, Column::Attributes, Column::Date];
+
+/// The widest the owner column grows; a longer `user:group` ends in `...`.
+pub const MAX_OWNER_WIDTH: i32 = 17;
+
+/// The owner column's width: its longest `user:group`, never narrower than
+/// its heading nor wider than [`MAX_OWNER_WIDTH`].
+pub fn owner_width(items: &[Item]) -> i32 {
+    let longest = items
+        .iter()
+        .filter_map(|item| item.get::<DirEntry>())
+        .map(|entry| text_width(&entry.display_owner()))
+        .max()
+        .unwrap_or(0);
+    (Column::Owner.heading().len() as i32).max(longest.min(MAX_OWNER_WIDTH))
+}
 
 /// The narrowest the detailed mode lets the name column get before it gives
 /// up a column to widen it.
@@ -298,12 +367,14 @@ pub const MIN_NAME_WIDTH: i32 = 12;
 /// `(column, x, width)` for every detailed-mode column, the name's first.
 ///
 /// Each column after the name has a divider in the cell before it.  The name
-/// takes whatever is left; when that is under [`MIN_NAME_WIDTH`], the
-/// attributes go, and then the date.
-pub fn detail_columns(inset: i32, inner: i32) -> Vec<(Column, i32, i32)> {
+/// takes whatever is left; when that is under [`MIN_NAME_WIDTH`], the owner
+/// goes, then the attributes, and then the date.  The owner column is
+/// `owner` wide: [`owner_width`] of the listing.
+pub fn detail_columns(inset: i32, inner: i32, owner: i32) -> Vec<(Column, i32, i32)> {
     let mut shown = DETAIL_ORDER.to_vec();
+    let width = |column: Column| column.width().unwrap_or(owner);
     let rest =
-        |shown: &[Column]| inner - shown.iter().map(|column| column.width() + 1).sum::<i32>();
+        |shown: &[Column]| inner - shown.iter().map(|&column| width(column) + 1).sum::<i32>();
     for column in DROP_ORDER {
         if rest(&shown) >= MIN_NAME_WIDTH {
             break;
@@ -314,8 +385,8 @@ pub fn detail_columns(inset: i32, inner: i32) -> Vec<(Column, i32, i32)> {
     let mut columns = vec![(Column::Name, inset, name_width)];
     let mut x = inset + name_width + 1;
     for column in shown {
-        columns.push((column, x, column.width()));
-        x += column.width() + 1;
+        columns.push((column, x, width(column)));
+        x += width(column) + 1;
     }
     columns
 }
@@ -651,9 +722,12 @@ impl Panel {
         let view_mode = Reactive::new(ShowMode::Simple).named("Panel.view_mode");
         let gutter_width = Computed::new(move || gutter_of(&geometry)).named("Panel.gutter_width");
         let (inset, inner) = (base.inset, base.inner_width);
-        let detail = Computed::new(move || detail_columns(inset.get(), inner.get()))
-            .named("Panel.detail_columns");
         let (items, scroll, rows) = (base.items, base.scroll, base.rows);
+        let detail = Computed::new(move || {
+            let owner = items.with(|items| owner_width(items));
+            detail_columns(inset.get(), inner.get(), owner)
+        })
+        .named("Panel.detail_columns");
         let listed = Computed::new(move || {
             let names = items.with(|items| name_lengths(items));
             list_columns(
@@ -1370,11 +1444,7 @@ impl ListPainter for Panel {
                     // The cursor bar covers the dividers; draw them back in it.
                     surface.draw_text(x - 1, y, &self.divider_glyph(), style, Some(1));
                 }
-                let text: String = entry
-                    .column_text(column)
-                    .chars()
-                    .take(width as usize)
-                    .collect();
+                let text = fit_text(&entry.column_text(column), width);
                 surface.draw_text(x, y, &text, style, Some(width));
             }
             return;

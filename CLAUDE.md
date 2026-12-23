@@ -1132,6 +1132,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   under *Warning*. Tests beyond Python's: a `[?]` pressed round to blank while the octal line holds the keyboard is
   a change (only the grid's `[?]` can tell then; a mutation showed it uncaught); `copy_dialog::question_of` reads
   a question's prompt and visible captions for the copy and delete tests.
+- Owner column (Python's `9284310a1`): `DirEntry` gained `uid`/`gid` (`Option<u32>`, read with the directory) and
+  `display_owner` (`user:group` through `fileattr::user_name`/`group_name`, a number where no name is known, blank
+  unread), the names cached per id in a thread-local map (Python's `lru_cache`). The detailed mode's `Column::Owner`
+  sits between Attr and Date; `Column::width` is now an `Option` (the owner's `None`), measured off the listing by
+  `owner_width(items)` -- the longest owner, at least the heading, at most `MAX_OWNER_WIDTH` (17) -- and passed to
+  `detail_columns(inset, inner, owner)`, whose computed now reads the items; `DROP_ORDER` gives up the owner first.
+  Every detail cell is cut with `fit_text`, so a long owner ends in `...`. Tests beyond Python's (mutations showed
+  them uncaught): the owner goes before the attributes at 48 columns, the column is never narrower than its
+  heading, the group is looked up as a group, and a long owner's ellipsis on screen. The pty driver takes
+  `DRIVE_WIDTH` (80 by default): only a 130-column screen gives a panel room for the column.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1143,7 +1153,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d76efd25b` "File attributes modal checks for changes before asking to close". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `9284310a1` "File panel detailed view owner column". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1153,7 +1163,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `9284310a1` "File panel detailed view owner column".
+Next: `283778cac` "Atuin history fix".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

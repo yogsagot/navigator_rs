@@ -72,7 +72,7 @@ use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::manager::manager::ManagerMarkup;
 use crate::widgets::manager::panel::DirEntry;
-use crate::widgets::manager::panel::panel::{Column, MIN_NAME_WIDTH, ShowMode};
+use crate::widgets::manager::panel::panel::{Column, MAX_OWNER_WIDTH, MIN_NAME_WIDTH, ShowMode};
 use crate::widgets::manager::select_dialog::SelectDialog;
 use crate::widgets::shell::clock::Clock;
 use crate::widgets::shell::command_line::CommandLine;
@@ -1120,13 +1120,26 @@ fn the_detailed_mode_draws_its_columns() {
         .collect();
     assert_eq!(
         keys,
-        [Column::Name, Column::Size, Column::Attributes, Column::Date]
+        [
+            Column::Name,
+            Column::Size,
+            Column::Attributes,
+            Column::Owner,
+            Column::Date
+        ]
     );
     let buffer = panel_paint(&panel, 60, 10);
     let heading = text_at(&buffer, 1);
-    for title in ["Name", "Size", "Attr", "Date"] {
+    for title in ["Name", "Size", "Attr", "Owner", "Date"] {
         assert!(heading.contains(title), "{heading}");
     }
+    let owner = panel
+        .entries()
+        .into_iter()
+        .find(|entry| entry.name == "two.txt")
+        .unwrap()
+        .display_owner();
+    let owner: String = owner.chars().take(5).collect();
     let row = (2..9)
         .map(|y| text_at(&buffer, y))
         .find(|row| row.contains("two.txt"))
@@ -1136,16 +1149,155 @@ fn the_detailed_mode_draws_its_columns() {
         cells[1..cells.len() - 1].iter().collect()
     };
     assert!(
-        row.contains("2K") && row.contains("rw") && inner.matches('│').count() == 3,
+        row.contains("2K")
+            && row.contains("rw")
+            && row.contains(&owner)
+            && inner.matches('│').count() == 4,
         "{row}"
     );
     // The name column takes what the others leave.
-    let (_, x, width) = panel.detail_columns.get()[0];
-    assert_eq!((x, width), (1, 58 - (8 + 9 + 14 + 3)));
+    let columns = panel.detail_columns.get();
+    let owner_width = columns[3].2;
+    let (_, x, width) = columns[0];
+    assert_eq!((x, width), (1, 58 - (8 + 9 + owner_width + 14 + 4)));
 }
 
 #[test]
-fn a_narrow_detailed_panel_gives_up_attributes_first() {
+fn the_owner_column_is_user_colon_group() {
+    let (_directory, root) = fixture();
+    let (panel, _) = panel(&root);
+    let entry = panel
+        .entries()
+        .into_iter()
+        .find(|entry| entry.name == "one.txt")
+        .unwrap();
+    // SAFETY: `getuid` and `getgid` cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let expected = format!(
+        "{}:{}",
+        crate::fileattr::user_name(uid),
+        crate::fileattr::group_name(gid)
+    );
+    assert_eq!(entry.display_owner(), expected);
+    // An id with no name is shown as its number; an unread entry as nothing.
+    let unknown = DirEntry {
+        uid: Some(2_000_000_001),
+        gid: Some(2_000_000_002),
+        ..DirEntry::default()
+    };
+    assert_eq!(unknown.display_owner(), "2000000001:2000000002");
+    assert_eq!(DirEntry::default().display_owner(), "");
+}
+
+#[test]
+fn the_owner_column_is_as_wide_as_the_longest_owner() {
+    let (_directory, root) = fixture();
+    let (panel, _) = sized_panel(&root, 80, 10);
+    panel.cycle_view_mode();
+    settle();
+    let longest = panel
+        .entries()
+        .iter()
+        .map(|entry| entry.display_owner().chars().count() as i32)
+        .max()
+        .unwrap();
+    let width = panel
+        .detail_columns
+        .get()
+        .into_iter()
+        .find(|column| column.0 == Column::Owner)
+        .unwrap()
+        .2;
+    assert_eq!(width, 5.max(longest.min(MAX_OWNER_WIDTH)));
+}
+
+/// Beyond Python's: a `user:group` past the cap ends in `...` rather than
+/// being cut off mid-name, and the column stops at the cap.
+#[test]
+fn a_long_owner_ends_in_an_ellipsis() {
+    let (_directory, root) = fixture();
+    let (panel, _) = sized_panel(&root, 80, 10);
+    panel.cycle_view_mode();
+    let entry = DirEntry {
+        name: "far.txt".to_string(),
+        uid: Some(2_000_000_001),
+        gid: Some(2_000_000_002),
+        ..DirEntry::default()
+    };
+    panel
+        .items
+        .set(vec![navml::widgets::dialog::list_viewer::Item::new(entry)]);
+    settle();
+    let columns = panel.detail_columns.get();
+    let owner = columns
+        .iter()
+        .find(|column| column.0 == Column::Owner)
+        .unwrap();
+    assert_eq!(owner.2, MAX_OWNER_WIDTH);
+    let buffer = panel_paint(&panel, 80, 10);
+    let row = text_at(&buffer, 2);
+    assert!(row.contains("│2000000001:200...│"), "{row}");
+}
+
+/// Beyond Python's: the owner goes before the attributes -- at a width where
+/// giving up one is enough, it is the owner.
+#[test]
+fn the_owner_is_given_up_before_the_attributes() {
+    let (_directory, root) = fixture();
+    let (panel, _) = sized_panel(&root, 48, 10);
+    panel.cycle_view_mode();
+    settle();
+    let keys: Vec<Column> = panel.detail_columns.get().iter().map(|c| c.0).collect();
+    assert_eq!(
+        keys,
+        [Column::Name, Column::Size, Column::Attributes, Column::Date]
+    );
+}
+
+/// Beyond Python's: a listing with no owner to show still gets a column as
+/// wide as its heading.
+#[test]
+fn the_owner_column_is_never_narrower_than_its_heading() {
+    let (_directory, root) = fixture();
+    let (panel, _) = sized_panel(&root, 80, 10);
+    panel.cycle_view_mode();
+    let entry = DirEntry {
+        name: "unread".to_string(),
+        ..DirEntry::default()
+    };
+    panel
+        .items
+        .set(vec![navml::widgets::dialog::list_viewer::Item::new(entry)]);
+    settle();
+    let columns = panel.detail_columns.get();
+    let owner = columns
+        .iter()
+        .find(|column| column.0 == Column::Owner)
+        .unwrap();
+    assert_eq!(owner.2, "Owner".len() as i32);
+}
+
+/// Beyond Python's: the group is looked up as a group, which a gid whose
+/// number is also some user's tells apart.
+#[test]
+fn the_owner_names_the_group_by_its_own_database() {
+    use crate::fileattr::{group_name, user_name};
+    let Some(gid) = (0..1000).find(|&gid| user_name(gid) != group_name(gid)) else {
+        return;
+    };
+    let entry = DirEntry {
+        uid: Some(gid),
+        gid: Some(gid),
+        ..DirEntry::default()
+    };
+    assert_eq!(
+        entry.display_owner(),
+        format!("{}:{}", user_name(gid), group_name(gid))
+    );
+}
+
+#[test]
+fn a_narrow_detailed_panel_gives_up_owner_and_attributes_first() {
     let (_directory, root) = fixture();
     let (panel, _) = panel(&root);
     panel.cycle_view_mode();
