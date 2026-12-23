@@ -176,7 +176,7 @@ impl CopyDialog {
         tree.find::<InputLine>(entry)
             .expect("an InputLine")
             .select_all();
-        let (session_mode, session_options) = SESSION.with(Cell::get);
+        let (session_mode, session_options) = SESSION.get();
         let radios = tree.find::<RadioButtons>(mode).expect("RadioButtons");
         radios.value.set(session_mode);
         radios.sel.set(session_mode as i32);
@@ -198,7 +198,7 @@ impl CopyDialog {
                 return Answer::CANCEL;
             }
             let (mode, options) = (mode.get(), options.get());
-            SESSION.with(|session| session.set((mode, options)));
+            SESSION.set((mode, options));
             Answer::of(CopyRequest {
                 sources: sources.clone(),
                 target,
