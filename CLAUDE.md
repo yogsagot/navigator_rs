@@ -1120,6 +1120,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `MkdirDialog` and `ChangeDirDialog` say yes in their markup, and `CompletionList` turns its drop-down's off (it is
   over the command line, not a dialog). Tests beyond Python's: the time face closes too, and a click past the
   completion list leaves it open.
+- File attributes modal asks before closing (Python's `d76efd25b`): navml's `Dialog` gained **`yes-no`** (`mfYesButton
+  + mfNoButton`: Yes and No, no Cancel; Esc still answers `None`), which the manager's `ask_yes_no` (now
+  `pub(crate)`) asks with, and **`Dialog::set_close_question(must_ask, ask)`** -- Python's overridden `must_ask`/
+  `ask_to_close`, the same shape as `Window::set_close_question` (`MustAsk`, `AskToClose`) -- behind
+  **`Dialog::request_close`**: Esc (the `Cancel` instance handler), the close icon and so a click outside close at
+  once unless `must_ask`, else a spawned task asks and closes on yes if the dialog is still up. The Cancel button
+  closes without asking, as before. Python's `Modal.request_close` has no counterpart: a plain `Modal`'s icon still
+  closes it, and `Dialog` overrides the press itself. `AttrDialog` snapshots every value the user can change when
+  built (`AttrState::snapshot`, `must_ask` comparing against it) and asks *Changes will be lost. Are you sure?*
+  under *Warning*. Tests beyond Python's: a `[?]` pressed round to blank while the octal line holds the keyboard is
+  a change (only the grid's `[?]` can tell then; a mutation showed it uncaught); `copy_dialog::question_of` reads
+  a question's prompt and visible captions for the copy and delete tests.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1131,7 +1143,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4dea889bc` "Secondary modals closes on click outside". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `d76efd25b` "File attributes modal checks for changes before asking to close". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1141,7 +1153,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `d76efd25b` "File attributes modal checks for changes before asking to close".
+Next: `9284310a1` "File panel detailed view owner column".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

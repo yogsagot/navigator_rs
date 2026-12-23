@@ -35,6 +35,13 @@
 //! chown*.  In the special column, which has none of the three, they do
 //! nothing.
 //!
+//! **Dismissing it with something changed asks first** -- Esc, the close
+//! icon or a click outside -- *Changes will be lost. Are you sure?*, and only
+//! *Yes* lets it go.  The Cancel button does not ask: pressing it is already
+//! the answer.  Changed means differing from what it opened on, so a box
+//! pressed and pressed back, or a line typed into and restored, asks
+//! nothing.  The question is navml's [`Dialog::set_close_question`].
+//!
 //! **Up and Down move between the lines** -- Octal, User, Group, Date, Time,
 //! in that order, passing over one that is disabled -- since the grid and the
 //! radio buttons each keep their arrows for themselves and the lines had no
@@ -73,6 +80,7 @@ use navml::widgets::dialog::time_field::TimeField;
 
 use crate::fileattr::{self, AttrRequest, RECURSE, Recurse, Survey};
 use crate::viewer::group_digits;
+use crate::widgets::manager::manager::manager::ask_yes_no;
 use crate::widgets::manager::panel::DirEntry;
 
 #[allow(dead_code)]
@@ -196,9 +204,34 @@ pub struct AttrState {
     date: Reactive<String>,
     clock: Reactive<String>,
     recurse: Reactive<i64>,
+    /// What the dialog opened on, which dismissing it compares against.
+    opened_on: Rc<RefCell<Option<Snapshot>>>,
 }
 
+/// Every value the user can change: the grid's value and `[?]`s, the octal
+/// line, user, group, date, time, and the recursion.
+type Snapshot = (i64, i64, String, String, String, String, String, i64);
+
 impl AttrState {
+    /// Every value the user can change, to compare with what it opened on.
+    fn snapshot(&self) -> Snapshot {
+        (
+            self.value.get_untracked(),
+            self.mixed.get_untracked(),
+            self.octal.get_untracked(),
+            self.user.get_untracked(),
+            self.group.get_untracked(),
+            self.date.get_untracked(),
+            self.clock.get_untracked(),
+            self.recurse.get_untracked(),
+        )
+    }
+
+    /// Changed from what it opened on -- a box pressed back is no change.
+    pub fn must_ask(&self) -> bool {
+        self.opened_on.borrow().as_ref() != Some(&self.snapshot())
+    }
+
     /// The grid moved: count what moved as touched, and show it.
     fn grid_changed(&self) {
         let (value, mixed) = (self.value.get(), self.mixed.get());
@@ -456,7 +489,9 @@ impl AttrDialog {
             date,
             clock,
             recurse,
+            opened_on: Rc::new(RefCell::new(None)),
         };
+        *state.opened_on.borrow_mut() = Some(state.snapshot());
         let lines = [
             octal_entry,
             user_entry,
@@ -471,6 +506,20 @@ impl AttrDialog {
         markup.base.set_accept(move || accepting.accept());
         let validating = state.clone();
         markup.base.set_valid(move |tree| validating.valid(tree));
+        let asking = state.clone();
+        markup.base.set_close_question(
+            move |_| asking.must_ask(),
+            |waker| {
+                Box::pin(async move {
+                    ask_yes_no(
+                        &waker,
+                        "Changes will be lost. Are you sure?".to_string(),
+                        "Warning",
+                    )
+                    .await
+                })
+            },
+        );
         AttrDialog {
             markup,
             state,

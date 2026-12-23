@@ -602,6 +602,31 @@ fn a_hidden_button_is_out_of_the_tab_order_and_the_shortcut_walk() {
     assert!(!Modal::controls(&tree, id).contains(&cancel));
 }
 
+/// `mfYesButton + mfNoButton`: a question with two answers.
+#[test]
+fn yes_no_is_yes_and_no_with_no_cancel() {
+    let mut tree = Tree::new();
+    let id = Dialog::insert(&mut tree, Frame::default());
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    dialog.buttons.set("yes-no".to_string());
+    let (ok, no) = (dialog.ok, dialog.no);
+    navkit::testing::settle();
+    let dialog = tree.get::<Dialog>(id).unwrap();
+    let shown: Vec<WidgetId> = dialog
+        .buttons_row()
+        .into_iter()
+        .filter(|&button| tree.geometry(button).visible.get())
+        .collect();
+    assert_eq!(shown, [ok, no]);
+    let text = |button| tree.find::<Button>(button).unwrap().text.get();
+    assert_eq!(
+        (text(ok), text(no)),
+        ("~Y~es".to_string(), "~N~o".to_string())
+    );
+    let order = tree.focusable(id);
+    assert_eq!(order[order.len() - 2..], [ok, no]);
+}
+
 // -- Timer --------------------------------------------------------------------
 
 /// Counts the `TimerEvent`s its children raise.

@@ -31,6 +31,9 @@
 use crate::widgets::dialog::history::History;
 use std::any::Any;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use navkit::application::{Waker, is_dispatching};
@@ -46,6 +49,7 @@ use crate::commands::{Cancel, Default, SelectNext, SelectPrevious};
 use crate::component::Component;
 use crate::widgets::dialog::button::{Button, ClickEvent};
 use crate::widgets::dialog::modal::Modal;
+use crate::widgets::window::window::{AskToClose, MustAsk};
 
 mod dialog_nml {
     include!(concat!(
@@ -156,6 +160,9 @@ pub struct Dialog {
     /// Whether OK may close the dialog, if a derived dialog said; see
     /// [`Dialog::set_valid`].
     valid: Option<Validator>,
+    /// Whether dismissing must ask first, and the asking; see
+    /// [`Dialog::set_close_question`].
+    close_question: Option<(MustAsk, AskToClose)>,
 }
 
 impl std::ops::Deref for Dialog {
@@ -175,9 +182,7 @@ impl Dialog {
         let base = Modal::build(tree, id, geometry);
         let markup = DialogMarkup::build(tree, id, base);
         tree.set_handler::<Cancel, _>(id, move |tree, _| {
-            Dialog::with(tree, id, |dialog, tree| {
-                dialog.close(id, tree, Answer::CANCEL)
-            });
+            Dialog::with(tree, id, |dialog, tree| dialog.request_close(id, tree));
             handled(true)
         });
         tree.set_handler::<Default, _>(id, move |tree, _| {
@@ -211,6 +216,7 @@ impl Dialog {
             pending: None,
             accept: None,
             valid: None,
+            close_question: None,
         }
     }
 
@@ -270,6 +276,62 @@ impl Dialog {
             // Shown without `execute` -- by `overlay` directly, say.
             None => Modal::close(id, tree),
         }
+    }
+
+    // -- dismissing ----------------------------------------------------------
+
+    /// Say what dismissing needs first: Python's overridden `must_ask` and
+    /// `ask_to_close`, `Valid(cmCancel)`, as [`Dialog::set_accept`] stands
+    /// for `accept`.  `must_ask` is asked synchronously, with the tree, so a
+    /// dialog with nothing to lose still comes down in one call; `ask` runs
+    /// in a task, so it may show a dialog of its own, and answers whether
+    /// the dialog may go.  Unset, a dialog never asks.
+    pub fn set_close_question(
+        &mut self,
+        must_ask: impl Fn(&Tree) -> bool + 'static,
+        ask: impl Fn(Waker) -> Pin<Box<dyn Future<Output = bool>>> + Send + Sync + 'static,
+    ) {
+        self.close_question = Some((Rc::new(must_ask), Arc::new(ask)));
+    }
+
+    /// Whether dismissing needs the dialog's say first.
+    pub fn must_ask(&self, tree: &Tree) -> bool {
+        self.close_question
+            .as_ref()
+            .is_some_and(|(must_ask, _)| must_ask(tree))
+    }
+
+    /// Dismiss as the user asked to -- Esc, the close icon, a click outside:
+    /// at once, or after the close question.  [`Dialog::close`] stays the
+    /// unconditional one.  Neither OK nor the Cancel button comes here: a
+    /// press on Cancel is the answer itself, and asking whether it was meant
+    /// would be asking twice.
+    pub fn request_close(&mut self, id: WidgetId, tree: &mut Tree) {
+        let ask = match &self.close_question {
+            Some((must_ask, ask)) if must_ask(tree) => ask.clone(),
+            _ => {
+                self.close(id, tree, Answer::CANCEL);
+                return;
+            }
+        };
+        // Started, not awaited: a handler that waited on a dialog would hold
+        // the loop the question's keys arrive on.
+        let Some(waker) = tree.waker() else {
+            return;
+        };
+        let _ = tree.spawn(async move {
+            if !ask(waker.clone()).await {
+                return;
+            }
+            waker.call(move |context| {
+                let tree = &mut context.tree;
+                if tree.contains(id) && tree.parent(id).is_some() {
+                    Dialog::with(tree, id, |dialog, tree| {
+                        dialog.close(id, tree, Answer::CANCEL)
+                    });
+                }
+            });
+        });
     }
 
     /// Remember every line in dialog `id` that has a history button.
@@ -395,7 +457,8 @@ impl DialogEvents for Dialog {
         true
     }
 
-    /// `yes-no-cancel`'s *No*: an answer, and a different one from Cancel's.
+    /// *No* of `yes-no-cancel` and `yes-no`: an answer, and a different one
+    /// from Cancel's.
     async fn on_no_click(&mut self, id: WidgetId, tree: &mut Tree, _event: &ClickEvent) -> bool {
         self.close(id, tree, Answer::of(false));
         true
@@ -463,7 +526,9 @@ impl Widget for Dialog {
     /// specific hook does not take the general one away; it sits in front
     /// of it, the same order an emitted event already walks in -- and
     /// dismissing is the right thing for a button this widget has not been
-    /// told about.
+    /// told about.  It closes without [`Dialog::must_ask`]: pressing Cancel
+    /// already says the changes are to go, where Esc and the close icon may
+    /// be a slip.
     fn on_custom_event<'a>(
         &'a mut self,
         id: WidgetId,
@@ -486,7 +551,7 @@ impl Widget for Dialog {
     ) -> Handled<'a> {
         let frame = tree.frame(id);
         if self.modal().hits_close(&frame, event) {
-            self.close(id, tree, Answer::CANCEL);
+            self.request_close(id, tree);
             return handled(true);
         }
         handled(false)

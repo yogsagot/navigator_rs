@@ -466,6 +466,21 @@ pub(super) fn record<T: Send + 'static>(
     })
 }
 
+/// The top modal's prompt and the captions of its buttons on show, if it is
+/// a dialog: what a question asks, and what it lets the user answer.
+pub(super) fn question_of(context: &mut AppContext) -> Option<(String, Vec<String>)> {
+    let tree = &context.tree;
+    let modal = tree.modal()?;
+    let dialog = tree.find::<Dialog>(modal)?;
+    let captions = dialog
+        .buttons_row()
+        .into_iter()
+        .filter(|&button| tree.geometry(button).visible.get())
+        .map(|button| tree.find::<Button>(button).unwrap().text.get())
+        .collect();
+    Some((dialog.prompt.get(), captions))
+}
+
 pub(super) fn modal_is<T: Widget>(context: &AppContext) -> bool {
     let tree = &context.tree;
     tree.modal()
@@ -561,6 +576,48 @@ fn f5_asks_before_overwriting() {
     assert_eq!(*after.lock().unwrap(), [true]);
     assert_eq!(fs::read_to_string(b.join("one.txt")).unwrap(), "old");
     assert_eq!(fs::read_to_string(b.join("two.txt")).unwrap(), "two");
+}
+
+#[test]
+fn f5_to_a_missing_directory_asks_yes_or_no_to_create_it() {
+    let (_directory, a, b) = two();
+    let mut app = navigator_on(&a, &b);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let target = format!("{}/", b.join("new").display());
+    let actions = vec![
+        cursor_on("one.txt"),
+        KeyEvent::new("f5").into(),
+        Action::call(|_| {}),
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let id = tree.modal().unwrap();
+            let field = tree.get::<CopyDialog>(id).unwrap().target;
+            tree.get::<Field>(field).unwrap().value.set(target);
+        }),
+        KeyEvent::new("enter").into(),
+        Action::call(|_| {}),
+        Action::call(|_| {}),
+        Action::call(|_| {}),
+        record(&asked, question_of),
+        KeyEvent {
+            char: Some('y'),
+            alt: true,
+            ..KeyEvent::new("y")
+        }
+        .into(),
+        Action::call(|_| {}),
+        Action::call(|_| {}),
+        Action::call(|_| {}),
+        record(&after, |context| context.tree.modal().is_none()),
+    ];
+    run_app_settling(&mut app, actions, SETTLE).unwrap();
+    let asked = asked.lock().unwrap();
+    let (prompt, buttons) = asked[0].clone().unwrap();
+    assert!(prompt.starts_with("Would you like to create directory"));
+    assert_eq!(buttons, ["~Y~es", "~N~o"]);
+    assert_eq!(*after.lock().unwrap(), [true]);
+    assert_eq!(fs::read_to_string(b.join("new/one.txt")).unwrap(), "one");
 }
 
 #[test]

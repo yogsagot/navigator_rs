@@ -19,8 +19,8 @@ use navml::widgets::dialog::dialog::Dialog;
 use tempfile::TempDir;
 
 use super::copy_dialog::{
-    SETTLE, cursor_on, entry, file, left_of, manager_of, modal_is, navigator_on, record,
-    screen_text,
+    SETTLE, cursor_on, entry, file, left_of, manager_of, modal_is, navigator_on, question_of,
+    record, screen_text,
 };
 use crate::commands::{Delete, DeleteSingle};
 use crate::fileerase::{self, ERASING_FILE, EraseJob, EraseQuestion, EraseRequest};
@@ -491,12 +491,7 @@ fn cancel_on_the_progress_box_asks_before_it_stops() {
         }),
         KeyEvent::new("escape").into(),
         pause(),
-        record(&abort, |context| {
-            let tree = &context.tree;
-            tree.modal()
-                .and_then(|modal| tree.find::<Dialog>(modal))
-                .map(|dialog| dialog.prompt.get())
-        }),
+        record(&abort, question_of),
         KeyEvent::new("enter").into(),
         pause(),
         pause(),
@@ -506,7 +501,10 @@ fn cancel_on_the_progress_box_asks_before_it_stops() {
     assert_eq!(*shown.lock().unwrap(), [(true, true, true)]);
     assert_eq!(
         *abort.lock().unwrap(),
-        [Some("Abort operation?".to_string())]
+        [Some((
+            "Abort operation?".to_string(),
+            vec!["~Y~es".to_string(), "~N~o".to_string()]
+        ))]
     );
     assert_eq!(*after.lock().unwrap(), [true]);
     assert!(a.join("stopped").exists());

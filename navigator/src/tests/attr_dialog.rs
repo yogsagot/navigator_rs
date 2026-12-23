@@ -575,6 +575,129 @@ fn alt_e_changes_the_tagged_files_and_untags_them() {
     );
 }
 
+/// Alt and a letter, as a terminal sends it.
+fn alt_letter(letter: char) -> Action {
+    KeyEvent {
+        char: Some(letter),
+        ..alt(&letter.to_string())
+    }
+    .into()
+}
+
+/// What the top modal is: no modal, the attributes dialog, or a plain
+/// `Dialog` with its prompt and the captions of its buttons on show.
+fn top_modal(context: &mut navkit::application::AppContext) -> String {
+    let tree = &context.tree;
+    let Some(modal) = tree.modal() else {
+        return "none".to_string();
+    };
+    if tree.get::<AttrDialog>(modal).is_some() {
+        return "attributes".to_string();
+    }
+    let dialog = tree.get::<navml::widgets::Dialog>(modal).unwrap();
+    let captions: Vec<String> = dialog
+        .buttons_row()
+        .into_iter()
+        .filter(|&button| tree.geometry(button).visible.get())
+        .map(|button| {
+            tree.find::<navml::widgets::dialog::button::Button>(button)
+                .unwrap()
+                .text
+                .get()
+        })
+        .collect();
+    format!("{} {:?}", dialog.prompt.get(), captions)
+}
+
+#[test]
+fn dismissing_unchanged_closes_at_once_and_changed_asks_first() {
+    let (_directory, a, b) = two();
+    let mut app = navigator_on(&a, &b);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let question = "Changes will be lost. Are you sure? [\"~Y~es\", \"~N~o\"]";
+    let actions = vec![
+        cursor_on("one.txt"),
+        // Unchanged -- and a box pressed back is no change: Esc closes it.
+        alt_e(),
+        pause(),
+        space().into(),
+        space().into(),
+        key("escape").into(),
+        pause(),
+        record(&seen, top_modal),
+        // Changed: Esc asks, and No keeps the dialog up as it was.
+        alt_e(),
+        pause(),
+        space().into(),
+        key("escape").into(),
+        pause(),
+        pause(),
+        record(&seen, top_modal),
+        alt_letter('n'),
+        pause(),
+        record(&seen, top_modal),
+        // Esc on the question is no answer either: the dialog stays.
+        key("escape").into(),
+        pause(),
+        pause(),
+        key("escape").into(),
+        pause(),
+        record(&seen, top_modal),
+        // The close icon asks as Esc does, and Yes lets it go.
+        Action::call(|context| {
+            let tree = &context.tree;
+            let (id, _) = attr_dialog(tree);
+            let (x, y) = tree.offset(id);
+            let frame = tree.frame(id);
+            context
+                .waker()
+                .post(navkit::Event::MouseClick(MouseClickEvent {
+                    x: x + frame.x + frame.width - 4,
+                    y: y + frame.y,
+                    button: MouseButton::Left,
+                    action: MouseAction::Press,
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                }));
+        }),
+        pause(),
+        pause(),
+        record(&seen, top_modal),
+        alt_letter('y'),
+        pause(),
+        record(&seen, top_modal),
+        // The Cancel button is the answer: changed, it closes without asking.
+        alt_e(),
+        pause(),
+        space().into(),
+        pause(),
+        record(&seen, |context| {
+            let (id, _) = attr_dialog(&context.tree);
+            let dialog = context.tree.get::<AttrDialog>(id).unwrap();
+            format!("must ask {}", dialog.state.must_ask())
+        }),
+        alt_letter('c'),
+        pause(),
+        record(&seen, top_modal),
+    ];
+    run_app_settling(&mut app, actions, SETTLE).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "none",
+            question,
+            "attributes",
+            "attributes",
+            question,
+            "none",
+            "must ask true",
+            "none"
+        ]
+    );
+    assert_eq!(mode_of(&a.join("one.txt")), 0o644);
+}
+
 #[test]
 fn the_group_drop_down_offers_the_groups_on_the_current_one() {
     let (_directory, a, b) = two();
@@ -974,4 +1097,37 @@ fn a_box_pressed_back_to_mixed_is_left_alone() {
     }
     assert!(grid(&tree, bits).is_mixed(group_exec));
     assert_eq!(accept(&tree, id), None);
+}
+
+/// Beyond Python's: a `[?]` pressed round to blank leaves the value where it
+/// was, and is a change all the same -- the box no longer leaves the bit
+/// alone; pressed on round to `[?]` it is none again.  With the octal line
+/// holding the keyboard, as a click on `rwxr-xr-x` leaves it, the line is not
+/// rewritten, so only the `[?]` can tell.
+#[test]
+fn a_mixed_box_cleared_is_a_change_to_ask_about() {
+    let directory = TempDir::new().unwrap();
+    make(&directory.path().join("a"), 0o644);
+    make(&directory.path().join("b"), 0o755);
+    let (tree, id) = dialog(&[file("a"), file("b")], directory.path(), true);
+    let octal = tree
+        .get::<MaskedField>(parts(&tree, id).octal)
+        .unwrap()
+        .entry;
+    assert!(tree.focus(octal));
+    settle();
+    let bits = parts(&tree, id).bits;
+    let group_exec = 5;
+    let must_ask = |tree: &Tree| tree.get::<AttrDialog>(id).unwrap().state.must_ask();
+    assert!(!must_ask(&tree));
+    // ? -> X -> blank: the value is back, the [?] gone.
+    for _ in 0..2 {
+        grid(&tree, bits).toggle(group_exec);
+        settle();
+    }
+    assert!(!grid(&tree, bits).is_mixed(group_exec));
+    assert!(must_ask(&tree));
+    grid(&tree, bits).toggle(group_exec);
+    settle();
+    assert!(!must_ask(&tree));
 }

@@ -1223,14 +1223,14 @@ async fn watch_job<Q, R, T: Default>(
     }
 }
 
-/// A yes-no-cancel question; true only for Yes.
-async fn ask_yes_no(waker: &Waker, prompt: String, title: &'static str) -> bool {
+/// A yes-no question (Esc answers neither); true only for Yes.
+pub(crate) async fn ask_yes_no(waker: &Waker, prompt: String, title: &'static str) -> bool {
     let answer = Dialog::execute(waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
         dialog.modal().title.set(title.to_string());
         dialog.prompt.set(prompt);
-        dialog.buttons.set("yes-no-cancel".to_string());
+        dialog.buttons.set("yes-no".to_string());
         id
     })
     .await;
