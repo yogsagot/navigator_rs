@@ -122,6 +122,27 @@ impl std::ops::Deref for Shell {
     }
 }
 
+/// Whether Navigator runs as root: the effective user, as Python's
+/// `os.geteuid() == 0`.  A test pretends through [`hooks::EFFECTIVE_UID`],
+/// where Python monkeypatches `os.geteuid`.
+pub fn running_as_root() -> bool {
+    let uid = hooks::EFFECTIVE_UID.with(Cell::get).unwrap_or_else(|| {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() }
+    });
+    uid == 0
+}
+
+/// Stand-ins for what a test cannot change in the process.
+pub(crate) mod hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The effective user id [`super::running_as_root`] asks, if set.
+        pub static EFFECTIVE_UID: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+}
+
 impl Shell {
     /// Build the screen, and open the file manager on its desktop.  The root
     /// of its tree, so it is inserted rather than offering `insert`.
@@ -144,6 +165,11 @@ impl Shell {
             let base = DockLayout::build(tree, id, geometry);
             let markup = ShellMarkup::build(tree, id, base);
             geometry.set_stylesheet(scheme);
+            // `.root` on the whole screen while Navigator runs as root, so a
+            // sheet can mark every window and dialog under it.
+            if running_as_root() {
+                geometry.add_class(&["root"]);
+            }
             let (line, console) = (markup.command_line, markup.console);
             let line_widget = tree.get_mut::<CommandLine>(line).expect("a CommandLine");
             // Where the idle shell was last sent, so it is sent once per move.

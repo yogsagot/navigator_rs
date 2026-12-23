@@ -16,7 +16,7 @@ use navkit::events::{CustomEvent, EventType, Modifiers, ModifiersEvent};
 use navkit::events::{MouseAction, MouseButton};
 use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE};
 use navkit::screen::char_width;
-use navkit::style::{BLUE, DEFAULT_STYLE, LIGHT_GRAY, RED};
+use navkit::style::{BLUE, Color, DEFAULT_STYLE, LIGHT_GRAY, RED};
 use navkit::stylesheet::{Source, Value, parse_source};
 use navkit::terminal::{SHOW_CURSOR, encode_key};
 use navkit::testing::{Action, FakeTerminal, awaited, key, run_app, run_app_settling, settle};
@@ -76,6 +76,7 @@ use crate::widgets::shell::console::Console;
 use crate::widgets::shell::keybar::KeyBar;
 use crate::widgets::shell::main_menu::MainMenu;
 use crate::widgets::shell::shell::ShellMarkup;
+use crate::widgets::shell::shell::shell::hooks as shell_hooks;
 use crate::widgets::tree::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::tree::directory_tree::DirectoryTree;
 use crate::widgets::tree::directory_tree::directory_tree::{
@@ -7844,4 +7845,81 @@ fn a_ctrl_double_click_is_ctrl_enter() {
     )
     .unwrap();
     assert_eq!(line_value(&app), "one.txt ");
+}
+
+// -- running as root ----------------------------------------------------------
+
+/// Pretend to be the user `uid` until the guard drops (Python's
+/// monkeypatched `os.geteuid`).
+fn effective_uid(uid: u32) -> impl Drop {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            shell_hooks::EFFECTIVE_UID.with(|slot| slot.set(None));
+        }
+    }
+    shell_hooks::EFFECTIVE_UID.with(|slot| slot.set(Some(uid)));
+    Restore
+}
+
+/// A title's colours, as indices.
+fn title_colors(geometry: &Geometry, states: &[(&str, bool)]) -> (Option<Color>, Option<Color>) {
+    let style = geometry.part_style("title", &[], states);
+    (style.fg, style.bg)
+}
+
+const ROOT_TITLE: (Option<Color>, Option<Color>) =
+    (Some(Color::Indexed(15)), Some(Color::Indexed(1)));
+
+#[test]
+fn running_as_root_marks_every_title_dark_red() {
+    let _root = effective_uid(0);
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let shell_id = app.context.tree.root().unwrap();
+    assert!(
+        app.context
+            .tree
+            .geometry(shell_id)
+            .classes
+            .get()
+            .contains("root")
+    );
+    let tree = &app.context.tree;
+    let manager_id = shell(&app).manager;
+    assert_eq!(title_colors(&tree.geometry(manager_id), &[]), ROOT_TITLE);
+    let manager = manager(&app);
+    let active = manager.active_panel.get();
+    let passive = if active == manager.left {
+        manager.right
+    } else {
+        manager.left
+    };
+    assert_eq!(tree.focused(), Some(active));
+    assert_eq!(title_colors(&tree.geometry(active), &[]), ROOT_TITLE);
+    assert_ne!(title_colors(&tree.geometry(passive), &[]).1, ROOT_TITLE.1);
+    let tree = &mut app.context.tree;
+    let dialog = MkdirDialog::insert(tree, Frame::default());
+    tree.overlay(dialog);
+    settle();
+    assert_eq!(title_colors(&tree.geometry(dialog), &[]), ROOT_TITLE);
+}
+
+#[test]
+fn an_ordinary_user_s_titles_are_the_theme_s() {
+    let _user = effective_uid(1000);
+    let (_directory, root) = fixture();
+    let app = navigator(&root);
+    let tree = &app.context.tree;
+    assert!(
+        !tree
+            .geometry(tree.root().unwrap())
+            .classes
+            .get()
+            .contains("root")
+    );
+    assert_ne!(
+        title_colors(&tree.geometry(shell(&app).manager), &[]).1,
+        ROOT_TITLE.1
+    );
 }

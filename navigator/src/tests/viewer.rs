@@ -943,3 +943,34 @@ fn an_empty_quick_view_paints_its_scroll_bar() {
     let buffer = desktop(&mut app);
     assert!(row_of(&buffer, 1).contains('┐') || row_of(&buffer, 1).contains('╗'));
 }
+
+#[test]
+fn as_root_the_quick_view_title_is_dark_red_while_it_has_the_keyboard() {
+    let _root = super::effective_uid(0);
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<_>>>| {
+        record(seen, |context| {
+            let quick = manager_in(context).quick;
+            let title = context.tree.geometry(quick).part_style("title", &[], &[]);
+            (title.fg, title.bg)
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            press("end"),
+            with("q", true, false),
+            pause(),
+            look(&seen),
+            press("tab"),
+            pause(),
+            look(&seen),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_ne!(seen[0].1, super::ROOT_TITLE.1);
+    assert_eq!(seen[1], super::ROOT_TITLE);
+}

@@ -195,6 +195,14 @@ $symlink-bg: $highlight-custom-1-bg;"
         "{default}"
     );
     assert!(default.contains("$source-fg: #87afff;"), "{default}");
+    // No slot fits a root session's titles: a colour pair, written as colours.
+    assert!(
+        other.contains(
+            "$root-title-fg: white;                /*  a title while running as root -- no slot */
+$root-title-bg: red;"
+        ),
+        "{other}"
+    );
 }
 
 #[test]

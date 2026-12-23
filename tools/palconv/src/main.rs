@@ -535,37 +535,61 @@ const DEPARTURES: [Departure; 3] = [
 /// category and left Custom 1-5 \[175-181\] to masks the user typed
 /// (*Highlight groups*), so the categories Navigator fills in take those five;
 /// Midnight Commander's type classes, which DOS had no files for, share them.
-const DERIVED: [(&str, usize, &str); 9] = [
-    ("image", 175, "images -- DN's Custom 1"),
-    ("media", 176, "audio and video -- DN's Custom 2"),
-    ("document", 177, "documents -- DN's Custom 3"),
+///
+/// Where no slot fits, the entry carries a DOS colour pair instead of a slot
+/// ([`Derived::Colors`]), written as colours rather than as an alias.
+/// `root-title` is one: the titles of a session running as root, white on
+/// dark red, which no DN palette draws anywhere because DOS had no root to
+/// warn about.
+const DERIVED: [(&str, Derived, &str); 10] = [
+    ("image", Derived::Slot(175), "images -- DN's Custom 1"),
+    (
+        "media",
+        Derived::Slot(176),
+        "audio and video -- DN's Custom 2",
+    ),
+    ("document", Derived::Slot(177), "documents -- DN's Custom 3"),
     (
         "stale-link",
-        180,
+        Derived::Slot(180),
         "a symlink pointing nowhere -- DN's Custom 4",
     ),
-    ("source", 181, "source code -- DN's Custom 5"),
+    ("source", Derived::Slot(181), "source code -- DN's Custom 5"),
     (
         "symlink",
-        175,
+        Derived::Slot(175),
         "a symlink -- Midnight Commander's class, on Custom 1",
     ),
     (
         "device",
-        177,
+        Derived::Slot(177),
         "a character or block device -- MC's class, on Custom 3",
     ),
     (
         "special",
-        177,
+        Derived::Slot(177),
         "a socket or a FIFO -- MC's class, on Custom 3",
     ),
     (
         "temp",
-        85,
+        Derived::Slot(85),
         "backups and temporaries -- MC's class, on Normal text",
     ),
+    (
+        "root-title",
+        Derived::Colors(15, 4),
+        "a title while running as root -- no slot",
+    ),
 ];
+
+/// What a [`DERIVED`] variable is drawn from.
+#[derive(Debug, Clone, Copy)]
+enum Derived {
+    /// An alias of this slot's variables.
+    Slot(usize),
+    /// This DOS colour pair, foreground and background, where no slot fits.
+    Colors(usize, usize),
+}
 
 /// A [`DERIVED`] variable a theme draws other than as its alias: theme name,
 /// variable, foreground and background (`None` keeps the alias), and why.
@@ -981,14 +1005,26 @@ fn to_nss(palette: &Palette, name: &str, source: &str, description: &str) -> Str
         ]
         .map(String::from),
     );
-    for (variable, index, why) in DERIVED {
-        let stem = all
-            .iter()
-            .find(|slot| slot.index == index)
-            .expect("a derived variable names a slot")
-            .name;
-        let (mut fg, mut bg) = (format!("${stem}-fg"), format!("${stem}-bg"));
-        let mut comment = format!("  {why} [{index}]");
+    for (variable, derived, why) in DERIVED {
+        let (mut fg, mut bg, mut comment) = match derived {
+            Derived::Slot(index) => {
+                let stem = all
+                    .iter()
+                    .find(|slot| slot.index == index)
+                    .expect("a derived variable names a slot")
+                    .name;
+                (
+                    format!("${stem}-fg"),
+                    format!("${stem}-bg"),
+                    format!("  {why} [{index}]"),
+                )
+            }
+            Derived::Colors(fg, bg) => (
+                spell(Shade::Index(fg)),
+                spell(Shade::Index(bg)),
+                format!("  {why}"),
+            ),
+        };
         if let Some(&(_, _, new_fg, new_bg, reason)) = DERIVED_DEPARTURES
             .iter()
             .find(|departure| departure.0 == name && departure.1 == variable)
