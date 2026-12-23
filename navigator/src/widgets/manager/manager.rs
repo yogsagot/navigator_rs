@@ -25,8 +25,8 @@ use tokio::sync::oneshot;
 
 use crate::commands::{
     ChangeDirectory, Edit, GoParent, InvertSelection, MakeDirectory, QuickSearch, QuickView,
-    Rescan, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree,
-    UnselectGroup, View, ViewAsHex, ViewAsText,
+    Rescan, ScrollNames, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode,
+    ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::command_line::CommandLine;
@@ -306,6 +306,10 @@ impl Manager {
             if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.toggle_hidden();
             }
+        } else if let Some(scroll) = event.downcast_ref::<ScrollNames>() {
+            if let Some(panel) = tree.get::<Panel>(panel) {
+                panel.scroll_names(scroll.step);
+            }
         } else if event.downcast_ref::<QuickSearch>().is_some() {
             // Ctrl+S: the active panel starts its quick search.
             if let Some(panel) = tree.get::<Panel>(panel) {
@@ -422,6 +426,10 @@ impl Manager {
             ("backspace", Rc::new(GoParent { by_key: true }) as Binding),
             ("shift+backspace", Rc::new(GoParent::default()) as Binding),
             ("ctrl+pageup", Rc::new(GoParent::default()) as Binding),
+            // Scrolling a name too long for its column; the list mode's
+            // panel takes these first and moves a column instead.
+            ("left", Rc::new(ScrollNames { step: -1 }) as Binding),
+            ("right", Rc::new(ScrollNames { step: 1 }) as Binding),
         ]
     }
 
@@ -966,6 +974,16 @@ impl Widget for Manager {
     /// and the panel is meant.
     fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
         let command = command as &dyn std::any::Any;
+        if let Some(scroll) = command.downcast_ref::<ScrollNames>() {
+            // Disabled with text on the line, or nothing to scroll that way,
+            // so the key moves the caret.
+            return !(tree.geometry(self.directory_tree).focus_within.get()
+                || tree.geometry(self.quick).focus_within.get())
+                && !Manager::command_line_has_text(id, tree)
+                && tree
+                    .get::<Panel>(self.active_panel.get())
+                    .is_some_and(|panel| panel.can_scroll_names(scroll.step));
+        }
         let by_key = if let Some(select) = command.downcast_ref::<SelectGroup>() {
             select.by_key
         } else if let Some(unselect) = command.downcast_ref::<UnselectGroup>() {
@@ -999,6 +1017,7 @@ impl Widget for Manager {
             EventType::of::<ToggleMark>(),
             EventType::of::<GoParent>(),
             EventType::of::<QuickSearch>(),
+            EventType::of::<ScrollNames>(),
             EventType::of::<SelectGroup>(),
             EventType::of::<UnselectGroup>(),
             EventType::of::<InvertSelection>(),

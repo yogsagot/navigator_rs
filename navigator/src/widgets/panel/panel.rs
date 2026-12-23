@@ -24,6 +24,7 @@ use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton,
 use navkit::glyphs;
 use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD};
 use navkit::reactive::{Computed, Reactive};
+use navkit::screen::char_width;
 use navkit::style::Style;
 use navkit::stylesheet::{StyleProperty, Value};
 use navkit::widget::Geometry;
@@ -433,6 +434,77 @@ fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<Stri
     (entries, error)
 }
 
+/// What ends a name cut short to fit its column.
+pub const ELLIPSIS: &str = "...";
+
+/// [`ELLIPSIS`]'s cells.
+const MARKER: i32 = ELLIPSIS.len() as i32;
+
+/// The cells `text` takes on the terminal.
+pub fn text_width(text: &str) -> i32 {
+    text.chars().map(char_width).sum()
+}
+
+/// `text` less its first `cells` cells; half a wide character is a blank.
+pub fn skip_cells(text: &str, cells: i32) -> String {
+    if cells <= 0 {
+        return text.to_string();
+    }
+    let mut skipped = 0;
+    for (index, char) in text.char_indices() {
+        if skipped >= cells {
+            return text[index..].to_string();
+        }
+        skipped += char_width(char);
+        if skipped > cells {
+            return format!(" {}", &text[index + char.len_utf8()..]);
+        }
+    }
+    String::new()
+}
+
+/// `text` in `room` cells, ending in [`ELLIPSIS`] if it had to be cut.
+///
+/// With no room for the marker and a character beside it, just cut.
+pub fn fit_text(text: &str, room: i32) -> String {
+    if text_width(text) <= room {
+        return text.to_string();
+    }
+    let keep = if room > MARKER { room - MARKER } else { room };
+    let mut used = 0;
+    let mut head = text;
+    for (index, char) in text.char_indices() {
+        used += char_width(char);
+        if used > keep {
+            head = &text[..index];
+            break;
+        }
+    }
+    if room > MARKER {
+        format!("{head}{ELLIPSIS}")
+    } else {
+        head.to_string()
+    }
+}
+
+/// Cells `offset` to `offset + room` of `text`, marked where it is cut.
+///
+/// Scrolled at all, the first cells of the window are [`ELLIPSIS`] rather
+/// than a marker pushed in front, so the window does not move -- a name
+/// shows its end exactly when it would have without the marker.  A name
+/// scrolled wholly out of the window leaves the marker alone, saying there
+/// is a name there.  With no room for the marker and a character beside it,
+/// the text is just cut.
+pub fn window_text(text: &str, offset: i32, room: i32) -> String {
+    if offset <= 0 || room <= MARKER {
+        return fit_text(&skip_cells(text, offset), room);
+    }
+    format!(
+        "{ELLIPSIS}{}",
+        fit_text(&skip_cells(text, offset + MARKER), room - MARKER)
+    )
+}
+
 /// Whether `name` begins with `pattern`, `*` standing for any run of
 /// characters and `?` for any one: Midnight Commander's quick search, as
 /// Python's `re.match` of the translated pattern reads it.
@@ -512,6 +584,17 @@ pub struct Panel {
     /// Whether the quick search runs: what [`Widget::edits_text_now`] hands
     /// the tree, so the command line's Enter, Home, End and Tab step aside.
     searching: Computed<bool>,
+    /// How many cells every name is scrolled left by, in the simple and the
+    /// detailed modes: Left and Right move it, so the end of a name too long
+    /// for its column can be read.  What is shown is
+    /// [`Panel::name_offset`], this clamped to what the longest name needs.
+    /// Back to 0 on a change of directory or of mode.
+    pub name_scroll: Reactive<i32>,
+    /// How far the names can scroll: until the longest one ends in view.
+    /// None at all in the list mode, whose columns are laid out to the names.
+    pub max_name_scroll: Computed<i32>,
+    /// [`Panel::name_scroll`], as far as there is anything to scroll.
+    pub name_offset: Computed<i32>,
     /// The directory the last rescan read, which tells a re-read (keep the
     /// tags) from a move (drop them).
     listed: Rc<RefCell<Option<PathBuf>>>,
@@ -599,13 +682,43 @@ impl Panel {
         });
         let quick_search: Reactive<Option<String>> =
             Reactive::new(None).named("Panel.quick_search");
+        let name_width =
+            Computed::new(move || (geometry.width.get() - 12).max(1)).named("Panel.name_width");
+        // The cells a name has in the simple and the detailed modes, less
+        // the gutter.
+        let name_room = Computed::new(move || {
+            let width = if view_mode.get() == ShowMode::Detailed {
+                detail.with(|columns| columns.first().map_or(0, |column| column.2))
+            } else {
+                name_width.get().max(1)
+            };
+            (width - gutter_width.get()).max(0)
+        })
+        .named("Panel.name_room");
+        let max_name_scroll = Computed::new(move || {
+            if view_mode.get() == ShowMode::List {
+                return 0;
+            }
+            let longest = items.with(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get::<DirEntry>())
+                    .map(|entry| text_width(&entry.name))
+                    .max()
+            });
+            longest.map_or(0, |longest| (longest - name_room.get()).max(0))
+        })
+        .named("Panel.max_name_scroll");
+        let name_scroll = Reactive::new(0).named("Panel.name_scroll");
+        let name_offset =
+            Computed::new(move || name_scroll.get().min(max_name_scroll.get()).max(0))
+                .named("Panel.name_offset");
         Panel {
             base,
             path: Reactive::new(path).named("Panel.path"),
             reload_token: Reactive::new(0_u64).named("Panel.reload_token"),
             title_margin: Reactive::new(0).named("Panel.title_margin"),
-            name_width: Computed::new(move || (geometry.width.get() - 12).max(1))
-                .named("Panel.name_width"),
+            name_width,
             view_mode,
             show_hidden: Reactive::new(true).named("Panel.show_hidden"),
             gutter_width,
@@ -615,6 +728,9 @@ impl Panel {
             quick_search,
             searching: Computed::new(move || quick_search.with(Option::is_some))
                 .named("Panel.searching"),
+            name_scroll,
+            max_name_scroll,
+            name_offset,
             listed: Rc::new(RefCell::new(None)),
             return_to: Rc::new(RefCell::new(None)),
             keep: Rc::new(RefCell::new(None)),
@@ -626,7 +742,8 @@ impl Panel {
     /// Re-read the directory, whenever the path or the token changes.
     fn rescan(&self) -> impl Fn() + 'static {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
-        let (show_hidden, quick_search) = (self.show_hidden, self.quick_search);
+        let (show_hidden, quick_search, name_scroll) =
+            (self.show_hidden, self.quick_search, self.name_scroll);
         let (keep, listed, marked) = (self.keep.clone(), self.listed.clone(), self.marked);
         let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
         move || {
@@ -640,6 +757,7 @@ impl Panel {
             if listed.borrow().as_ref() != Some(&here) {
                 tags.clear();
                 quick_search.set(None);
+                name_scroll.set(0);
             } else if !tags.is_empty() {
                 tags.retain(|name| listing.iter().any(|entry| &entry.name == name));
             }
@@ -894,6 +1012,27 @@ impl Panel {
         self.view_mode.set(mode);
         self.header
             .set(if mode == ShowMode::Simple { 0 } else { 1 });
+        self.name_scroll.set(0);
+    }
+
+    // -- scrolling the names ------------------------------------------------
+
+    /// Whether the names can scroll by `step`'s sign.
+    pub fn can_scroll_names(&self, step: i32) -> bool {
+        let offset = self.name_offset.get();
+        if step < 0 {
+            offset > 0
+        } else {
+            offset < self.max_name_scroll.get()
+        }
+    }
+
+    /// Left and Right in the simple and detailed modes: every name a cell
+    /// along (`step` cells).
+    pub fn scroll_names(&self, step: i32) {
+        let limit = self.max_name_scroll.get_untracked();
+        self.name_scroll
+            .set((self.name_offset.get_untracked() + step).clamp(0, limit.max(0)));
     }
 
     /// How far PageUp and PageDown move: a screenful of columns in the list
@@ -1050,6 +1189,7 @@ impl Panel {
     ///
     /// A tag takes the gutter over whichever of the other two it would hold:
     /// the colour says *tagged* too, but not on a monochrome terminal.
+    #[allow(clippy::too_many_arguments)] // Python's signature, `offset` included
     fn draw_name(
         &self,
         surface: &mut dyn Surface,
@@ -1058,6 +1198,7 @@ impl Panel {
         width: i32,
         entry: &DirEntry,
         style: Style,
+        offset: i32,
     ) {
         let gutter = self.gutter().min(width);
         if gutter > 0 {
@@ -1071,7 +1212,9 @@ impl Panel {
             surface.draw_text(x, y, &mark, style, Some(gutter));
         }
         if width > gutter {
-            surface.draw_text(x + gutter, y, &entry.name, style, Some(width - gutter));
+            let room = width - gutter;
+            let name = window_text(&entry.name, offset, room);
+            surface.draw_text(x + gutter, y, &name, style, Some(room));
         }
     }
 
@@ -1215,7 +1358,7 @@ impl ListPainter for Panel {
             let selected = self.row_selected(list, index);
             for (column, x, width) in self.detail_columns.get() {
                 if column == Column::Name {
-                    self.draw_name(surface, x, y, width, entry, style);
+                    self.draw_name(surface, x, y, width, entry, style, self.name_offset.get());
                     continue;
                 }
                 if selected {
@@ -1233,7 +1376,15 @@ impl ListPainter for Panel {
         }
         // Still an explicit limit: the name stops where the size column
         // begins, which is nearer than the edge the surface would clip at.
-        self.draw_name(surface, 1, y, self.name_width.get().max(1), entry, style);
+        self.draw_name(
+            surface,
+            1,
+            y,
+            self.name_width.get().max(1),
+            entry,
+            style,
+            self.name_offset.get(),
+        );
         surface.draw_text(frame.width - 9, y, &entry.display_size(), style, Some(8));
     }
 
@@ -1260,8 +1411,12 @@ impl ListPainter for Panel {
             return;
         }
         let top = list.inset.get() + list.header.get();
+        let right = list.inset.get() + list.inner_width.get();
         let items = list.items.get();
         for (first, x, width) in self.list_columns.get() {
+            // The last column may run past the edge: end its names at the
+            // edge, so the marker is shown rather than clipped.
+            let width = width.min(right - x);
             for row in 0..list.rows.get() {
                 let index = first + row as usize;
                 let Some(item) = items.get(index) else {
@@ -1274,7 +1429,7 @@ impl ListPainter for Panel {
                 if self.row_selected(list, index) {
                     surface.fill(x, top + row, width, 1, ' ', style);
                 }
-                self.draw_name(surface, x, top + row, width, entry, style);
+                self.draw_name(surface, x, top + row, width, entry, style, 0);
             }
         }
     }

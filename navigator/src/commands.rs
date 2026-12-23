@@ -286,6 +286,32 @@ impl Command for GoParent {
     }
 }
 
+/// Left and Right in the simple and the detailed modes: scroll every name in
+/// the active panel a cell along, so a name cut short can be read to its
+/// end.  Not DN's -- its names were 8.3 and always fitted.
+///
+/// `step` is -1 for Left and 1 for Right.  Like Backspace's [`GoParent`],
+/// the key steps aside while the command line has text, and it does when
+/// there is nothing to scroll that way, so the caret moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollNames {
+    pub step: i32,
+}
+
+impl Default for ScrollNames {
+    fn default() -> ScrollNames {
+        ScrollNames { step: 1 }
+    }
+}
+
+impl CustomEvent for ScrollNames {}
+
+impl Command for ScrollNames {
+    fn title(&self) -> &'static str {
+        ""
+    }
+}
+
 /// Leave Navigator.
 ///
 /// `desktop` marks the Alt+X binding, which quits only while the desktop is

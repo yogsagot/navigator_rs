@@ -1177,6 +1177,167 @@ fn the_list_mode_draws_no_divider_after_the_last_column() {
     }
 }
 
+// -- names cut short, and scrolled (Left, Right) ----------------------------
+
+#[test]
+fn fit_text_ends_a_name_cut_short_in_an_ellipsis() {
+    use crate::widgets::panel::panel::fit_text;
+    assert_eq!(fit_text("short", 10), "short");
+    assert_eq!(fit_text("exactly10!", 10), "exactly10!");
+    assert_eq!(fit_text("a_rather_long_name.txt", 10), "a_rathe...");
+    assert_eq!(fit_text("abcdef", 3), "abc"); // no room for the marker and a letter
+    // Measured in cells: a wide character that would straddle the cut goes.
+    assert_eq!(fit_text("日本語のファイル", 8), "日本...");
+}
+
+#[test]
+fn skip_cells_drops_the_start_of_a_name() {
+    use crate::widgets::panel::panel::skip_cells;
+    assert_eq!(skip_cells("abcdef", 0), "abcdef");
+    assert_eq!(skip_cells("abcdef", 2), "cdef");
+    assert_eq!(skip_cells("日本語", 2), "本語");
+    assert_eq!(skip_cells("日本語", 1), " 本語"); // half a wide character is a blank
+    assert_eq!(skip_cells("ab", 5), "");
+}
+
+#[test]
+fn window_text_marks_both_ends_of_a_scrolled_name() {
+    use crate::widgets::panel::panel::window_text;
+    assert_eq!(window_text("abcdefghijkl", 0, 8), "abcde...");
+    assert_eq!(window_text("abcdefghijkl", 2, 8), "...fg...");
+    // Scrolled to its end, only the leading marker: cells 4 to 12.
+    assert_eq!(window_text("abcdefghijkl", 4, 8), "...hijkl");
+    // A short name scrolled out of the window still shows it is there.
+    assert_eq!(window_text("ab", 4, 8), "...");
+    assert_eq!(window_text("abcdef", 1, 3), "bcd"); // too narrow for a marker
+}
+
+const LONG_NAME: &str = "a_file_whose_name_is_much_too_long_for_its_column.txt";
+
+/// A directory holding [`LONG_NAME`] alone.
+fn long_name() -> (TempDir, PathBuf) {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::write(root.join(LONG_NAME), "").unwrap();
+    (directory, root)
+}
+
+#[test]
+fn a_name_too_long_for_its_column_ends_in_an_ellipsis() {
+    for modes in 0..3 {
+        let (_directory, root) = long_name();
+        let (panel, _) = sized_panel(&root, 40, 10);
+        for _ in 0..modes {
+            panel.cycle_view_mode();
+        }
+        settle();
+        let buffer = panel_paint(&panel, 40, 10);
+        let row = (0..10)
+            .map(|y| text_at(&buffer, y))
+            .find(|row| row.contains("a_file"))
+            .unwrap();
+        assert!(row.contains("..."), "{modes}: {row}");
+        assert!(!row.contains(".txt"), "{modes}: {row}");
+    }
+}
+
+#[test]
+fn left_and_right_scroll_the_names_and_stop_at_the_ends() {
+    let (_directory, root) = long_name();
+    let mut app = quiet_navigator(&root);
+    let rights: Vec<Action> = (0..200).map(|_| key("right").into()).collect();
+    run_app(&mut app, rights).unwrap();
+    let panel = left(&app);
+    assert!(panel.max_name_scroll.get() > 0);
+    assert_eq!(panel.name_offset.get(), panel.max_name_scroll.get());
+    // Scrolled to the end, the longest name's tail shows after a marker.
+    let (width, height) = (panel.geometry.width.get(), panel.geometry.height.get());
+    let mut buffer = ScreenBuffer::new(width, height, DEFAULT_STYLE);
+    panel.render(&panel.geometry.frame(), &mut buffer);
+    let row = (0..height)
+        .map(|y| text_at(&buffer, y))
+        .find(|row| row.contains("column.txt"))
+        .unwrap();
+    assert_eq!(row.matches("...").count(), 1, "{row}");
+    assert!(row.find("...").unwrap() < row.find("column.txt").unwrap());
+    let mut app = quiet_navigator(&root);
+    run_app(
+        &mut app,
+        vec![
+            key("right").into(),
+            key("right").into(),
+            key("right").into(),
+            key("left").into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(left(&app).name_offset.get(), 2);
+}
+
+#[test]
+fn left_and_right_move_the_caret_while_the_line_has_text() {
+    let (_directory, root) = long_name();
+    let mut app = quiet_navigator(&root);
+    let mut actions = cased("ls");
+    actions.push(key("left").into());
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(left(&app).name_offset.get(), 0);
+    assert_eq!(command_line(&app).cursor.get(), 1);
+    // Rust only: Left at offset 0 had nothing to scroll anyway; Right has.
+    let mut app = quiet_navigator(&root);
+    let mut actions = cased("ls");
+    actions.extend([key("left").into(), key("right").into()]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(left(&app).name_offset.get(), 0);
+    assert_eq!(command_line(&app).cursor.get(), 2);
+}
+
+#[test]
+fn the_name_scroll_resets_on_a_change_of_mode() {
+    let (_directory, root) = long_name();
+    let (panel, _) = sized_panel(&root, 40, 10);
+    panel.scroll_names(5);
+    assert_eq!(panel.name_offset.get(), 5);
+    panel.cycle_view_mode();
+    assert_eq!(panel.name_offset.get(), 0);
+    // Rust only: what is shown is clamped to what the longest name needs.
+    panel.name_scroll.set(1000);
+    assert_eq!(panel.name_offset.get(), panel.max_name_scroll.get());
+    panel.name_scroll.set(0);
+    // And on a change of directory (Rust only: Python tests the mode alone).
+    panel.cycle_view_mode();
+    panel.cycle_view_mode();
+    panel.scroll_names(5);
+    assert_eq!(panel.name_offset.get(), 5);
+    fs::create_dir(root.join("sub")).unwrap();
+    panel.path.set(root.join("sub"));
+    settle();
+    panel.path.set(root.clone());
+    settle();
+    assert_eq!(panel.name_offset.get(), 0);
+}
+
+/// Rust only: the list mode's last column, running past the edge, ends its
+/// names there with the marker rather than clipped.
+#[test]
+fn the_list_mode_marks_a_name_cut_at_the_edge() {
+    // Four columns of short names, then a long one sorted after them, whose
+    // column starts too near the edge for its width.
+    let (_directory, root) = six_letter_files(27);
+    fs::write(root.join(format!("z{LONG_NAME}")), "").unwrap();
+    let panel = list_panel(&root, 40, 10);
+    let columns = panel.list_columns.get();
+    let last = columns.last().unwrap();
+    assert!(last.1 + last.2 > panel.inset.get() + panel.inner_width.get());
+    let buffer = panel_paint(&panel, 40, 10);
+    let row = (0..10)
+        .map(|y| text_at(&buffer, y))
+        .find(|row| row.contains(" f00006"))
+        .unwrap();
+    // The marker ends the name at the frame, rather than "za_f" clipped.
+    assert!(row.ends_with(" za...│"), "{row}");
+}
+
 #[test]
 fn left_and_right_move_a_column_in_the_list_mode() {
     let (_directory, root) = six_letter_files(30);
