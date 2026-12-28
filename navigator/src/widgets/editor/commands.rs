@@ -120,6 +120,40 @@ commands! {
     /// `cmClear`: Ctrl+Del -- the block out of the text, the clipboard
     /// untouched.
     ClearBlock => "Clear";
+    // -- the ^K and ^Q block commands --
+    //
+    // WordStar's two-key commands, which DN's `EDITOR COMMANDS` kept: Ctrl+K
+    // then a letter, the letter with or without Ctrl.  Named after what they
+    // do, DN's own `cm*` names for them not being to hand.
+    /// ^K B: the block begins at the cursor.
+    MarkBlockStart => "Block start";
+    /// ^K K: the block ends at the cursor.
+    MarkBlockEnd => "Block end";
+    /// ^K H: unmark the block.
+    HideBlock => "Hide block";
+    /// ^K C: a copy of the block at the cursor, marked in its place.
+    CopyBlock => "Copy block";
+    /// ^K V: the block moved to the cursor.
+    MoveBlock => "Move block";
+    /// ^K I: every line of the block a column further right.
+    IndentBlock => "Indent";
+    /// ^K U: every line of the block a column further left, where a blank
+    /// allows.
+    UnindentBlock => "Unindent";
+    /// ^K [: the block in upper case.
+    UppercaseBlock => "Uppercase";
+    /// ^K ]: the block in lower case.
+    LowercaseBlock => "Lowercase";
+    /// ^K \\: each word of the block capitalised.
+    CapitalizeBlock => "Capitalize";
+    /// ^K T: the word at the cursor, marked.
+    MarkWord => "Mark word";
+    /// ^K L: the cursor's line, marked.
+    MarkLine => "Mark line";
+    /// ^Q B: the cursor to the block's start.
+    GoBlockStart => "Block start";
+    /// ^Q K: the cursor to the block's end.
+    GoBlockEnd => "Block end";
     /// Editor > Options > *Vertical blocks*: column blocks, or stream ones
     /// (DN's `VertBlock`).
     VerticalBlocks => "Vertical blocks";

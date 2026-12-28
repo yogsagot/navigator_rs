@@ -202,6 +202,12 @@ pub const MODIFIERS: [&str; 3] = ["ctrl", "alt", "shift"];
 
 /// `spec` in its canonical spelling, or why it is not a key.
 ///
+/// A chord -- keys separated by blanks, `"ctrl+k b"` -- is each of its keys
+/// so checked and spelled: WordStar's way of having more commands than keys.
+/// The tree holds the keys that begin a chord some table on the current path
+/// binds ([`crate::Tree::chord`]), and the key that completes it is looked
+/// up as the whole chord.
+///
 /// `"Ctrl+Shift+F6"` is `"ctrl+shift+f6"`, which is what
 /// [`crate::KeyEvent::name`] reports, so a table keyed by this is looked up
 /// directly.  Refused: an empty spec, a space inside one, a modifier navkit
@@ -210,8 +216,13 @@ pub const MODIFIERS: [&str; 3] = ["ctrl", "alt", "shift"];
 /// `"ctrl+"`, which would otherwise be read as a key called `ctrl`.
 pub fn parse_key(spec: &str) -> Result<String, String> {
     let trimmed = spec.trim();
-    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+    if trimmed.is_empty() {
         return Err(format!("'{spec}' is not a key"));
+    }
+    if trimmed.contains(char::is_whitespace) {
+        let parts: Result<Vec<String>, String> =
+            trimmed.split_whitespace().map(parse_key).collect();
+        return Ok(parts?.join(" "));
     }
     if trimmed.split('+').any(str::is_empty) {
         return Err(format!("'{spec}' is not a key: it has an empty part"));
@@ -242,10 +253,41 @@ fn checked(owner: &str, table: Vec<(&'static str, Binding)>) -> Result<KeyTable,
                 "{owner}.keys binds '{normal}' twice, as '{first}' and '{spec}'"
             )));
         }
+        if let Some((first_key, _)) = normal.split_once(' ')
+            && seen.contains_key(first_key)
+        {
+            return Err(alone_and_chord(owner, first_key, &normal));
+        }
+        if let Some(chord) = seen.keys().find(|key| {
+            key.split_once(' ')
+                .is_some_and(|(first, _)| first == normal)
+        }) {
+            return Err(alone_and_chord(owner, &normal, chord));
+        }
         seen.insert(normal.clone(), spec);
         found.insert(normal, binding);
     }
     Ok(found)
+}
+
+/// A table binding `key` alone and as the start of `chord`, which could
+/// never run the chord.
+fn alone_and_chord(owner: &str, key: &str, chord: &str) -> KeyTableError {
+    KeyTableError(format!(
+        "{owner}.keys binds '{key}' both alone and as the start of the chord '{chord}'"
+    ))
+}
+
+/// Every key sequence that begins one of `table`'s chords without ending it.
+pub fn chord_prefixes(table: &KeyTable) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for spec in table.keys() {
+        let keys: Vec<&str> = spec.split(' ').collect();
+        for length in 1..keys.len() {
+            found.insert(keys[..length].join(" "));
+        }
+    }
+    found
 }
 
 /// Every key `widget` binds, with a derived component's binding winning over
@@ -363,11 +405,6 @@ const KEY_LABELS: [(&str, &str); 20] = [
     ("right", "Right"),
 ];
 
-/// A key as a menu or a status line shows it: `"ctrl+f5"` is `Ctrl-F5`.
-///
-/// Turbo Vision's spelling, which DOS Navigator's menus use throughout --
-/// modifiers capitalised and joined with a hyphen, function keys and letters
-/// upper case.  Panics on a spec [`parse_key`] refuses, as Python raises.
 /// `key` with `modifiers` held, in the canonical spelling.
 ///
 /// `layer_key(["shift", "ctrl"], "f6")` is `"ctrl+shift+f6"` -- what a key
@@ -384,8 +421,21 @@ pub fn layer_key<S: AsRef<str>>(modifiers: impl IntoIterator<Item = S>, key: &st
     parse_key(&spec).unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// A key as a menu or a status line shows it: `"ctrl+f5"` is `Ctrl-F5`.
+///
+/// Turbo Vision's spelling, which DOS Navigator's menus use throughout --
+/// modifiers capitalised and joined with a hyphen, function keys and letters
+/// upper case; a chord as DN's menus wrote one, `Ctrl-K C`.  Panics on a
+/// spec [`parse_key`] refuses, as Python raises.
 pub fn key_label(spec: &str) -> String {
     let normal = parse_key(spec).unwrap_or_else(|error| panic!("{error}"));
+    if normal.contains(' ') {
+        return normal
+            .split(' ')
+            .map(key_label)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
     let mut parts: Vec<&str> = normal.split('+').collect();
     let key = parts.pop().unwrap_or_default();
     let title = |word: &str| {

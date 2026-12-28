@@ -48,11 +48,13 @@ use crate::editor::document::{
 };
 use crate::editor::save::write_file;
 use crate::widgets::editor::commands::{
-    ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, DeleteBack, DeleteChar, DeleteLine,
-    DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine, LineEnd, LineStart, MoveDown,
-    MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown,
-    ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, VerticalBlocks, WordLeft, WordRight,
-    movement_extend,
+    CapitalizeBlock, ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock,
+    DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GoBlockEnd,
+    GoBlockStart, HideBlock, IndentBlock, InsertLine, LineEnd, LineStart, LowercaseBlock,
+    MarkBlockEnd, MarkBlockStart, MarkLine, MarkWord, MoveBlock, MoveDown, MoveLeft, MoveRight,
+    MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert,
+    TabKey, TextEnd, TextStart, Undo, UnindentBlock, UppercaseBlock, VerticalBlocks, WordLeft,
+    WordRight, movement_extend,
 };
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
@@ -127,14 +129,85 @@ fn follower(block: Reactive<Block>, column_block: Reactive<Corners>) -> Listener
     })
 }
 
-/// `buffer`, its blocks followed: Python's `_use`.
+/// ^K B or ^K K pressed with no block marked: the end it set, and whether
+/// it was the start, waiting for the other.  Any edit drops it.
+type HalfMark = Rc<Cell<Option<(End, bool)>>>;
+
+/// `buffer`, its blocks followed and any half-made mark dropped by an edit:
+/// Python's `_use`.
 fn followed(
     mut buffer: EditBuffer,
     block: Reactive<Block>,
     column_block: Reactive<Corners>,
+    half_mark: HalfMark,
 ) -> EditBuffer {
     buffer.listeners.push(follower(block, column_block));
     buffer
+        .listeners
+        .push(Box::new(move |_, _, _| half_mark.set(None)));
+    buffer
+}
+
+/// `prefix` then each key, and then each letter with Ctrl held too, as
+/// WordStar took them: Python's `_wordstar`.  Every spelling is made by
+/// `concat!`, since a key table's keys are `'static`; the Ctrl one is kept
+/// for a letter only.
+macro_rules! wordstar {
+    ($prefix:literal { $($key:literal => $command:expr),* $(,)? }) => {{
+        let mut table: Vec<(&'static str, Binding)> = Vec::new();
+        $(
+            table.push((concat!($prefix, " ", $key), binding($command)));
+            if $key.len() == 1 && $key.chars().all(|letter| letter.is_ascii_alphabetic()) {
+                table.push((concat!($prefix, " ctrl+", $key), binding($command)));
+            }
+        )*
+        table
+    }};
+}
+
+/// `text` with every run of real characters passed through `change`; an
+/// undecodable byte stays as it was.
+fn recased(original: &[Code], change: &dyn Fn(&str) -> String) -> Text {
+    let mut out = Text::new();
+    let mut run = String::new();
+    for &code in original {
+        match code.char() {
+            Some(char) => run.push(char),
+            _ => {
+                out.extend(text(&change(&run)));
+                run.clear();
+                out.push(code);
+            }
+        }
+    }
+    out.extend(text(&change(&run)));
+    out
+}
+
+/// Each word capitalised, the rest of it lowered: a word is a run of letters
+/// and digits, not the underscore (Python's `[^\W_]+`, read as
+/// [`char::is_alphanumeric`]).
+fn capitalized(text: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(&chars.as_str().to_lowercase());
+        }
+        word.clear();
+    };
+    for char in text.chars() {
+        if char.is_alphanumeric() {
+            word.push(char);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(char);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
 }
 
 /// The inside of an editor window: a text, its cursor, and the keys that
@@ -174,6 +247,9 @@ pub struct FileEditor {
     pub column_block: Reactive<Corners>,
     /// The block's fixed end while the left button drags, else None.
     drag_from: Rc<Cell<Option<End>>>,
+    /// A block end ^K B or ^K K set with no block marked, waiting for the
+    /// other.
+    half_mark: HalfMark,
     /// Whether the text differs from what was last saved.
     pub modified: Computed<bool>,
     pub line_count: Computed<usize>,
@@ -191,10 +267,12 @@ impl FileEditor {
         geometry.can_focus.set(true);
         let block = Reactive::new(None).named("FileEditor.block");
         let column_block = Reactive::new(None).named("FileEditor.column_block");
+        let half_mark = HalfMark::default();
         let buffer = Rc::new(RefCell::new(followed(
             EditBuffer::default(),
             block,
             column_block,
+            half_mark.clone(),
         )));
         let revision = Reactive::new(0).named("FileEditor.revision");
         let line = Reactive::new(0).named("FileEditor.line");
@@ -241,7 +319,7 @@ impl FileEditor {
                     tab_size,
                     vertical_blocks.get(),
                     unicode,
-                )
+                ) + &pending_chord(&geometry.tree_chord())
             })
             .named("FileEditor.info_text")
         };
@@ -260,6 +338,7 @@ impl FileEditor {
             block,
             column_block,
             drag_from: Rc::default(),
+            half_mark,
             modified,
             line_count,
             info_text,
@@ -291,8 +370,12 @@ impl FileEditor {
                 .get_untracked();
             document.newline = newline_named(&divisor).unwrap_or(DEFAULT_NEWLINE);
         }
-        *self.buffer.borrow_mut() =
-            followed(EditBuffer::new(document), self.block, self.column_block);
+        *self.buffer.borrow_mut() = followed(
+            EditBuffer::new(document),
+            self.block,
+            self.column_block,
+            self.half_mark.clone(),
+        );
         self.unmark();
         self.path.set(Some(path.to_path_buf()));
         for cell in [self.line, self.col, self.top, self.left] {
@@ -590,6 +673,7 @@ impl FileEditor {
     fn unmark(&self) {
         self.block.set(None);
         self.column_block.set(None);
+        self.half_mark.set(None);
     }
 
     /// Mark from `anchor` to `here`; nothing, if the two enclose nothing.
@@ -717,15 +801,13 @@ impl FileEditor {
         true
     }
 
-    /// The word under the pointer, marked: the run between two
-    /// [`BREAK_CHARS`].
-    fn mark_word(&self, tree: &Tree, x: i32, y: i32) {
-        self.drag_from.set(None);
-        self.point(x, y);
+    /// Mark the word at the cursor, the run between two [`BREAK_CHARS`];
+    /// false on none.
+    fn mark_word(&self) -> bool {
         let at = self.mark_pos();
         let text = self.current();
         if at.index >= text.len() || is_break(text[at.index]) {
-            return;
+            return false;
         }
         let (mut start, mut stop) = (at.index, at.index);
         while start > 0 && !is_break(text[start - 1]) {
@@ -747,7 +829,7 @@ impl FileEditor {
                 .set(Some((Pos::new(at.line, start), Pos::new(at.line, stop))));
         }
         self.go(Pos::new(at.line, stop));
-        self.copy_primary(tree);
+        true
     }
 
     /// What the block holds, its line breaks plain LF: what a copy hands out.
@@ -808,6 +890,297 @@ impl FileEditor {
             COLUMN_CLIP.with(|clip| *clip.borrow_mut() = Some((text.clone(), pieces)));
         }
         tree.copy_to_clipboard(&text, primary);
+    }
+
+    // -- the ^K and ^Q commands ------------------------------------------
+
+    /// The block's start and end in the kind in force: places, or corner
+    /// cells.
+    fn ordered_ends(&self) -> Option<(End, End)> {
+        if self.vertical_blocks.get_untracked() {
+            let (top, left, bottom, right) = untracked(|| self.rectangle())?;
+            Some((End::Cell(top, left), End::Cell(bottom, right)))
+        } else {
+            let (start, end) = self.block.get_untracked()?;
+            Some((End::Place(start), End::Place(end)))
+        }
+    }
+
+    fn set_ordered(&self, start: End, end: End) {
+        match (start, end) {
+            (End::Cell(a, x), End::Cell(b, y)) => {
+                let fits = a <= b && x < y;
+                self.column_block.set(fits.then_some(((a, x), (b, y))));
+            }
+            (End::Place(start), End::Place(end)) => {
+                self.block.set((start < end).then_some((start, end)));
+            }
+            _ => self.unmark(),
+        }
+    }
+
+    /// ^K B (`first`) or ^K K: one end of the block at the cursor.
+    ///
+    /// With a block marked, that end moves.  With none, the end waits for
+    /// the other one, and the two make the block once both are set.
+    fn mark_end(&self, first: bool) {
+        let here = self.here();
+        let Some((start, end)) = self.ordered_ends() else {
+            match self.half_mark.get() {
+                Some((other, was_first)) if was_first != first => {
+                    self.half_mark.set(None);
+                    if first {
+                        self.set_ordered(here, other);
+                    } else {
+                        self.set_ordered(other, here);
+                    }
+                }
+                _ => self.half_mark.set(Some((here, first))),
+            }
+            return;
+        };
+        if first {
+            self.set_ordered(here, end);
+        } else {
+            self.set_ordered(start, here);
+        }
+    }
+
+    /// ^K L: the cursor's line, its break included; as a column block, its
+    /// width.
+    fn mark_line(&self) {
+        self.unmark();
+        let (line, text) = (self.line.get_untracked(), self.current());
+        if self.vertical_blocks.get_untracked() {
+            let width = columns::width(&text, self.tab_size);
+            if width > 0 {
+                self.column_block.set(Some(((line, 0), (line, width))));
+            }
+        } else if line + 1 < self.line_total() {
+            self.block
+                .set(Some((Pos::new(line, 0), Pos::new(line + 1, 0))));
+        } else if !text.is_empty() {
+            self.block
+                .set(Some((Pos::new(line, 0), Pos::new(line, text.len()))));
+        }
+    }
+
+    /// ^Q B and ^Q K: the cursor to the block's start, or its end.
+    fn go_block_end(&self, last: bool) {
+        self.moved();
+        let Some((start, end)) = self.ordered_ends() else {
+            return;
+        };
+        match if last { end } else { start } {
+            End::Cell(line, col) => self.go_column(line as i64, col as i64),
+            End::Place(pos) => self.go(pos),
+        }
+    }
+
+    /// ^K C: the block's text again at the cursor, and the copy marked.
+    fn duplicate_block(&self) {
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        self.moved();
+        self.begin(None);
+        if let Some((_, left, _, right)) = untracked(|| self.rectangle()) {
+            let pieces = untracked(|| self.column_pieces());
+            self.put_rectangle(&pieces, line, col);
+            self.column_block.set(Some((
+                (line, col),
+                (line + pieces.len() - 1, col + right - left),
+            )));
+            self.go_column(line as i64, col as i64);
+        } else if let Some((start, end)) = self.block.get_untracked() {
+            let text = self.buffer.borrow().document.text(start, end);
+            let at = self.pad();
+            let end = self.insert_at(at, &text);
+            self.block.set(Some((at, end)));
+            self.go(at);
+        }
+        self.end();
+    }
+
+    /// ^K V: the block taken out and put in at the cursor, still marked.
+    ///
+    /// Nothing happens with the cursor inside the block, where it would be
+    /// put into itself.
+    fn move_block(&self) {
+        let (line, mut col) = (self.line.get_untracked(), self.col.get_untracked());
+        if let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) {
+            if (top..=bottom).contains(&line) && (left..right).contains(&col) {
+                return;
+            }
+            let pieces = untracked(|| self.column_pieces());
+            self.moved();
+            self.begin(None);
+            self.take_block();
+            if (top..=bottom).contains(&line) && col >= right {
+                col -= right - left;
+            }
+            self.put_rectangle(&pieces, line, col);
+            self.column_block.set(Some((
+                (line, col),
+                (line + pieces.len() - 1, col + right - left),
+            )));
+            self.go_column(line as i64, col as i64);
+            self.end();
+            return;
+        }
+        let Some((start, end)) = self.block.get_untracked() else {
+            return;
+        };
+        let here = self.mark_pos();
+        if start < here && here < end {
+            return;
+        }
+        self.moved();
+        self.begin(None);
+        let at = self.pad();
+        // Padding the cursor's line may have moved the block.
+        let Some((start, end)) = self.block.get_untracked() else {
+            self.end();
+            return;
+        };
+        let text = self.buffer.borrow_mut().delete(start, end);
+        let at = shifted(at, EditKind::Delete, start, end, false);
+        let stop = self.insert_at(at, &text);
+        self.block.set(Some((at, stop)));
+        self.go(at);
+        self.end();
+    }
+
+    /// The lines the block touches; a stream block ending at a line's start
+    /// does not touch that line.
+    fn block_lines(&self) -> std::ops::Range<usize> {
+        if let Some((top, _, bottom, _)) = untracked(|| self.rectangle()) {
+            return top..bottom.min(self.line_total() - 1) + 1;
+        }
+        let Some((start, end)) = self.block.get_untracked() else {
+            return 0..0;
+        };
+        let last = if end.index == 0 && end.line > start.line {
+            end.line - 1
+        } else {
+            end.line
+        };
+        start.line..last + 1
+    }
+
+    /// The column a block's lines are indented and unindented at: its left
+    /// one for a column block, else the margin.
+    fn block_left(&self) -> usize {
+        untracked(|| self.rectangle()).map_or(0, |(_, left, _, _)| left)
+    }
+
+    /// ^K I: a blank before each line of the block -- at its left column, for
+    /// a column block.
+    fn indent_block(&self) {
+        let left = self.block_left();
+        let block = self.block.get_untracked();
+        self.moved();
+        self.begin(None);
+        for number in self.block_lines() {
+            let text = self.line_text(number);
+            let (index, past) = columns::index_at(&text, left, self.tab_size);
+            if past == 0 && index < text.len() {
+                self.insert_at(Pos::new(number, index), &[Code::of(' ')]);
+            }
+        }
+        if let Some((first, _)) = block
+            && first.index == 0
+            && let Some((_, last)) = self.block.get_untracked()
+        {
+            // The blank went before the block's first character, and into it.
+            self.block.set(Some((Pos::new(first.line, 0), last)));
+        }
+        self.end();
+    }
+
+    /// ^K U: one blank out of each line of the block where one stands
+    /// there; a leading tab gives way to one column fewer of spaces.
+    fn unindent_block(&self) {
+        let left = self.block_left();
+        let tab = self.tab_size;
+        self.moved();
+        self.begin(None);
+        for number in self.block_lines() {
+            let text = self.line_text(number);
+            let (index, past) = columns::index_at(&text, left, tab);
+            if past > 0 || index >= text.len() || !(text[index].is(' ') || text[index].is('\t')) {
+                continue;
+            }
+            let width = columns::advance(text[index], columns::column_of(&text, index, tab), tab);
+            self.delete_range(Pos::new(number, index), Pos::new(number, index + 1));
+            if width > 1 {
+                self.insert_at(Pos::new(number, index), &vec![Code::of(' '); width - 1]);
+            }
+        }
+        self.end();
+    }
+
+    /// The block's text through `change`, the block kept where it is.
+    fn recase(&self, change: &dyn Fn(&str) -> String) {
+        self.moved();
+        self.begin(None);
+        if let Some((_, left, _, right)) = untracked(|| self.rectangle()) {
+            let corners = self.column_block.get_untracked();
+            for number in self.block_lines() {
+                let text = self.line_text(number);
+                let (i, j) = columns::span(&text, left, right, self.tab_size);
+                let new = recased(&text[i..j], change);
+                if new[..] != text[i..j] {
+                    self.delete_range(Pos::new(number, i), Pos::new(number, j));
+                    self.insert_at(Pos::new(number, i), &new);
+                }
+            }
+            self.column_block.set(corners);
+        } else if let Some((start, end)) = self.block.get_untracked() {
+            let old = self.buffer.borrow().document.text(start, end);
+            let new = recased(&old, change);
+            if new != old {
+                self.delete_range(start, end);
+                let end = self.insert_at(start, &new);
+                self.block.set(Some((start, end)));
+            }
+        }
+        self.end();
+    }
+
+    /// The ^K and ^Q commands that need no tree; false for any other.
+    fn block_command(&self, command: &dyn Any) -> bool {
+        if command.is::<MarkBlockStart>() {
+            self.mark_end(true);
+        } else if command.is::<MarkBlockEnd>() {
+            self.mark_end(false);
+        } else if command.is::<HideBlock>() {
+            self.unmark();
+        } else if command.is::<MarkWord>() {
+            self.unmark();
+            self.mark_word();
+        } else if command.is::<MarkLine>() {
+            self.mark_line();
+        } else if command.is::<GoBlockStart>() {
+            self.go_block_end(false);
+        } else if command.is::<GoBlockEnd>() {
+            self.go_block_end(true);
+        } else if command.is::<CopyBlock>() {
+            self.duplicate_block();
+        } else if command.is::<MoveBlock>() {
+            self.move_block();
+        } else if command.is::<IndentBlock>() {
+            self.indent_block();
+        } else if command.is::<UnindentBlock>() {
+            self.unindent_block();
+        } else if command.is::<UppercaseBlock>() {
+            self.recase(&|text| text.to_uppercase());
+        } else if command.is::<LowercaseBlock>() {
+            self.recase(&|text| text.to_lowercase());
+        } else if command.is::<CapitalizeBlock>() {
+            self.recase(&capitalized);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Switch between column and stream blocks; what is marked is unmarked.
@@ -966,6 +1339,14 @@ impl FileEditor {
     fn insert_rectangle(&self, pieces: &[Text]) {
         self.begin_replacing(None);
         let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        self.put_rectangle(pieces, line, col);
+        self.go_column(line as i64, col as i64);
+        self.end();
+    }
+
+    /// [`FileEditor::insert_rectangle`]'s edits, inside a group the caller
+    /// opened.
+    fn put_rectangle(&self, pieces: &[Text], line: usize, col: usize) {
         for (offset, piece) in pieces.iter().enumerate() {
             let number = line + offset;
             if number >= self.line_total() {
@@ -992,8 +1373,6 @@ impl FileEditor {
             }
             self.insert_at(Pos::new(number, index), &piece);
         }
-        self.go_column(line as i64, col as i64);
-        self.end();
     }
 
     /// `MakeEnter`: split the line, and indent the new one as this one is.
@@ -1393,6 +1772,19 @@ fn info_line(
     )
 }
 
+/// What the info line ends with while a chord waits for its last key
+/// ([`navkit::Tree::chord`]): ` ^K` after Ctrl+K, nothing otherwise.  A
+/// departure, so a key about to be swallowed is not a surprise.
+fn pending_chord(chord: &str) -> String {
+    chord
+        .split_whitespace()
+        .map(|key| match key.strip_prefix("ctrl+") {
+            Some(letter) => format!(" ^{}", letter.to_uppercase()),
+            None => format!(" {key}"),
+        })
+        .collect()
+}
+
 impl Widget for FileEditor {
     /// `CFileEditor`'s ten colours, by what they paint.  Only *selected* is
     /// drawn yet; the rest are named so a sheet can carry them.
@@ -1413,7 +1805,7 @@ impl Widget for FileEditor {
     /// `EDITOR COMMANDS`, the keys that need no second one.  A binding with
     /// Shift is the same movement dragging a block along.
     fn keys(&self) -> Vec<(&'static str, Binding)> {
-        vec![
+        let mut keys = vec![
             ("left", binding(MoveLeft::default())),
             ("ctrl+s", binding(MoveLeft::default())),
             ("shift+left", binding(MoveLeft::EXTEND)),
@@ -1474,7 +1866,30 @@ impl Widget for FileEditor {
             ("ctrl+insert", binding(ClipboardCopy)),
             ("shift+insert", binding(ClipboardPaste)),
             ("ctrl+delete", binding(ClearBlock)),
-        ]
+        ];
+        // `EDITOR COMMANDS`' two-key half: WordStar's Ctrl+K and Ctrl+Q.
+        keys.extend(wordstar!("ctrl+k" {
+            "b" => MarkBlockStart,
+            "k" => MarkBlockEnd,
+            "h" => HideBlock,
+            "c" => CopyBlock,
+            "v" => MoveBlock,
+            "y" => ClearBlock,
+            "i" => IndentBlock,
+            "u" => UnindentBlock,
+            "[" => UppercaseBlock,
+            "]" => LowercaseBlock,
+            "\\" => CapitalizeBlock,
+            "t" => MarkWord,
+            "l" => MarkLine,
+        }));
+        keys.extend(wordstar!("ctrl+q" {
+            "b" => GoBlockStart,
+            "k" => GoBlockEnd,
+            "y" => DeleteToEnd,
+            "l" => Undo,
+        }));
+        keys
     }
 
     fn handles(&self) -> Vec<EventType> {
@@ -1511,6 +1926,20 @@ impl Widget for FileEditor {
             EventType::of::<ClipboardPaste>(),
             EventType::of::<ClearBlock>(),
             EventType::of::<VerticalBlocks>(),
+            EventType::of::<MarkBlockStart>(),
+            EventType::of::<MarkBlockEnd>(),
+            EventType::of::<HideBlock>(),
+            EventType::of::<CopyBlock>(),
+            EventType::of::<MoveBlock>(),
+            EventType::of::<IndentBlock>(),
+            EventType::of::<UnindentBlock>(),
+            EventType::of::<UppercaseBlock>(),
+            EventType::of::<LowercaseBlock>(),
+            EventType::of::<CapitalizeBlock>(),
+            EventType::of::<MarkWord>(),
+            EventType::of::<MarkLine>(),
+            EventType::of::<GoBlockStart>(),
+            EventType::of::<GoBlockEnd>(),
         ]
     }
 
@@ -1526,10 +1955,20 @@ impl Widget for FileEditor {
             return self.buffer.borrow().can_undo();
         }
         let command = command as &dyn Any;
-        if command.is::<ClipboardCut>()
+        let needs_block = command.is::<ClipboardCut>()
             || command.is::<ClipboardCopy>()
             || command.is::<ClearBlock>()
-        {
+            || command.is::<HideBlock>()
+            || command.is::<CopyBlock>()
+            || command.is::<MoveBlock>()
+            || command.is::<IndentBlock>()
+            || command.is::<UnindentBlock>()
+            || command.is::<UppercaseBlock>()
+            || command.is::<LowercaseBlock>()
+            || command.is::<CapitalizeBlock>()
+            || command.is::<GoBlockStart>()
+            || command.is::<GoBlockEnd>();
+        if needs_block {
             return self.has_block();
         }
         true
@@ -1562,7 +2001,11 @@ impl Widget for FileEditor {
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
         let command = event as &dyn Any;
-        handled(self.clipboard_command(tree, command) || self.command(command))
+        handled(
+            self.clipboard_command(tree, command)
+                || self.block_command(command)
+                || self.command(command),
+        )
     }
 
     fn on_key<'a>(
@@ -1630,7 +2073,12 @@ impl Widget for FileEditor {
         if event.button != MouseButton::Left {
             return handled(false);
         }
-        self.mark_word(tree, event.x, event.y);
+        // The word under the pointer, marked.
+        self.drag_from.set(None);
+        self.point(event.x, event.y);
+        if self.mark_word() {
+            self.copy_primary(tree);
+        }
         handled(true)
     }
 

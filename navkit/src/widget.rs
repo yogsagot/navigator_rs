@@ -41,7 +41,8 @@ use slotmap::{SlotMap, new_key_type};
 
 use crate::application::Waker;
 use crate::commands::{
-    ApplicationCommands, Binding, Command, KeyTable, Target, handled_commands, key_table,
+    ApplicationCommands, Binding, Command, KeyTable, Target, chord_prefixes, handled_commands,
+    key_table,
 };
 use crate::events::{
     CustomEvent, DoubleClickEvent, EventType, KeyEvent, KeyReleaseEvent, Modifiers, MouseAction,
@@ -221,6 +222,9 @@ pub struct Geometry {
     /// The geometry of the widget holding the tree's keyboard, shared the
     /// same way.  See [`Geometry::tree_focus`].
     tree_focused: Reactive<Option<Geometry>>,
+    /// The keys of a chord the tree's keyboard is waiting to complete, shared
+    /// the same way.  See [`Geometry::tree_chord`].
+    tree_chord: Reactive<String>,
     /// Everything the cascade says about this widget: matching rules in
     /// `(specificity, order)`, then the inline declarations on top.
     ///
@@ -368,6 +372,7 @@ pub(crate) struct TreeCells {
     glyphs: Reactive<u8>,
     focused: Reactive<Option<Geometry>>,
     hovered: Reactive<Option<Geometry>>,
+    chord: Reactive<String>,
 }
 
 impl Default for TreeCells {
@@ -377,6 +382,7 @@ impl Default for TreeCells {
             glyphs: Reactive::new(GLYPHS_UNICODE).named("Widget.glyphs"),
             focused: Reactive::new(None).named("Tree.focused_geometry"),
             hovered: Reactive::new(None).named("Tree.hovered_geometry"),
+            chord: Reactive::new(String::new()).named("Tree.chord"),
         }
     }
 }
@@ -408,6 +414,7 @@ impl Geometry {
             glyphs: tree_glyphs,
             focused: tree_focused,
             hovered: tree_hovered,
+            chord: tree_chord,
         } = cells;
         let parent = Reactive::new(None::<Geometry>).named("Widget.parent");
         let brought_stylesheet =
@@ -511,6 +518,7 @@ impl Geometry {
             tree_stylesheet,
             tree_glyphs,
             tree_focused,
+            tree_chord,
             style_declarations,
             style,
             type_names: target.type_names,
@@ -711,6 +719,13 @@ impl Geometry {
     /// `Button::am_default`).  A detached widget's is its own `None`.
     pub fn tree_focus(&self) -> Option<Geometry> {
         self.tree_focused.get()
+    }
+
+    /// The keys of a chord this widget's tree is waiting to complete
+    /// ([`Tree::chord`]), read reactively: what an editor's info line shows,
+    /// since a binding cannot hold the tree.  A detached widget's is empty.
+    pub fn tree_chord(&self) -> String {
+        self.tree_chord.get()
     }
 
     /// A declared widget property: what the cascade says, or the
@@ -1520,6 +1535,8 @@ pub struct Tree {
     hovered_geometry: Reactive<Option<Geometry>>,
     /// The modifier keys held down; see [`Tree::modifiers`].
     modifiers: Reactive<Modifiers>,
+    /// The keys of a chord pressed so far; see [`Tree::chord`].
+    chord: Reactive<String>,
     /// Modal widgets, innermost last, each with whatever held the focus when
     /// it took over.  Maintained by the mount walks.
     modals: Vec<(WidgetId, Option<WidgetId>)>,
@@ -1573,6 +1590,7 @@ impl Default for Tree {
             focused_geometry: Reactive::new(None).named("Tree.focused_geometry"),
             hovered_geometry: Reactive::new(None).named("Tree.hovered_geometry"),
             modifiers: Reactive::new(Modifiers::NONE).named("Tree.modifiers"),
+            chord: Reactive::new(String::new()).named("Tree.chord"),
             modals: Vec::new(),
             modal_changes: 0,
             mouse_capture: None,
@@ -1603,6 +1621,7 @@ impl Tree {
             glyphs: self.glyphs,
             focused: self.focused_geometry,
             hovered: self.hovered_geometry,
+            chord: self.chord,
         }
     }
 
@@ -3018,6 +3037,79 @@ impl Tree {
         self.modifiers.get()
     }
 
+    /// The keys of a chord pressed so far -- `"ctrl+k"` after Ctrl+K, when
+    /// some table on the way to the focus binds a chord beginning with it --
+    /// or empty: Python's `Application.chord`, the tree's because a widget
+    /// reaches only the tree.
+    ///
+    /// The next key completes the chord or abandons it, and is swallowed
+    /// either way, as WordStar's was.  Reactive, so whatever shows that a
+    /// chord is pending (an editor's info line, through
+    /// [`Geometry::tree_chord`]) follows it.
+    pub fn chord(&self) -> String {
+        self.chord.get()
+    }
+
+    /// The tables a key is looked up in, in the order it is: the
+    /// application's (not past a modal), then the focus path's, nearest
+    /// first.
+    fn key_tables(&self) -> Vec<&KeyTable> {
+        let mut tables = Vec::new();
+        if self.modal().is_none() {
+            tables.push(&self.application_commands.keys);
+        }
+        if let Some(scope) = self.modal().or(self.root()) {
+            let mut path = self.focus_path(scope);
+            if path.is_empty() {
+                path.push(scope);
+            }
+            tables.extend(path.into_iter().map(|id| &*self.nodes[id].keys));
+        }
+        tables
+    }
+
+    /// A key that begins, continues or ends a chord; false for any other.
+    ///
+    /// A key completing a chord runs the first binding of it found where a
+    /// key is looked up ([`Tree::run_command`]).  One that neither completes
+    /// nor continues the chord held is swallowed with it -- it was typed as
+    /// the chord's second key, not as text.  Only the tables on the current
+    /// path count, so Ctrl+K is held for an editor's chords and still
+    /// reaches a program in the console.  The application calls it before
+    /// any table or `on_key` sees the key.
+    pub async fn chord_key(&mut self, event: &KeyEvent) -> bool {
+        let name = event.name();
+        if name.is_empty() {
+            return false;
+        }
+        let held = self.chord.get_untracked();
+        let sequence = if held.is_empty() {
+            name.clone()
+        } else {
+            format!("{held} {name}")
+        };
+        if !held.is_empty() {
+            self.chord.set(String::new());
+            let binding = self
+                .key_tables()
+                .into_iter()
+                .find_map(|table| table.get(&sequence).cloned());
+            if let Some(binding) = binding {
+                self.run_command(&binding).await;
+                return true;
+            }
+        }
+        if self
+            .key_tables()
+            .into_iter()
+            .any(|table| chord_prefixes(table).contains(&sequence))
+        {
+            self.chord.set(sequence);
+            return true;
+        }
+        sequence != name
+    }
+
     /// Say what is held: the application's, on a [`crate::ModifiersEvent`].
     pub fn set_modifiers(&self, held: Modifiers) {
         if self.modifiers.get_untracked() != held {
@@ -3431,6 +3523,7 @@ mod tests {
             tree_stylesheet: _,
             tree_glyphs: _,
             tree_focused: _,
+            tree_chord: _,
             style_declarations,
             style,
             type_names: _,

@@ -1072,6 +1072,9 @@ impl<H: Hooks> Application<H> {
         }
         match &event {
             Event::Key(key) => {
+                if context.tree.chord_key(key).await {
+                    return;
+                }
                 // Dispatching on the modal rather than the root is the whole
                 // of keyboard exclusivity: the walk runs from the focused
                 // widget up to whatever it was called on, so it neither

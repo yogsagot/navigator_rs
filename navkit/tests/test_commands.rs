@@ -63,6 +63,7 @@ struct Recorder {
     keys_seen: Vec<String>,
     allow: bool,
     is_editor: bool,
+    is_wordstar: bool,
 }
 
 impl Recorder {
@@ -79,10 +80,26 @@ impl Recorder {
             ..Recorder::new()
         }
     }
+
+    /// Python's `WordStar`: `{"ctrl+k s": Save, "ctrl+k ctrl+s": Save,
+    /// "ctrl+k x": Close}`.
+    fn wordstar() -> Recorder {
+        Recorder {
+            is_wordstar: true,
+            ..Recorder::new()
+        }
+    }
 }
 
 impl Widget for Recorder {
     fn keys(&self) -> Vec<(&'static str, Binding)> {
+        if self.is_wordstar {
+            return vec![
+                ("ctrl+k s", binding(Save)),
+                ("ctrl+k ctrl+s", binding(Save)),
+                ("ctrl+k x", binding(Close)),
+            ];
+        }
         if !self.is_editor {
             return Vec::new();
         }
@@ -598,4 +615,188 @@ fn whether_a_command_is_on_is_asked_of_the_widget_that_would_run_it() {
     // Disabled is neither on nor off.
     allow.set(false);
     assert_eq!(tree.command_checked(&Save), None);
+}
+
+// -- chords ------------------------------------------------------------------
+
+#[test]
+fn a_chord_is_spelled_and_labelled_key_by_key() {
+    assert_eq!(parse_key("Ctrl+K  B").unwrap(), "ctrl+k b");
+    assert_eq!(navkit::commands::key_label("ctrl+k b"), "Ctrl-K B");
+    let table = key_table(&Recorder::wordstar()).unwrap();
+    assert!(navkit::commands::same_command(
+        &*table["ctrl+k ctrl+s"],
+        &Save
+    ));
+}
+
+#[test]
+fn a_key_bound_alone_and_as_a_chord_start_is_refused() {
+    let refused = |table: Makers| match key_table(&Table(table)) {
+        Err(error) => error.0,
+        Ok(_) => panic!("accepted"),
+    };
+    assert!(
+        refused(vec![
+            ("ctrl+k", || binding(Save)),
+            ("ctrl+k b", || binding(Close))
+        ])
+        .contains("both alone")
+    );
+    // Whichever comes first.
+    assert!(
+        refused(vec![
+            ("ctrl+k b", || binding(Close)),
+            ("ctrl+k", || binding(Save))
+        ])
+        .contains("both alone")
+    );
+}
+
+/// The focused root, and what its tree's chord was after each probe.
+fn chorded(root: Recorder, keys: Vec<KeyEvent>) -> (Application<App>, WidgetId, Vec<String>) {
+    let (mut app, root) = app_on(root);
+    app.context.tree.geometry(root).can_focus.set(true);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut actions = vec![Action::call(move |context| {
+        context.tree.focus(root);
+    })];
+    for key in keys {
+        actions.push(key.into());
+        let seen = seen.clone();
+        actions.push(Action::call(move |context| {
+            seen.lock().unwrap().push(context.tree.chord());
+        }));
+    }
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap().clone();
+    (app, root, seen)
+}
+
+#[test]
+fn a_chord_runs_its_command_and_neither_key_reaches_on_key() {
+    let (app, root, seen) = chorded(
+        Recorder::wordstar(),
+        vec![ctrl("k"), key("s"), ctrl("k"), ctrl("s")],
+    );
+    assert_eq!(seen, ["ctrl+k", "", "ctrl+k", ""]);
+    assert_eq!(recorder(&app.context.tree, root).ran, ["Save", "Save"]);
+    assert!(recorder(&app.context.tree, root).keys_seen.is_empty());
+}
+
+#[test]
+fn a_key_completing_nothing_is_swallowed_with_the_chord() {
+    let (app, root, seen) = chorded(Recorder::wordstar(), vec![ctrl("k"), key("q"), key("a")]);
+    assert!(recorder(&app.context.tree, root).ran.is_empty());
+    assert_eq!(recorder(&app.context.tree, root).keys_seen, ["a"]);
+    assert_eq!(seen.last().unwrap(), "");
+}
+
+#[test]
+fn a_chord_prefix_off_the_focus_path_is_an_ordinary_key() {
+    let (mut app, root) = app_on(Recorder::new());
+    // Bound, but not where the keyboard is.
+    app.context
+        .tree
+        .insert_child(root, Recorder::wordstar(), Frame::default());
+    app.context.tree.geometry(root).can_focus.set(true);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| {
+                context.tree.focus(root);
+            }),
+            ctrl("k").into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(recorder(&app.context.tree, root).keys_seen, ["ctrl+k"]);
+    assert_eq!(app.context.tree.chord(), "");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+/// An application binding a chord of its own: `{"ctrl+k x": Close}`.
+#[derive(Default)]
+struct ChordApp {
+    closed: usize,
+}
+
+impl Hooks for ChordApp {
+    fn keys() -> Vec<(&'static str, Binding)> {
+        vec![("ctrl+k x", binding(Close))]
+    }
+
+    fn handles() -> Vec<EventType> {
+        vec![EventType::of::<Close>()]
+    }
+
+    async fn on_custom_event(
+        &mut self,
+        _context: &mut AppContext,
+        event: &dyn CustomEvent,
+    ) -> bool {
+        if event.downcast_ref::<Close>().is_some() {
+            self.closed += 1;
+            return true;
+        }
+        false
+    }
+}
+
+/// The application's chord, with a modal `Recorder` open or not.
+fn application_chord(under_modal: bool) -> (Application<ChordApp>, WidgetId) {
+    let mut app = Application::new(ChordApp::default()).with_terminal(FakeTerminal::new(80, 24));
+    let root = app.context.tree.insert(Table(Vec::new()), Frame::default());
+    app.set_root(Some(root));
+    let dialog = app.context.tree.insert(Recorder::new(), Frame::default());
+    let geometry = app.context.tree.geometry(dialog);
+    geometry.modal.set(true);
+    geometry.can_focus.set(true);
+    let mut actions = Vec::new();
+    if under_modal {
+        actions.push(Action::call(move |context| {
+            context.tree.overlay(dialog);
+        }));
+    }
+    actions.extend([ctrl("k").into(), key("x").into()]);
+    run_app(&mut app, actions).unwrap();
+    (app, dialog)
+}
+
+#[test]
+fn the_applications_chords_stand_aside_for_a_modal() {
+    let (app, _) = application_chord(false);
+    assert_eq!(app.hooks.closed, 1);
+    let (app, dialog) = application_chord(true);
+    assert_eq!(app.hooks.closed, 0);
+    assert_eq!(
+        recorder(&app.context.tree, dialog).keys_seen,
+        ["ctrl+k", "x"]
+    );
+}
+
+#[test]
+fn with_nothing_focused_the_roots_chords_still_count() {
+    let (mut app, root) = app_on(Recorder::wordstar());
+    run_app(&mut app, vec![ctrl("k").into(), key("s").into()]).unwrap();
+    assert_eq!(recorder(&app.context.tree, root).ran, ["Save"]);
+}
+
+#[test]
+fn a_key_with_no_name_leaves_a_chord_waiting() {
+    let (app, root, seen) = chorded(
+        Recorder::wordstar(),
+        vec![ctrl("k"), KeyEvent::new(""), key("s")],
+    );
+    assert_eq!(seen, ["ctrl+k", "ctrl+k", ""]);
+    assert_eq!(recorder(&app.context.tree, root).ran, ["Save"]);
+}
+
+#[test]
+fn a_chords_label_is_each_keys_label() {
+    assert_eq!(
+        navkit::commands::key_label("ctrl+k ctrl+pageup"),
+        "Ctrl-K Ctrl-PgUp"
+    );
 }

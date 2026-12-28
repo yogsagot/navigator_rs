@@ -1587,6 +1587,34 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   (an editor is opened once), `insert_rectangle`'s final cursor move (nothing it inserts moves the cursor), and
   `span`'s `first.unwrap_or(index)` (`first` is always set once a column reaches `right >= left`). The pty driver's
   `columns` mode types three lines, marks, copies, pastes, cuts and undoes a rectangle.
+- Column blocks (Python's `649362acf`): **a key may be a chord**, WordStar's two keys written with a space
+  (`"ctrl+k b"`). navkit: `parse_key` spells each key of one, `key_label` labels each (`Ctrl-K B`), `checked`
+  refuses a table binding a key both alone and as a chord's start (either order, in Python's words), and
+  `chord_prefixes(table)`. **`Tree::chord()`** (Python's `Application.chord`; the tree's, as the modifiers are, and
+  shared with every geometry as **`Geometry::tree_chord()`**, a `TreeCells` cell, so a binding can show it) holds
+  the keys pressed so far; **`Tree::chord_key(event)`**, which the application calls before its own table and
+  `on_key`, looks a key up in the application's table (not past a modal) and the focus path's, nearest first (the
+  scope alone with nothing focused): a completed chord runs through `Tree::run_command`, a prefix is held, and a key
+  completing nothing is swallowed with the chord; a key with no name passes. nav: fourteen commands in
+  `widgets/editor/commands.rs` (`MarkBlockStart` .. `GoBlockEnd`), the editor's Ctrl+K and Ctrl+Q tables from a
+  `wordstar!` macro (Python's `_wordstar`: every spelling a `concat!`, since a table's keys are `'static`; the Ctrl
+  form for a letter only), handled by `FileEditor::block_command` and enabled only with a block (but the marking
+  ones), and the *Block* and case menus' commands. Marking: `ordered_ends`/`set_ordered` over `End`, `mark_end` with
+  a `half_mark` (an `Rc<Cell>` an edit clears through a second buffer listener, and `unmark` too), `mark_line`,
+  `go_block_end`; editing: `duplicate_block` (^K C; `copy_block` is the clipboard's), `move_block`, `block_lines`,
+  `indent_block`, `unindent_block`, `recase` (runs of real characters through `str::to_uppercase`/`to_lowercase`
+  or `capitalized`, Python's `[^\W_]+` read as `char::is_alphanumeric`); `insert_rectangle`'s loop is
+  `put_rectangle`, and `mark_word` marks at the cursor (the double click points first). The info line ends in the
+  pending chord (`pending_chord`, ` ^K`), a departure as Python's. Tests beyond Python's (mutations showed them
+  uncaught): navkit's application chord under a modal, the root's chords with nothing focused, a nameless key, a
+  chord's label; nav's half mark dropped by an edit and by unmarking, a second start replacing the first, ends the
+  wrong way round (stream, and a column block below or left), ^K L on an empty last line and an empty rectangle, a
+  copied rectangle marked, ^K V inside a block leaving the cursor (Python's test passes on the mutant: moving a
+  block into itself gives the same text), ^K V later on the block's own line, ^K I passing an empty line, a disabled
+  ^Q K not ending the typing run, ^K T on no word unmarking. Equivalent mutants left: ^K C's final cursor move (the
+  copy goes in at the cursor), `block_lines`' `end.line > start.line` (a block on one line cannot end at index 0)
+  and `recase`'s restoring the rectangle (an edit within a line moves no column block). The pty driver's `chords`
+  mode marks, upper-cases, copies and goes to a block with ^K and ^Q in `one.txt`, then abandons it.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1598,7 +1626,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `43a6c9bf2` "Vertical blocks". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `649362acf` "Column blocks". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1609,7 +1637,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `649362acf` "Column blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `1477fe281` "Insert date/time". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

@@ -2022,3 +2022,420 @@ fn a_double_click_marks_the_word_as_a_rectangle_and_copies_it() {
     assert_eq!((seen.rectangle, seen.block), (Some((0, 6, 0, 10)), None));
     assert_eq!(seen.clipboard, [("line".to_string(), true)]);
 }
+
+// -- Ctrl+K and Ctrl+Q ------------------------------------------------------------
+
+fn ctrl(letter: &str) -> Action {
+    with(letter, true, false)
+}
+
+/// Ctrl+K then each of `keys`, typed as plain letters.
+fn ctrl_k(keys: &str) -> Vec<Action> {
+    let mut actions = vec![ctrl("k")];
+    actions.extend(typed(keys));
+    actions
+}
+
+/// `text` in an editor, then `keys`.
+fn text_editor(text: &[u8], keys: Vec<Action>) -> Marked {
+    marked_with(Some(text), keys)
+}
+
+/// `actions` one after another.
+fn then(groups: Vec<Vec<Action>>) -> Vec<Action> {
+    groups.into_iter().flatten().collect()
+}
+
+#[test]
+fn ctrl_k_b_and_k_mark_with_the_letter_plain_or_with_ctrl() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![press("right")],
+            ctrl_k("b"),
+            rights(3),
+            vec![ctrl("k"), ctrl("k")],
+        ]),
+    );
+    assert_eq!(seen.block_text, "bcd");
+    // The end first, then the start.
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            rights(4),
+            ctrl_k("k"),
+            vec![press("home")],
+            ctrl_k("b"),
+        ]),
+    );
+    assert_eq!(seen.block_text, "abcd");
+}
+
+#[test]
+fn a_chords_second_key_never_types() {
+    let seen = text_editor(b"abc\n", then(vec![ctrl_k("z"), typed("x")]));
+    assert_eq!(seen.text, b"xabc\n");
+}
+
+#[test]
+fn the_info_line_shows_a_chord_waiting() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("text.txt"), b"abc\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(ctrl("k"));
+    actions.push(record(&seen, |context| {
+        editor(&context.tree).info_text.get_untracked()
+    }));
+    actions.extend(typed("h"));
+    actions.push(record(&seen, |context| {
+        editor(&context.tree).info_text.get_untracked()
+    }));
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].ends_with(" ^K"), "{}", seen[0]);
+    assert!(!seen[1].ends_with("^K"), "{}", seen[1]);
+}
+
+#[test]
+fn ctrl_k_h_unmarks_and_t_and_l_mark_a_word_and_a_line() {
+    let seen = text_editor(b"one two\nthree\n", then(vec![rights(5), ctrl_k("t")]));
+    assert_eq!(seen.block_text, "two");
+    let seen = text_editor(b"one two\nthree\n", ctrl_k("l"));
+    assert_eq!(seen.block_text, "one two\n");
+    let seen = text_editor(b"one two\nthree\n", then(vec![ctrl_k("l"), ctrl_k("h")]));
+    assert_eq!(seen.block, None);
+}
+
+/// Two Shift+Right, Down, End: "ab" marked and the cursor at the end of
+/// line 1.
+fn ab_then_end_of_line_one() -> Vec<Action> {
+    let mut keys = shifted_times("right", 2);
+    keys.extend([press("down"), press("end")]);
+    keys
+}
+
+#[test]
+fn ctrl_k_c_copies_the_block_to_the_cursor_and_marks_the_copy() {
+    let seen = text_editor(
+        b"abc\nxyz\n",
+        then(vec![ab_then_end_of_line_one(), ctrl_k("c")]),
+    );
+    assert_eq!(seen.text, b"abc\nxyzab\n");
+    assert_eq!(seen.block, Some((Pos::new(1, 3), Pos::new(1, 5))));
+}
+
+#[test]
+fn ctrl_k_v_moves_the_block_and_one_undo_puts_it_back() {
+    let seen = text_editor(
+        b"abc\nxyz\n",
+        then(vec![ab_then_end_of_line_one(), ctrl_k("v")]),
+    );
+    assert_eq!(seen.text, b"c\nxyzab\n");
+    assert_eq!(seen.block_text, "ab");
+    let seen = text_editor(
+        b"abc\nxyz\n",
+        then(vec![
+            ab_then_end_of_line_one(),
+            ctrl_k("v"),
+            vec![chord("backspace", false, false, true)],
+        ]),
+    );
+    assert_eq!(seen.text, b"abc\nxyz\n");
+}
+
+#[test]
+fn ctrl_k_v_inside_the_block_does_nothing() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            shifted_times("right", 4),
+            vec![press("left"), press("left")],
+            ctrl_k("v"),
+        ]),
+    );
+    assert_eq!(seen.text, b"abcdef\n");
+}
+
+#[test]
+fn ctrl_k_y_deletes_the_block() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![shifted_times("right", 2), ctrl_k("y")]),
+    );
+    assert_eq!(seen.text, b"cdef\n");
+}
+
+#[test]
+fn ctrl_k_i_and_u_indent_and_unindent_the_blocks_lines() {
+    let seen = text_editor(
+        b"a\n b\nc\n",
+        then(vec![shifted_times("down", 2), ctrl_k("i")]),
+    );
+    // The block ends at the start of line 2, which it does not touch.
+    assert_eq!(seen.text, b" a\n  b\nc\n");
+    assert_eq!(seen.block.unwrap().0, Pos::new(0, 0));
+    let seen = text_editor(
+        b"\ta\n b\nc\n",
+        then(vec![shifted_times("down", 2), ctrl_k("u")]),
+    );
+    assert_eq!(seen.text, b"       a\nb\nc\n");
+}
+
+#[test]
+fn ctrl_k_brackets_change_the_case_of_the_block() {
+    let seen = text_editor(
+        b"hello world\n",
+        then(vec![vec![shifted_key("end")], ctrl_k("[")]),
+    );
+    assert_eq!(seen.text, b"HELLO WORLD\n");
+    let seen = text_editor(
+        b"HELLO WORLD\n",
+        then(vec![vec![shifted_key("end")], ctrl_k("]")]),
+    );
+    assert_eq!(seen.text, b"hello world\n");
+    let seen = text_editor(
+        b"hELLO wORLD\n",
+        then(vec![vec![shifted_key("end")], ctrl_k("\\")]),
+    );
+    assert_eq!(seen.text, b"Hello World\n");
+    assert_eq!(seen.block_text, "Hello World");
+}
+
+#[test]
+fn ctrl_q_b_and_k_go_to_the_blocks_ends() {
+    let marking = || then(vec![vec![press("right")], shifted_times("right", 3)]);
+    let start = then(vec![marking(), vec![ctrl("q")], typed("b")]);
+    assert_eq!(text_editor(b"abcdef\n", start).cursor, (0, 1));
+    let end = then(vec![marking(), vec![press("home"), ctrl("q"), ctrl("k")]]);
+    assert_eq!(text_editor(b"abcdef\n", end).cursor, (0, 4));
+}
+
+#[test]
+fn ctrl_q_y_deletes_to_the_end_of_the_line() {
+    let mut keys = rights(2);
+    keys.push(ctrl("q"));
+    keys.extend(typed("y"));
+    assert_eq!(text_editor(b"abcdef\n", keys).text, b"ab\n");
+}
+
+#[test]
+fn column_blocks_take_the_k_commands_too() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let seen = text_editor(
+        b"abcd\nefgh\n",
+        then(vec![
+            vec![press("right")],
+            ctrl_k("b"),
+            vec![press("down"), press("right"), press("right")],
+            ctrl_k("k"),
+            ctrl_k("["),
+        ]),
+    );
+    assert_eq!(seen.rectangle, Some((0, 1, 1, 3)));
+    assert_eq!(seen.text, b"aBCd\neFGh\n");
+    let seen = text_editor(
+        b"abcd\nefgh\n",
+        then(vec![
+            vec![
+                press("right"),
+                shifted_key("right"),
+                shifted_key("down"),
+                press("end"),
+            ],
+            ctrl_k("v"),
+        ]),
+    );
+    // "b"/"f" out of columns 1-2, in again at the end of line 1: its column
+    // 4, less the one column the block took out of it.  The text has no
+    // line 2, so one is added.
+    assert_eq!(seen.text, b"acd\neghb\n   f");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn an_edit_drops_a_half_made_mark() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![press("right")],
+            ctrl_k("b"),
+            typed("x"),
+            rights(2),
+            ctrl_k("k"),
+        ]),
+    );
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn unmarking_drops_a_half_made_mark() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![press("right")],
+            ctrl_k("b"),
+            ctrl_k("l"),
+            ctrl_k("h"),
+            rights(2),
+            ctrl_k("k"),
+        ]),
+    );
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn a_second_start_replaces_the_first() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![press("right")],
+            ctrl_k("b"),
+            rights(2),
+            ctrl_k("b"),
+            vec![press("right")],
+            ctrl_k("k"),
+        ]),
+    );
+    assert_eq!(seen.block_text, "d");
+}
+
+#[test]
+fn ends_the_wrong_way_round_mark_nothing() {
+    // The end before the start, on one line.
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![press("right")],
+            ctrl_k("k"),
+            rights(2),
+            ctrl_k("b"),
+        ]),
+    );
+    assert_eq!(seen.block, None);
+    // A column block's start below its end, and one right of it.
+    let seen = columns_editor(
+        b"abcd\nefgh\n",
+        then(vec![
+            rights(3),
+            ctrl_k("k"),
+            vec![press("down"), press("home")],
+            ctrl_k("b"),
+        ]),
+    );
+    assert_eq!(seen.rectangle, None);
+    let seen = columns_editor(
+        b"abcd\nefgh\n",
+        then(vec![
+            rights(3),
+            ctrl_k("b"),
+            vec![press("down"), press("left"), press("left")],
+            ctrl_k("k"),
+        ]),
+    );
+    assert_eq!(seen.rectangle, None);
+}
+
+#[test]
+fn ctrl_k_l_marks_nothing_on_an_empty_last_line_or_an_empty_rectangle() {
+    let seen = text_editor(b"abc\n", then(vec![vec![press("down")], ctrl_k("l")]));
+    assert_eq!(seen.block, None);
+    let seen = text_editor(b"abc", ctrl_k("l"));
+    assert_eq!(seen.block_text, "abc");
+    let seen = columns_editor(b"\nabc\n", ctrl_k("l"));
+    assert_eq!(seen.rectangle, None);
+}
+
+#[test]
+fn ctrl_k_c_marks_a_copied_rectangle() {
+    let seen = columns_editor(
+        b"abcd\nefgh\n",
+        then(vec![
+            shifted_times("right", 2),
+            vec![shifted_key("down"), press("end")],
+            ctrl_k("c"),
+        ]),
+    );
+    // At the end of line 1, the cursor's after Shift+Down; the empty last
+    // line padded out to the column.
+    assert_eq!(seen.text, b"abcd\nefghab\n    ef");
+    assert_eq!(seen.rectangle, Some((1, 4, 2, 6)));
+}
+
+#[test]
+fn ctrl_k_v_inside_the_block_leaves_the_cursor_too() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            shifted_times("right", 4),
+            vec![press("left"), press("left")],
+            ctrl_k("v"),
+        ]),
+    );
+    assert_eq!(seen.cursor, (0, 2));
+    let seen = columns_editor(
+        b"abcd\nefgh\n",
+        then(vec![
+            shifted_times("right", 3),
+            vec![shifted_key("down"), press("left")],
+            ctrl_k("v"),
+        ]),
+    );
+    assert_eq!(
+        (seen.text.as_slice(), seen.cursor),
+        (&b"abcd\nefgh\n"[..], (1, 2))
+    );
+}
+
+#[test]
+fn ctrl_k_v_later_on_the_blocks_own_line_lands_where_the_cursor_was() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            shifted_times("right", 2),
+            vec![press("end")],
+            ctrl_k("v"),
+        ]),
+    );
+    assert_eq!(seen.text, b"cdefab\n");
+    assert_eq!((seen.block_text.as_str(), seen.cursor), ("ab", (0, 4)));
+}
+
+#[test]
+fn ctrl_k_i_leaves_an_empty_line_alone() {
+    let seen = text_editor(
+        b"a\n\nb\n",
+        then(vec![shifted_times("down", 3), ctrl_k("i")]),
+    );
+    assert_eq!(seen.text, b" a\n\n b\n");
+}
+
+#[test]
+fn a_disabled_chord_does_nothing_at_all() {
+    // ^Q K with no block would still have ended the typing run.
+    let seen = text_editor(
+        b"\n",
+        then(vec![
+            typed("a"),
+            vec![ctrl("q"), ctrl("k")],
+            typed("b"),
+            vec![chord("backspace", false, false, true)],
+        ]),
+    );
+    assert_eq!(seen.text, b"\n");
+}
+
+#[test]
+fn ctrl_k_t_on_no_word_unmarks() {
+    let seen = text_editor(
+        b"one two\n",
+        then(vec![
+            shifted_times("right", 2),
+            vec![press("right")],
+            ctrl_k("t"),
+        ]),
+    );
+    assert_eq!(seen.block, None);
+}
