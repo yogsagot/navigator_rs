@@ -1531,6 +1531,23 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `_choose_clipboard`). Python's tests call the application; ours go through `Tree::copy_to_clipboard`/
   `request_clipboard`. One test beyond Python's: an empty private clipboard pastes nothing. The pty driver's
   `privclip` mode copies in F7's field with the setting off and pastes it into the next.
+- System clipboard, the editor's (Python's `38ac6d818`): **the editor has a stream block and the clipboard**.
+  `editor::document::shifted(pos, kind, start, end, stay)` (an `EditKind` for Python's `"insert"`/`"delete"`;
+  `stay` keeps a block's end from swallowing what is typed at it) and `string_of` (an escaped byte as U+FFFD, for
+  the clipboard). `EditBuffer::listeners` (`Listener`, a boxed `Fn(EditKind, Pos, Pos)`) hears every primitive change,
+  undo's included; `EditBuffer`'s `Debug` is by hand for them. `FileEditor::block: Reactive<Block>` (`Option<(Pos,
+  Pos)>`) is followed through a listener (`follower`, attached by `followed` at `new` and `open`); Python's
+  `_marking` decorator is `FileEditor::command` wrapping `run`, reading the movement's `extend` through the
+  `movements!` macro's generated `movement_extend(&dyn Any)`. `mark_pos`, `extend_block`, `block_text` (LF breaks),
+  `delete_block`, `block_columns` (one cell past a line whose break is in the block), painted in the `selected`
+  part. The commands `ClipboardCut`/`ClipboardCopy`/`ClipboardPaste`/`ClearBlock` (Shift+Del, Ctrl+Ins, Shift+Ins,
+  Ctrl+Del; the Edit window's Editor > Edit entries) need the tree, so `clipboard_command` runs them from
+  `on_custom_event` through `Tree::copy_to_clipboard`/`request_clipboard`; cut, copy and clear are enabled only with
+  a block. Tests beyond Python's (mutations showed them uncaught): typing at the block's start, Shift+Left then
+  Shift+Right, an undone delete before the block, the break's painted cell, the menu's four commands. Equivalent
+  mutants left: `mark_pos`'s clamp (`index_at` never answers past the line) and `open`'s clearing of the block (an
+  editor is opened once). The pty driver's `editblock` mode marks, copies, pastes, clears and cuts in `one.txt`
+  with the private clipboard and abandons it.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1542,7 +1559,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `984287987` "System clipboard". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `38ac6d818` "System clipboard" (the editor's). (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1553,7 +1570,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `38ac6d818` "System clipboard" (the editor's). (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `0f3a802c5` "Mouse select". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

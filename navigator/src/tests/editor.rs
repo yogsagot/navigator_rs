@@ -1044,3 +1044,337 @@ fn without_the_internal_editor_shift_f4_runs_the_editor() {
     assert_eq!(seen.ran.len(), 1, "{:?}", seen.ran);
     assert!(seen.ran[0].ends_with("/fresh.txt"), "{:?}", seen.ran);
 }
+
+// -- blocks and the clipboard -----------------------------------------------------
+
+#[test]
+fn a_place_shifts_with_an_insert_or_delete_around_it() {
+    use crate::editor::document::{EditKind, shifted};
+    let (insert, delete) = (EditKind::Insert, EditKind::Delete);
+    let at = Pos::new(1, 4);
+    let p = Pos::new;
+    // A line above, no break; earlier on its line; a break before it.
+    assert_eq!(shifted(at, insert, p(0, 2), p(0, 5), false), at);
+    assert_eq!(shifted(at, insert, p(1, 1), p(1, 3), false), p(1, 6));
+    assert_eq!(shifted(at, insert, p(1, 1), p(2, 0), false), p(2, 3));
+    // Right at it: goes before, unless it stays.
+    assert_eq!(shifted(at, insert, p(1, 4), p(1, 6), false), p(1, 6));
+    assert_eq!(shifted(at, insert, p(1, 4), p(1, 6), true), at);
+    assert_eq!(shifted(at, delete, p(1, 0), p(1, 2), false), p(1, 2));
+    // Inside: closes up.
+    assert_eq!(shifted(at, delete, p(0, 3), p(1, 6), false), p(0, 3));
+    assert_eq!(shifted(at, delete, p(0, 3), p(1, 1), false), p(0, 6));
+}
+
+#[test]
+fn the_buffer_tells_its_listeners_of_undone_edits_too() {
+    use crate::editor::document::EditKind;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let mut buffer = EditBuffer::new(Document::from_bytes(b"abc"));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let ear = heard.clone();
+    buffer.listeners.push(Box::new(move |kind, start, end| {
+        ear.borrow_mut().push((kind, start, end))
+    }));
+    buffer.begin((0, 0), None);
+    buffer.insert(Pos::new(0, 1), &text("XY"));
+    buffer.end();
+    buffer.undo();
+    assert_eq!(
+        *heard.borrow(),
+        [
+            (EditKind::Insert, Pos::new(0, 1), Pos::new(0, 3)),
+            (EditKind::Delete, Pos::new(0, 1), Pos::new(0, 3)),
+        ]
+    );
+}
+
+/// A key with its modifiers.
+fn chord(name: &str, shift: bool, ctrl: bool, alt: bool) -> Action {
+    KeyEvent {
+        shift,
+        ctrl,
+        alt,
+        ..KeyEvent::new(name)
+    }
+    .into()
+}
+
+fn shifted_key(name: &str) -> Action {
+    chord(name, true, false, false)
+}
+
+/// What the editor on text.txt holds after `keys`.
+#[derive(Debug)]
+struct Marked {
+    block: Option<(Pos, Pos)>,
+    block_text: String,
+    text: Vec<u8>,
+    cursor: (usize, usize),
+    clipboard: Vec<(String, bool)>,
+}
+
+/// The editor on text.txt after `keys`: Shift+movements mark, the rest act.
+fn marked(keys: Vec<Action>) -> Marked {
+    let (_directory, root) = files();
+    let terminal = navkit::testing::FakeTerminal::new(80, 24);
+    let mut app = quiet_navigator(&root).with_terminal(terminal.clone());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(keys);
+    actions.push(record(&seen, |context| {
+        let editor = editor(&context.tree);
+        (
+            editor.block.get_untracked(),
+            editor.block_text(),
+            editor.encode(),
+            (editor.line.get_untracked(), editor.col.get_untracked()),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    let (block, block_text, text, cursor) = seen.lock().unwrap().remove(0);
+    let clipboard = terminal.state().clipboard.clone();
+    Marked {
+        block,
+        block_text,
+        text,
+        cursor,
+        clipboard,
+    }
+}
+
+fn rights(times: usize) -> Vec<Action> {
+    (0..times).map(|_| press("right")).collect()
+}
+
+#[test]
+fn shift_with_a_movement_marks_and_back_unmarks() {
+    let seen = marked(vec![
+        shifted_key("right"),
+        shifted_key("right"),
+        shifted_key("down"),
+    ]);
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(1, 2))));
+    assert_eq!(seen.block_text, "first line\nse");
+    let seen = marked(vec![shifted_key("right"), shifted_key("left")]);
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn ctrl_insert_copies_the_block_with_plain_line_breaks() {
+    let mut keys = rights(6);
+    keys.extend([shifted_key("down"), chord("insert", false, true, false)]);
+    let seen = marked(keys);
+    assert_eq!(seen.clipboard, [("line\nsecond".to_string(), false)]);
+    // A copy leaves it marked.
+    assert_eq!(seen.block, Some((Pos::new(0, 6), Pos::new(1, 6))));
+}
+
+#[test]
+fn shift_delete_cuts_and_undo_brings_it_back() {
+    let mut keys = rights(6);
+    keys.extend([shifted_key("down"), shifted_key("delete")]);
+    let seen = marked(keys);
+    assert_eq!(seen.clipboard, [("line\nsecond".to_string(), false)]);
+    assert_eq!(seen.text, b"first \tline\r\n");
+    assert_eq!(seen.block, None);
+    assert_eq!(seen.cursor, (0, 6));
+    let mut keys = rights(6);
+    keys.extend([
+        shifted_key("down"),
+        shifted_key("delete"),
+        chord("backspace", false, false, true),
+    ]);
+    assert_eq!(marked(keys).text, ORIGINAL);
+}
+
+#[test]
+fn ctrl_delete_clears_without_touching_the_clipboard() {
+    let seen = marked(vec![
+        shifted_key("end"),
+        chord("delete", false, true, false),
+    ]);
+    assert!(seen.clipboard.is_empty());
+    assert_eq!(seen.text, b"\r\nsecond\tline\r\n");
+}
+
+#[test]
+fn shift_insert_pastes_in_the_files_own_line_breaks() {
+    // Navigator's own clipboard, which a test can read back.
+    crate::settings::shared().system.system_clipboard.set(false);
+    let mut keys = rights(6);
+    keys.extend([
+        shifted_key("down"),
+        chord("insert", false, true, false),
+        chord("pagedown", false, true, false),
+        shifted_key("insert"),
+        pause(),
+    ]);
+    assert_eq!(
+        marked(keys).text,
+        b"first line\r\nsecond\tline\r\nline\r\nsecond"
+    );
+}
+
+#[test]
+fn the_block_follows_text_typed_before_it_and_not_after() {
+    let mut keys = rights(6);
+    keys.extend([shifted_key("end"), press("home")]);
+    keys.extend(typed("ab"));
+    keys.push(press("end"));
+    keys.extend(typed("z"));
+    let seen = marked(keys);
+    assert_eq!(seen.block, Some((Pos::new(0, 8), Pos::new(0, 12))));
+    assert_eq!(seen.block_text, "line");
+}
+
+#[test]
+fn the_block_is_painted_in_its_own_colour() {
+    use navkit::Surface as _;
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.push(shifted_key("right"));
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    let tree = &app.context.tree;
+    let window = editor_window(tree).unwrap();
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    let selected = tree.geometry(editor).part_style("selected", &[], &[]);
+    let mut cells = Vec::new();
+    for y in 0..buffer.height {
+        for x in 0..buffer.width {
+            let cell = buffer.get(x, y);
+            cells.push((cell.text.to_string(), cell.style));
+        }
+    }
+    assert_eq!(
+        cells.iter().filter(|(_, style)| *style == selected).count(),
+        1
+    );
+    assert!(cells.contains(&("f".to_string(), selected)));
+}
+
+#[test]
+fn cut_copy_and_clear_wait_for_a_block() {
+    use crate::widgets::editor::commands::{
+        ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste,
+    };
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let id = tree.get::<EditWindow>(window).unwrap().editor;
+        let editor = tree.get::<FileEditor>(id).unwrap();
+        (
+            editor.enables(id, tree, &ClipboardCut),
+            editor.enables(id, tree, &ClipboardCopy),
+            editor.enables(id, tree, &ClearBlock),
+            editor.enables(id, tree, &ClipboardPaste),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (false, false, false, true));
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn text_typed_at_the_block_s_start_goes_before_it() {
+    let mut keys = rights(6);
+    keys.extend([shifted_key("end"), press("home")]);
+    keys.extend(rights(6));
+    keys.extend(typed("X"));
+    let seen = marked(keys);
+    assert_eq!(seen.block, Some((Pos::new(0, 7), Pos::new(0, 11))));
+    assert_eq!(seen.block_text, "line");
+}
+
+#[test]
+fn shift_left_then_shift_right_takes_back_from_the_start() {
+    let mut keys = rights(3);
+    keys.extend([
+        shifted_key("left"),
+        shifted_key("left"),
+        shifted_key("right"),
+    ]);
+    let seen = marked(keys);
+    assert_eq!(seen.block, Some((Pos::new(0, 2), Pos::new(0, 3))));
+}
+
+#[test]
+fn an_undone_delete_before_the_block_moves_it_back() {
+    let mut keys = rights(6);
+    keys.extend([
+        shifted_key("end"),
+        press("home"),
+        press("delete"),
+        chord("backspace", false, false, true),
+    ]);
+    let seen = marked(keys);
+    assert_eq!(seen.block, Some((Pos::new(0, 6), Pos::new(0, 10))));
+    assert_eq!(seen.block_text, "line");
+}
+
+#[test]
+fn a_line_break_in_the_block_is_painted_one_cell_past_the_line() {
+    use navkit::Surface as _;
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.push(shifted_key("down"));
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    let tree = &app.context.tree;
+    let window = editor_window(tree).unwrap();
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    let selected = tree.geometry(editor).part_style("selected", &[], &[]);
+    let count = (0..buffer.height)
+        .flat_map(|y| (0..buffer.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| buffer.get(x, y).style == selected)
+        .count();
+    // "first line" and the cell its break stands for.
+    assert_eq!(count, 11);
+}
+
+#[test]
+fn the_edit_menu_runs_cut_copy_paste_and_clear() {
+    use crate::widgets::editor::commands::{
+        ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste,
+    };
+    use navkit::commands::{Command, same_command};
+    use navml::widgets::menu::menu_item::MenuItem;
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let menu = tree.get::<EditWindow>(window).unwrap().edit_menu;
+        let edit = sub_menu::entry(tree, menu, &Anchor::Caption("Edit")).unwrap();
+        let wanted: [(&str, &dyn Command); 4] = [
+            ("Cut", &ClipboardCut),
+            ("Copy", &ClipboardCopy),
+            ("Paste", &ClipboardPaste),
+            ("Clear", &ClearBlock),
+        ];
+        wanted
+            .iter()
+            .map(|(caption, command)| {
+                let item = sub_menu::entry(tree, edit, &Anchor::Caption(caption)).unwrap();
+                let item = tree.get::<MenuItem>(item).unwrap();
+                item.command
+                    .get()
+                    .is_some_and(|got| same_command(got, *command))
+            })
+            .collect::<Vec<_>>()
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], [true; 4]);
+}

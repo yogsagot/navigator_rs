@@ -17,7 +17,10 @@
 //!
 //! There is no redo, as there was none in DN.
 
-use crate::editor::document::{Code, Document, Pos, Text, split_text};
+use crate::editor::document::{Code, Document, EditKind, Pos, Text, split_text};
+
+/// Told of every primitive change; see [`EditBuffer::listeners`].
+pub type Listener = Box<dyn Fn(EditKind, Pos, Pos)>;
 
 /// Which kind of edit runs together into one group: Python's `merge`
 /// string, `"type"`, `"back"` or `"del"`.
@@ -58,7 +61,6 @@ enum SavePoint {
 }
 
 /// A document, the edits made to it, and whether it has changed since saved.
-#[derive(Debug)]
 pub struct EditBuffer {
     pub document: Document,
     pub undo_stack: Vec<Group>,
@@ -66,6 +68,22 @@ pub struct EditBuffer {
     open: Option<u64>,
     saved: SavePoint,
     next_serial: u64,
+    /// Called after every primitive change, undo's included, with its kind
+    /// and where it began and ended -- a delete's end being where the text
+    /// it took out had ended.  What holds places in the text (a block)
+    /// follows the edits through it.
+    pub listeners: Vec<Listener>,
+}
+
+impl std::fmt::Debug for EditBuffer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EditBuffer")
+            .field("document", &self.document)
+            .field("undo_stack", &self.undo_stack)
+            .field("listeners", &self.listeners.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for EditBuffer {
@@ -82,6 +100,7 @@ impl EditBuffer {
             open: None,
             saved: SavePoint::Empty,
             next_serial: 0,
+            listeners: Vec::new(),
         }
     }
 
@@ -151,6 +170,7 @@ impl EditBuffer {
         }
         let end = self.document.insert(at, text);
         self.record(Change::Insert(at, text.to_vec()));
+        self.tell(EditKind::Insert, at, end);
         end
     }
 
@@ -165,7 +185,14 @@ impl EditBuffer {
         };
         let text = self.document.delete(start, end);
         self.record(Change::Delete(start, text.clone()));
+        self.tell(EditKind::Delete, start, end);
         text
+    }
+
+    fn tell(&self, kind: EditKind, start: Pos, end: Pos) {
+        for listener in &self.listeners {
+            listener(kind, start, end);
+        }
     }
 
     fn record(&mut self, change: Change) {
@@ -204,9 +231,11 @@ impl EditBuffer {
                 Change::Insert(at, text) => {
                     let end = end_of(*at, text);
                     self.document.delete(*at, end);
+                    self.tell(EditKind::Delete, *at, end);
                 }
                 Change::Delete(at, text) => {
-                    self.document.insert(*at, text);
+                    let end = self.document.insert(*at, text);
+                    self.tell(EditKind::Insert, *at, end);
                 }
             }
         }

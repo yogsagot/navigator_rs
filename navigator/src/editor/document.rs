@@ -174,6 +174,52 @@ impl Pos {
     }
 }
 
+/// What a primitive edit did: Python's `"insert"` or `"delete"`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditKind {
+    Insert,
+    Delete,
+}
+
+/// Where `pos` is after an edit: [`EditKind::Insert`] put text from `start`
+/// to `end`, or [`EditKind::Delete`] took out what lay between them.
+///
+/// A place inside what was deleted closes up to `start`.  Text inserted
+/// right at `pos` goes before it, unless `stay` -- a block's end, which
+/// should not swallow what is typed after it.
+pub fn shifted(pos: Pos, kind: EditKind, start: Pos, end: Pos, stay: bool) -> Pos {
+    match kind {
+        EditKind::Insert => {
+            if pos < start || (stay && pos == start) {
+                pos
+            } else if pos.line == start.line {
+                Pos::new(end.line, end.index + pos.index - start.index)
+            } else {
+                Pos::new(pos.line + end.line - start.line, pos.index)
+            }
+        }
+        EditKind::Delete => {
+            if pos <= start {
+                pos
+            } else if pos <= end {
+                start
+            } else if pos.line == end.line {
+                Pos::new(start.line, start.index + pos.index - end.index)
+            } else {
+                Pos::new(pos.line - (end.line - start.line), pos.index)
+            }
+        }
+    }
+}
+
+/// `text` as a string, an escaped byte as U+FFFD: what leaves the editor
+/// for the clipboard.
+pub fn string_of(text: &[Code]) -> String {
+    text.iter()
+        .map(|code| code.char().unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
 /// The line break starting at `at` in `units`, and how long it is: `\r\n`,
 /// `\r` or `\n`, longest first so CRLF is one break and not two.
 fn break_at<T: Copy + PartialEq>(units: &[T], at: usize, cr: T, lf: T) -> Option<(Ending, usize)> {

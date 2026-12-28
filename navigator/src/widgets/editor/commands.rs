@@ -16,7 +16,18 @@ use crate::commands::commands;
 /// `extend`, untitled.  Rust has no base class to share the field, so each
 /// carries its own.
 macro_rules! movements {
-    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+    ($($(#[$doc:meta])* $name:ident;)*) => {
+        /// The `extend` of `command` if it is a movement: what Python's
+        /// `_marking` reads off the event.
+        pub fn movement_extend(command: &dyn std::any::Any) -> Option<bool> {
+            $(
+                if let Some(movement) = command.downcast_ref::<$name>() {
+                    return Some(movement.extend);
+                }
+            )*
+            None
+        }
+        $(
         $(#[$doc])*
         ///
         /// With `extend` it drags the block's end along.
@@ -37,7 +48,8 @@ macro_rules! movements {
                 ""
             }
         }
-    )*};
+        )*
+    };
 }
 
 movements! {
@@ -97,6 +109,17 @@ commands! {
     DeleteToEnd => "";
     /// `cmSwitchIns`: Ins, ^V -- insert and overwrite.
     SwitchInsert => "";
+    /// `cmCut`: Shift+Del -- the block to the clipboard, and out of the text.
+    ///
+    /// Not `Cut`/`Copy`/`Paste`: `Copy` is F5's.
+    ClipboardCut => "Cut";
+    /// `cmCopy`: Ctrl+Ins -- the block to the clipboard.
+    ClipboardCopy => "Copy";
+    /// `cmPaste`: Shift+Ins -- the clipboard at the cursor.
+    ClipboardPaste => "Paste";
+    /// `cmClear`: Ctrl+Del -- the block out of the text, the clipboard
+    /// untouched.
+    ClearBlock => "Clear";
     /// `cmUndo`: Alt+Backspace, ^Q^L.
     Undo => "Undo";
     /// `cmSaveText`: F2.

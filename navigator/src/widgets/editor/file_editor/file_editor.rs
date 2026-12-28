@@ -40,17 +40,18 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
-use crate::editor::buffer::{EditBuffer, Merge};
+use crate::editor::buffer::{EditBuffer, Listener, Merge};
 use crate::editor::columns;
 use crate::editor::document::{
-    Code, DEFAULT_NEWLINE, Document, Ending, Pos, Text, newline_named, text, with_breaks,
+    Code, DEFAULT_NEWLINE, Document, EditKind, Ending, Pos, Text, newline_named, shifted,
+    string_of, text, with_breaks,
 };
 use crate::editor::save::write_file;
 use crate::widgets::editor::commands::{
-    DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine,
-    LineEnd, LineStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp,
-    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
-    WordLeft, WordRight,
+    ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, DeleteBack, DeleteChar, DeleteLine,
+    DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine, LineEnd, LineStart, MoveDown,
+    MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown,
+    ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, WordLeft, WordRight, movement_extend,
 };
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
@@ -62,6 +63,27 @@ pub const WHEEL_ROWS: i64 = 3;
 
 fn is_break(code: Code) -> bool {
     code.char().is_some_and(|char| BREAK_CHARS.contains(char))
+}
+
+/// A marked block: its start, then its end.
+pub type Block = Option<(Pos, Pos)>;
+
+/// What keeps `block` on the text a buffer edits: Python's `_follow_edit`.
+fn follower(block: Reactive<Block>) -> Listener {
+    Box::new(move |kind: EditKind, start: Pos, end: Pos| {
+        let Some((first, last)) = block.get_untracked() else {
+            return;
+        };
+        let first = shifted(first, kind, start, end, false);
+        let last = shifted(last, kind, start, end, true);
+        block.set((first < last).then_some((first, last)));
+    })
+}
+
+/// `buffer`, its block followed: Python's `_use`.
+fn followed(mut buffer: EditBuffer, block: Reactive<Block>) -> EditBuffer {
+    buffer.listeners.push(follower(block));
+    buffer
 }
 
 /// The inside of an editor window: a text, its cursor, and the keys that
@@ -87,10 +109,15 @@ pub struct FileEditor {
     /// caret DN's `BlockCursor`.
     pub overwrite: Reactive<bool>,
     /// Column blocks rather than stream ones: DN's `VertBlock`.  Read by
-    /// [`FileEditor::info_text`]; nothing switches it until blocks are
-    /// written.
+    /// [`FileEditor::info_text`]; nothing switches it until column blocks
+    /// are written.
     #[allow(dead_code)]
     pub vertical_blocks: Reactive<bool>,
+    /// The marked block, its start before its end, or None: a stream block,
+    /// from one place in the text to another.  It stays when the cursor
+    /// moves, as DN's *Persistent blocks* kept it, and follows the edits made
+    /// around it ([`EditBuffer::listeners`]).
+    pub block: Reactive<Block>,
     /// Whether the text differs from what was last saved.
     pub modified: Computed<bool>,
     pub line_count: Computed<usize>,
@@ -106,7 +133,8 @@ impl FileEditor {
 
     pub fn new(geometry: Geometry) -> FileEditor {
         geometry.can_focus.set(true);
-        let buffer = Rc::new(RefCell::new(EditBuffer::default()));
+        let block = Reactive::new(None).named("FileEditor.block");
+        let buffer = Rc::new(RefCell::new(followed(EditBuffer::default(), block)));
         let revision = Reactive::new(0).named("FileEditor.revision");
         let line = Reactive::new(0).named("FileEditor.line");
         let col = Reactive::new(0).named("FileEditor.col");
@@ -168,6 +196,7 @@ impl FileEditor {
             left: Reactive::new(0).named("FileEditor.left"),
             overwrite,
             vertical_blocks,
+            block,
             modified,
             line_count,
             info_text,
@@ -199,7 +228,8 @@ impl FileEditor {
                 .get_untracked();
             document.newline = newline_named(&divisor).unwrap_or(DEFAULT_NEWLINE);
         }
-        *self.buffer.borrow_mut() = EditBuffer::new(document);
+        *self.buffer.borrow_mut() = followed(EditBuffer::new(document), self.block);
+        self.block.set(None);
         self.path.set(Some(path.to_path_buf()));
         for cell in [self.line, self.col, self.top, self.left] {
             cell.set(0);
@@ -458,6 +488,89 @@ impl FileEditor {
             }
         }
         Pos::new(line, text.len())
+    }
+
+    // -- the block -----------------------------------------------------------
+
+    /// The cursor as a place a block can end at: past a line's end, its end.
+    fn mark_pos(&self) -> Pos {
+        let (index, _) = self.index();
+        Pos::new(self.line.get_untracked(), index.min(self.current().len()))
+    }
+
+    /// A Shift+movement from `before`: the block grows from wherever the
+    /// cursor stood unless that was one of the block's ends, in which case
+    /// the other end stays put -- Shift+Right then Shift+Left takes back what
+    /// the first marked.
+    fn extend_block(&self, before: Pos) {
+        let here = self.mark_pos();
+        let anchor = match self.block.get_untracked() {
+            Some((first, last)) if before == first => last,
+            Some((first, last)) if before == last => first,
+            _ => before,
+        };
+        self.block
+            .set((anchor != here).then(|| (anchor.min(here), anchor.max(here))));
+    }
+
+    /// What the block holds, its line breaks plain LF: what a copy hands out.
+    pub fn block_text(&self) -> String {
+        let Some((first, last)) = self.block.get_untracked() else {
+            return String::new();
+        };
+        let text = self.buffer.borrow().document.text(first, last);
+        string_of(&with_breaks(&text, Ending::LineFeed))
+    }
+
+    fn delete_block(&self) {
+        let Some((first, last)) = self.block.get_untracked() else {
+            return;
+        };
+        self.begin(None);
+        self.delete_range(first, last);
+        self.go(first);
+        self.end();
+    }
+
+    /// `cmCut`, `cmCopy`, `cmPaste` and `cmClear`, which reach the
+    /// clipboard through the tree; false for any other command.
+    fn clipboard_command(&self, tree: &Tree, command: &dyn Any) -> bool {
+        let copy = command.is::<ClipboardCopy>() || command.is::<ClipboardCut>();
+        if copy && self.block.get_untracked().is_some() {
+            tree.copy_to_clipboard(&self.block_text(), false);
+        }
+        if command.is::<ClipboardCut>() || command.is::<ClearBlock>() {
+            self.delete_block();
+        } else if command.is::<ClipboardPaste>() {
+            // It arrives as a paste, which `on_paste` types.
+            tree.request_clipboard(false);
+        } else if !copy {
+            return false;
+        }
+        true
+    }
+
+    /// The columns line `number` has in the block, end exclusive, or None.
+    ///
+    /// A line whose break is in the block gets one more, so an empty line
+    /// inside it shows.
+    fn block_columns(&self, lines: &[Text], number: usize) -> Option<(usize, usize)> {
+        let (first, last) = self.block.get()?;
+        if !(first.line..=last.line).contains(&number) {
+            return None;
+        }
+        let (text, tab) = (&lines[number], self.tab_size);
+        let start = if number == first.line {
+            columns::column_of(text, first.index, tab)
+        } else {
+            0
+        };
+        let stop = if number == last.line {
+            columns::column_of(text, last.index, tab)
+        } else {
+            columns::width(text, tab) + 1
+        };
+        (start < stop).then_some((start, stop))
     }
 
     // -- edits ---------------------------------------------------------------
@@ -781,7 +894,19 @@ impl FileEditor {
     }
 
     /// Run `command` if it is one of the editor's; false if it is not.
+    ///
+    /// A movement with its `extend` (Shift) drags the block along: Python's
+    /// `_marking`.
     fn command(&self, command: &dyn Any) -> bool {
+        let before = self.mark_pos();
+        let done = self.run(command);
+        if movement_extend(command) == Some(true) {
+            self.extend_block(before);
+        }
+        done
+    }
+
+    fn run(&self, command: &dyn Any) -> bool {
         if command.is::<MoveLeft>() {
             self.move_left();
         } else if command.is::<MoveRight>() {
@@ -964,6 +1089,12 @@ impl Widget for FileEditor {
             ("insert", binding(SwitchInsert)),
             ("ctrl+v", binding(SwitchInsert)),
             ("alt+backspace", binding(Undo)),
+            // `cmCut`, `cmCopy`, `cmPaste` and `cmClear`: Turbo Vision's
+            // keys, since Ctrl+C and Ctrl+V are WordStar's here.
+            ("shift+delete", binding(ClipboardCut)),
+            ("ctrl+insert", binding(ClipboardCopy)),
+            ("shift+insert", binding(ClipboardPaste)),
+            ("ctrl+delete", binding(ClearBlock)),
         ]
     }
 
@@ -996,6 +1127,10 @@ impl Widget for FileEditor {
             EventType::of::<DeleteToEnd>(),
             EventType::of::<SwitchInsert>(),
             EventType::of::<Undo>(),
+            EventType::of::<ClipboardCut>(),
+            EventType::of::<ClipboardCopy>(),
+            EventType::of::<ClipboardPaste>(),
+            EventType::of::<ClearBlock>(),
         ]
     }
 
@@ -1009,6 +1144,13 @@ impl Widget for FileEditor {
         if (command as &dyn Any).is::<Undo>() {
             self.revision.get();
             return self.buffer.borrow().can_undo();
+        }
+        let command = command as &dyn Any;
+        if command.is::<ClipboardCut>()
+            || command.is::<ClipboardCopy>()
+            || command.is::<ClearBlock>()
+        {
+            return self.block.get().is_some();
         }
         true
     }
@@ -1028,10 +1170,11 @@ impl Widget for FileEditor {
     fn on_custom_event<'a>(
         &'a mut self,
         _id: WidgetId,
-        _tree: &'a mut Tree,
+        tree: &'a mut Tree,
         event: &'a dyn CustomEvent,
     ) -> Handled<'a> {
-        handled(self.command(event as &dyn Any))
+        let command = event as &dyn Any;
+        handled(self.clipboard_command(tree, command) || self.command(command))
     }
 
     fn on_key<'a>(
@@ -1101,6 +1244,7 @@ impl Widget for FileEditor {
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         self.revision.get();
         let style = frame.style;
+        let selected = self.geometry.part_style("selected", &[], &[]);
         surface.fill(0, 0, frame.width, frame.height, ' ', style);
         let buffer = self.buffer.borrow();
         let lines = &buffer.document.lines;
@@ -1110,11 +1254,23 @@ impl Widget for FileEditor {
             let Some(line) = lines.get(top + y) else {
                 break;
             };
+            let span = self.block_columns(lines, top + y);
+            if let Some((start, stop)) = span {
+                let (start, stop) = (start.max(left), stop.min(left + width));
+                if start < stop {
+                    let (x, length) = ((start - left) as i32, (stop - start) as i32);
+                    surface.fill(x, y as i32, length, 1, ' ', selected);
+                }
+            }
             let row = columns::cells(line, self.tab_size, Some(left + width));
             for x in 0..width {
                 let column = x + left;
                 let Some(&(char, _)) = row.get(column) else {
                     break;
+                };
+                let style = match span {
+                    Some((start, stop)) if (start..stop).contains(&column) => selected,
+                    _ => style,
                 };
                 let (x, y) = (x as i32, y as i32);
                 let Some(char) = char else {

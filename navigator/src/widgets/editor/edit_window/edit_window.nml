@@ -1,4 +1,4 @@
-use crate::widgets::editor::commands::{SaveText, Undo};
+use crate::widgets::editor::commands::{ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, SaveText, Undo};
 use crate::widgets::editor::file_editor::FileEditor;
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -128,12 +128,15 @@ EditWindow(Window):
             MenuLine:
             MenuItem:
                 text: "Cu~t~"
+                command: ClipboardCut
                 key: "Shift-Del"
             MenuItem:
                 text: "~C~opy"
+                command: ClipboardCopy
                 key: "Ctrl-Ins"
             MenuItem:
                 text: "~P~aste"
+                command: ClipboardPaste
                 key: "Shift-Ins"
             MenuItem:
                 text: "C~o~py to..."
@@ -142,6 +145,7 @@ EditWindow(Window):
             MenuLine:
             MenuItem:
                 text: "C~l~ear"
+                command: ClearBlock
                 key: "Ctrl-Del"
         SubMenu:
             id: edit_menu_search
