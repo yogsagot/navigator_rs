@@ -1511,3 +1511,85 @@ fn a_relayed_pty_is_the_whole_terminal_s_size() {
     assert_eq!(seen[1], (80, 24));
     assert!(seen[0].1 < 24, "{seen:?}");
 }
+
+// -- Exit dialog: Don't ask again ---------------------------------------------------
+
+/// Alt+X, the box ticked or not, then Alt+`answer`; Python's parametrized
+/// `test_dont_ask_again_on_exit`.
+fn dont_ask_again_on_exit(tick: bool, answer: &'static str, asks_again: bool, quits: bool) {
+    use crate::widgets::shell::exit_dialog::ExitDialog;
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    settings::shared().confirmations.exit.set(true);
+    let mut app = navigator_in(temporary.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (opened, running) = (seen.clone(), seen.clone());
+    let mut actions = vec![
+        super::alt_x().into(),
+        Action::call(|_| {}),
+        Action::call(move |context| {
+            let modal = context.tree.modal().unwrap();
+            let dialog = context.tree.get::<ExitDialog>(modal);
+            opened.lock().unwrap().push(dialog.is_some());
+            if tick {
+                let options = dialog.unwrap().options;
+                context
+                    .tree
+                    .find::<CheckBoxes>(options)
+                    .unwrap()
+                    .value
+                    .set(1);
+            }
+        }),
+        KeyEvent {
+            char: Some(answer.chars().next().unwrap()),
+            alt: true,
+            ..KeyEvent::new(answer)
+        }
+        .into(),
+        Action::call(|_| {}),
+    ];
+    if !quits {
+        actions.push(Action::call(move |context| {
+            running.lock().unwrap().push(context.is_running());
+        }));
+    }
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0], "the question is the ExitDialog");
+    if !quits {
+        assert!(seen[1], "No keeps Navigator running");
+    }
+    assert_eq!(settings::shared().confirmations.exit.get(), asks_again);
+    let saved = fs::read_to_string(config_path()).is_ok_and(|text| text.contains("exit = no"));
+    assert_eq!(saved, !asks_again);
+}
+
+#[test]
+fn dont_ask_again_and_yes_is_saved_and_the_question_gone() {
+    dont_ask_again_on_exit(true, "y", false, true);
+}
+
+#[test]
+fn dont_ask_again_and_no_changes_nothing() {
+    dont_ask_again_on_exit(true, "n", true, false);
+}
+
+#[test]
+fn yes_alone_asks_again_next_time() {
+    dont_ask_again_on_exit(false, "y", true, true);
+}
+
+#[test]
+fn the_exit_question_focuses_yes_and_puts_the_box_after_the_buttons() {
+    use crate::widgets::shell::exit_dialog::ExitDialog;
+    let mut tree = navkit::Tree::new();
+    let id = ExitDialog::insert(&mut tree, navkit::Frame::default());
+    tree.set_root(Some(id));
+    let dialog = tree.get::<ExitDialog>(id).unwrap();
+    let (yes, no, options) = (dialog.base.ok, dialog.base.no, dialog.options);
+    let order = tree.focusable(id);
+    assert_eq!(order.first(), Some(&yes));
+    assert_eq!(order.last(), Some(&options));
+    assert!(order.contains(&no));
+}

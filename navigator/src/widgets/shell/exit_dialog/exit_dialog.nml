@@ -1,0 +1,42 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::label::Label;
+
+#: Alt+X: DOS Navigator's `dlQueryExit`, `Do you wish to quit` /
+#: `DOS Navigator?` with *Yes* and *No* (`mfYesNoConfirm`).
+#:
+#: A message box in DN; a dialog here -- a departure -- because it carries
+#: *Don't ask again*, which unticks Confirmations' *Exit confirmation* when
+#: the answer is *Yes*, the way a modern program offers it.
+ExitDialog(Dialog):
+    modal_width: 40
+    modal_height: 10
+    title: "Exit"
+    buttons: "yes-no"
+
+    Label:
+        id: prompt_head
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: "Do you wish to quit"
+
+    Label:
+        id: prompt_tail
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: "Navigator?"
+
+    #: Bit 1: stop asking -- saved, so it lasts.
+    CheckBoxes:
+        id: options
+        x: ((parent.width - 22) / 2).max(0)
+        y: 4
+        width: 22
+        height: 1
+        items: vec!["~D~on't ask again".to_string()]

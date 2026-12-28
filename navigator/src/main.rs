@@ -19,20 +19,23 @@ use std::any::Any;
 
 use navkit::commands::{Binding, Command, binding};
 use navkit::events::{CustomEvent, EventType, PasteEvent};
-use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree, Waker, WidgetId};
+use navkit::{
+    AppContext, Application, Frame, Hooks, MouseButton, MouseClickEvent, Tree, Waker, WidgetId,
+};
 
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::settings::{Settings, config_path};
 use crate::widgets::manager::commands::{HideLeft, HideRight};
-use crate::widgets::manager::manager::manager::ask_yes_no;
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::commands::{
     CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
 };
 use crate::widgets::shell::console::Console;
+use crate::widgets::shell::exit_dialog::{ExitAnswer, ExitDialog};
 use crate::widgets::{Manager, Shell};
 use navml::widgets::Desktop;
+use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::input_line::split_lines;
 use navml::widgets::menu::commands::OpenMenu;
 use navml::widgets::window::Window;
@@ -99,10 +102,23 @@ impl Navigator {
 /// none has said no.
 async fn quit_asking(waker: Waker, desktop: WidgetId) {
     // `dlQueryExit`, while *Exit confirmation* is ticked (`cfExitConfirm`).
-    if settings::shared().confirmations.exit.get_untracked()
-        && !ask_yes_no(&waker, "Do you wish to quit Navigator?".to_string(), "Exit").await
-    {
-        return;
+    if settings::shared().confirmations.exit.get_untracked() {
+        let answer =
+            Dialog::execute(&waker, |tree| ExitDialog::insert(tree, Frame::default())).await;
+        let Some(answer) = answer
+            .ok()
+            .and_then(|answer| answer.get::<ExitAnswer>().copied())
+        else {
+            return;
+        };
+        if !answer.ask_again {
+            // *Don't ask again*: Confirmations' *Exit confirmation* off, and
+            // saved -- a file that cannot be written only means the question
+            // comes back next time.
+            let settings = settings::shared();
+            settings.confirmations.exit.set(false);
+            let _ = settings.save(None, Some("confirmations"));
+        }
     }
     let Some(windows) = waker
         .ask(move |context| Desktop::windows(&context.tree, desktop))

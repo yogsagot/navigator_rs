@@ -1291,6 +1291,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   running command's Ctrl+O and kitty's, the panel following, `ShellExited` with and without a loan, the pty's size.
   The pty driver's modes may preset `navigator.ini`; its `relay` mode lends the terminal, runs `echo hi` there and
   comes back.
+- Exit dialog (Python's `21dffef66`): with *Exit confirmation* ticked, Alt+X asks through nav's markup+Rust
+  **`ExitDialog(Dialog)`** (`widgets/shell/exit_dialog/`, `buttons: "yes-no"`, focus on *Yes*, the *Don't ask again*
+  box after the buttons) in place of the bare yes/no `Dialog`. *Yes* answers **`ExitAnswer { ask_again }`** (Python's
+  `{"ask_again": bool}`; a struct, since *No*'s answer is already `false`); unticking it sets
+  `confirmations.exit` off and saves the `confirmations` section, a write that fails being ignored as Python's
+  `suppress(OSError)`. One test beyond Python's: the focus order. The pty driver's `dontask` mode ticks the box and
+  quits; both sides write `exit = no`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1302,7 +1309,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `0665f8373` "Settings use internal terminal". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `21dffef66` "Exit dialog don't ask again". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1313,7 +1320,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `21dffef66` "Exit dialog don't ask again".
+Next: `dea3e2203` "DOS leftowers removed".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

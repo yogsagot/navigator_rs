@@ -351,6 +351,7 @@ fn the_application_s_components_build() {
             "widgets/setup/startup_dialog/startup_dialog_nml.rs",
             "widgets/setup/system_setup_dialog/system_setup_dialog_nml.rs",
             "widgets/shell/clock/clock_nml.rs",
+            "widgets/shell/exit_dialog/exit_dialog_nml.rs",
             "widgets/shell/main_menu/main_menu_nml.rs",
             "widgets/shell/shell/shell_nml.rs",
             "widgets/tree/change_dir_dialog/change_dir_dialog_nml.rs",
