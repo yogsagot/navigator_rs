@@ -163,8 +163,9 @@ impl EditWindow {
     /// `EditFile`: put window `id` and its editor back as the record says.
     ///
     /// Called once the window is on its desktop.  A file with no record gets
-    /// one now.  A cursor past the end of a text that has since got shorter
-    /// lands on its last line, which `ScrollTo` and `Pos` clamped too.
+    /// one now.  The rectangle, scroll and cursor come back only under *Store
+    /// editor position*.  A cursor past the end of a text that has since got
+    /// shorter lands on its last line, which `ScrollTo` and `Pos` clamped too.
     pub fn recall_history(tree: &mut Tree, id: WidgetId) {
         let Some(window) = tree.get::<EditWindow>(id) else {
             return;
@@ -184,9 +185,18 @@ impl EditWindow {
             window.remember_history(tree);
             return;
         };
-        place_window(tree, id, &record.placement());
         editor.overwrite.set(record.overwrite);
         editor.vertical_blocks.set(record.vertical_blocks);
+        // *Store editor position*: without it the cursor starts at the top, in
+        // the window it was given.
+        if !crate::settings::shared()
+            .interface
+            .store_editor_position
+            .get_untracked()
+        {
+            return;
+        }
+        place_window(tree, id, &record.placement());
         let last = editor.line_count.get_untracked().saturating_sub(1);
         editor
             .top

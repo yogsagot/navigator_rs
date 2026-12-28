@@ -168,8 +168,9 @@ impl FileWindow {
     /// `ViewFile`: put window `id` and its viewer back as the record says.
     ///
     /// Called once the window is on its desktop, whose size the rectangle is
-    /// scaled to.  A file with no record gets one now.  A position past the
-    /// end of a file that has since shrunk starts it from the top, as DN's
+    /// scaled to.  A file with no record gets one now.  The rectangle, scroll
+    /// and cursor come back only under *Store viewer position*.  A position
+    /// past the end of a file that has since shrunk starts it from the top, as DN's
     /// `fPos+fBufPos > FileSize` did.  With `keep_mode` -- As Text / As Hex
     /// asked for one -- the record's mode gives way.
     pub fn recall_history(tree: &mut Tree, id: WidgetId, keep_mode: bool) {
@@ -194,7 +195,6 @@ impl FileWindow {
             return;
         };
         let viewer = viewer.clone();
-        place_window(tree, id, &record.placement());
         if !keep_mode && let Some(mode) = ViewMode::named(&record.mode) {
             viewer.mode.set(mode);
         }
@@ -202,6 +202,16 @@ impl FileWindow {
         if (0..FILTER_TAGS.len() as i64).contains(&record.filter) {
             viewer.filter.set(record.filter as u8);
         }
+        // *Store viewer position*: without it the file opens from the top, in
+        // the window it was given.
+        if !crate::settings::shared()
+            .interface
+            .store_viewer_position
+            .get_untracked()
+        {
+            return;
+        }
+        place_window(tree, id, &record.placement());
         let size = viewer.size.get_untracked();
         let fits = record.top <= size;
         let x_delta = if fits && viewer.mode.get_untracked() == ViewMode::Text {

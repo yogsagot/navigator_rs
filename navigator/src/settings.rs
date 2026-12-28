@@ -596,13 +596,18 @@ section! {
         hide_command_line: bool = false, "Hide the command line, and type nothing on it";
         auto_hide_command_line: bool = false, "Hide the command line while it is empty";
         block_insert_cursor: bool = false, "Block cursor on the command line";
-        store_editor_position: bool = false, "Store the editor's position", honoured = false;
-        store_viewer_position: bool = false, "Store the viewer's position", honoured = false;
+        /// Track records a file and lists it; these put a tracked file's
+        /// window, scroll and cursor back when it opens again.  On by default,
+        /// as the Track pair is, for the same reason.
+        store_editor_position: bool = true,
+            "Reopen a tracked file in the editor at its window, scroll and cursor";
+        store_viewer_position: bool = true,
+            "Reopen a tracked file in the viewer at its window, scroll and cursor";
         /// On by default, a departure from the option's place in the setup
         /// dialog's original record: a history nobody turned on is one nobody
         /// knows exists.
-        track_editing: bool = true, "Track editing history: Alt+PgUp, positions restored";
-        track_viewing: bool = true, "Track viewing history: Alt+PgDn, positions restored";
+        track_editing: bool = true, "Track editing history: Alt+PgUp, modes restored";
+        track_viewing: bool = true, "Track viewing history: Alt+PgDn, modes restored";
         track_directories: bool = false, "Track directories", honoured = false;
         /// A departure: DN fixed these at 20 (`MaxHistorySize`,
         /// `MaxEditHistorySize`), when every list sat in 64K of DOS memory.

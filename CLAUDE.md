@@ -1470,6 +1470,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   spelling the parent with `..` (a key keeps it, as `Path.absolute` does). Equivalent mutant left: the seed's own
   forget (its `add_bookmark` calls forget already). The pty driver passes `NAVKIT_GLYPHS` through; its
   `bookmarkicon` mode bookmarks the right panel's `alpha` and the left row shows the mark, under both tiers.
+- Setting to store view/edit position (Python's `1f3a701ec`): Interface's `store_editor_position` and
+  `store_viewer_position` are honoured and on by default; off, `EditWindow::recall_history`/`FileWindow::recall_history`
+  bring back only the modes (overwrite and vertical blocks; mode, wrap and filter) and leave the window where it
+  opened, the text at its top. The Track pair's comments now say *modes restored*. Tests beyond Python's (mutations
+  showed them uncaught): the window stays zoomed, not the record's rectangle scaled (the record unzoomed, since its
+  `zoomed` defaults true), for the viewer and the editor. The pty driver's `nostore` mode is `filehist` with both off.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1481,7 +1487,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `0997f4267` "Bookmarks icon". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `1f3a701ec` "Setting to store view/edit position". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1492,7 +1498,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `1f3a701ec` "Setting to store view/edit position". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `69d1ea639` "Wiring inactive settings". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

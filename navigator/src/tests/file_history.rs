@@ -279,6 +279,58 @@ fn with_tracking_off_nothing_is_recorded_or_restored() {
     assert!(!record.wrap);
 }
 
+#[test]
+fn without_store_viewer_position_only_the_mode_comes_back() {
+    let (_directory, root) = files();
+    crate::settings::shared()
+        .interface
+        .store_viewer_position
+        .set(false);
+    ViewRecord::store(
+        &root.join("text.txt"),
+        &[
+            ("x", 3.into()),
+            ("y", 2.into()),
+            ("width", 50.into()),
+            ("height", 15.into()),
+            ("desk_width", 80.into()),
+            ("desk_height", 22.into()),
+            ("zoomed", false.into()),
+            ("mode", "hex".into()),
+            ("top", 512.into()),
+            ("cursor", 600.into()),
+        ],
+    )
+    .unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            press("end"),
+            press("f3"),
+            pause(),
+            record(&seen, |context| {
+                let viewer = viewer(context);
+                (
+                    viewer.mode.get(),
+                    viewer.top.get(),
+                    viewer.cursor.get(),
+                    rectangle(context),
+                )
+            }),
+        ],
+    )
+    .unwrap();
+    let (mode, top, cursor, (zoomed, x, y, width, height)) = seen.lock().unwrap()[0];
+    assert_eq!(mode, ViewMode::Hex);
+    assert_eq!((top, cursor), (0, 0));
+    assert_ne!((x, y, width, height), (3, 2, 50, 15));
+    // Beyond Python's: not the record's rectangle scaled either, but the one
+    // a window with no record opens in.
+    assert!(zoomed);
+}
+
 // -- the editor ---------------------------------------------------------------
 
 #[test]
@@ -320,6 +372,56 @@ fn an_editor_opens_again_with_its_cursor_and_insert_mode() {
     assert!(seen[1].3);
     let record = EditRecord::find(&root.join("text.txt")).unwrap().unwrap();
     assert!(record.overwrite);
+}
+
+#[test]
+fn without_store_editor_position_the_cursor_starts_at_the_top() {
+    let (_directory, root) = files();
+    crate::settings::shared()
+        .interface
+        .store_editor_position
+        .set(false);
+    EditRecord::store(
+        &root.join("text.txt"),
+        &[
+            ("line", 120.into()),
+            ("col", 3.into()),
+            ("top", 110.into()),
+            ("overwrite", true.into()),
+            ("x", 3.into()),
+            ("y", 2.into()),
+            ("width", 50.into()),
+            ("height", 15.into()),
+            ("desk_width", 80.into()),
+            ("desk_height", 22.into()),
+            ("zoomed", false.into()),
+        ],
+    )
+    .unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            press("end"),
+            press("f4"),
+            pause(),
+            record(&seen, |context| {
+                let editor = editor(context);
+                (
+                    editor.line.get(),
+                    editor.col.get(),
+                    editor.top.get(),
+                    editor.overwrite.get(),
+                    rectangle(context).0,
+                )
+            }),
+        ],
+    )
+    .unwrap();
+    // Beyond Python's: the window a file with no record opens in (zoomed),
+    // not the record's.
+    assert_eq!(seen.lock().unwrap()[0], (0, 0, 0, true, true));
 }
 
 // -- the records ----------------------------------------------------------------
