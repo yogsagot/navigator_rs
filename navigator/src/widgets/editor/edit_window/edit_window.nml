@@ -1,4 +1,4 @@
-use crate::widgets::editor::commands::{ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, SaveText, Undo};
+use crate::widgets::editor::commands::{ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, SaveText, Undo, VerticalBlocks};
 use crate::widgets::editor::file_editor::FileEditor;
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -285,6 +285,7 @@ EditWindow(Window):
                 text: "~J~ustify on wrap"
             MenuItem:
                 text: "~V~ertical blocks"
+                command: VerticalBlocks
             MenuItem:
                 text: "Opti~m~al fill"
             MenuItem:

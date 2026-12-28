@@ -120,6 +120,9 @@ commands! {
     /// `cmClear`: Ctrl+Del -- the block out of the text, the clipboard
     /// untouched.
     ClearBlock => "Clear";
+    /// Editor > Options > *Vertical blocks*: column blocks, or stream ones
+    /// (DN's `VertBlock`).
+    VerticalBlocks => "Vertical blocks";
     /// `cmUndo`: Alt+Backspace, ^Q^L.
     Undo => "Undo";
     /// `cmSaveText`: F2.

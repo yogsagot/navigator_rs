@@ -1113,11 +1113,21 @@ struct Marked {
     text: Vec<u8>,
     cursor: (usize, usize),
     clipboard: Vec<(String, bool)>,
+    /// The column block's rectangle, if one is marked.
+    rectangle: Option<(usize, usize, usize, usize)>,
 }
 
 /// The editor on text.txt after `keys`: Shift+movements mark, the rest act.
 fn marked(keys: Vec<Action>) -> Marked {
+    marked_with(None, keys)
+}
+
+/// [`marked`], `text.txt` holding `text` if given.
+fn marked_with(text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
     let (_directory, root) = files();
+    if let Some(text) = text {
+        std::fs::write(root.join("text.txt"), text).unwrap();
+    }
     let terminal = navkit::testing::FakeTerminal::new(80, 24);
     let mut app = quiet_navigator(&root).with_terminal(terminal.clone());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1130,10 +1140,11 @@ fn marked(keys: Vec<Action>) -> Marked {
             editor.block_text(),
             editor.encode(),
             (editor.line.get_untracked(), editor.col.get_untracked()),
+            navkit::reactive::untracked(|| editor.rectangle()),
         )
     }));
     run_app(&mut app, actions).unwrap();
-    let (block, block_text, text, cursor) = seen.lock().unwrap().remove(0);
+    let (block, block_text, text, cursor, rectangle) = seen.lock().unwrap().remove(0);
     let clipboard = terminal.state().clipboard.clone();
     Marked {
         block,
@@ -1141,6 +1152,7 @@ fn marked(keys: Vec<Action>) -> Marked {
         text,
         cursor,
         clipboard,
+        rectangle,
     }
 }
 
@@ -1495,10 +1507,11 @@ fn mouse_then(
             editor.block_text(),
             editor.encode(),
             (editor.line.get_untracked(), editor.col.get_untracked()),
+            navkit::reactive::untracked(|| editor.rectangle()),
         )
     }));
     run_app(&mut app, actions).unwrap();
-    let (block, block_text, text, cursor) = seen.lock().unwrap().remove(0);
+    let (block, block_text, text, cursor, rectangle) = seen.lock().unwrap().remove(0);
     let state = terminal.state();
     let marked = Marked {
         block,
@@ -1506,6 +1519,7 @@ fn mouse_then(
         text,
         cursor,
         clipboard: state.clipboard.clone(),
+        rectangle,
     };
     let mut probe = probe.lock().unwrap().take().unwrap();
     probe.answers = answers.lock().unwrap().clone();
@@ -1779,4 +1793,232 @@ fn without_persistent_blocks_a_replacement_is_not_part_of_the_typing_before() {
         "{:?}",
         seen.text
     );
+}
+
+// -- column blocks ----------------------------------------------------------------
+
+/// `text` in an editor with column blocks in force, then `keys`.
+fn columns_editor(text: &[u8], keys: Vec<Action>) -> Marked {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    marked_with(Some(text), keys)
+}
+
+fn shifted_times(name: &str, times: usize) -> Vec<Action> {
+    (0..times).map(|_| shifted_key(name)).collect()
+}
+
+/// Two Right, three Shift+Right, two Shift+Down.
+fn over_three_lines() -> Vec<Action> {
+    let mut keys = rights(2);
+    keys.extend(shifted_times("right", 3));
+    keys.extend(shifted_times("down", 2));
+    keys
+}
+
+#[test]
+fn shift_movement_marks_a_rectangle_across_short_lines() {
+    let seen = columns_editor(b"abcdef\nab\nabcdef\n", over_three_lines());
+    assert_eq!(seen.rectangle, Some((0, 2, 2, 5)));
+    assert_eq!(seen.block, None);
+    assert_eq!(seen.block_text, "cde\n\ncde");
+}
+
+#[test]
+fn cutting_a_rectangle_takes_each_lines_columns_and_undo_restores() {
+    let mut keys = over_three_lines();
+    keys.push(shifted_key("delete"));
+    let seen = columns_editor(b"abcdef\nab\nabcdef\n", keys);
+    assert_eq!(seen.text, b"abf\nab\nabf\n");
+    assert_eq!((seen.rectangle, seen.cursor), (None, (0, 2)));
+    assert_eq!(seen.clipboard, [("cde\n\ncde".to_string(), false)]);
+}
+
+#[test]
+fn a_copied_rectangle_pastes_back_as_one() {
+    crate::settings::shared().system.system_clipboard.set(false);
+    let mut keys = shifted_times("right", 2);
+    keys.extend([
+        shifted_key("down"),
+        chord("insert", false, true, false),
+        press("up"),
+        press("end"),
+        shifted_key("insert"),
+        pause(),
+    ]);
+    let seen = columns_editor(b"abcd\nefgh\n", keys);
+    assert_eq!(seen.text, b"abcdab\nefghef\n");
+}
+
+#[test]
+fn a_rectangle_pasted_past_short_lines_and_the_end_pads_and_adds() {
+    crate::settings::shared().system.system_clipboard.set(false);
+    let mut keys = shifted_times("right", 2);
+    keys.extend([
+        shifted_key("down"),
+        chord("insert", false, true, false),
+        press("down"),
+    ]);
+    keys.extend(rights(4));
+    keys.extend([shifted_key("insert"), pause()]);
+    let seen = columns_editor(b"abcd\nefgh", keys);
+    assert_eq!(seen.text, b"abcd\nefgh  ab\n      ef");
+}
+
+#[test]
+fn a_tab_belongs_to_the_column_it_starts_in() {
+    // Columns 2 to 9: on "a\tbc" the tab starts at 1, outside; "b" at 8 is
+    // in, "c" at 9 is not.
+    let mut keys = rights(2);
+    keys.extend(shifted_times("right", 7));
+    keys.extend([shifted_key("down"), shifted_key("delete")]);
+    let seen = columns_editor(b"abcdefghij\na\tbc\n", keys);
+    assert_eq!(seen.clipboard, [("cdefghi\nb".to_string(), false)]);
+    assert_eq!(seen.text, b"abj\na\tc\n");
+}
+
+#[test]
+fn the_rectangle_moves_down_with_a_line_break_above_it() {
+    let mut keys = vec![press("down")];
+    keys.extend(shifted_times("right", 2));
+    keys.extend([press("up"), press("home"), press("enter")]);
+    let seen = columns_editor(b"top\nabcd\nefgh\n", keys);
+    assert_eq!(seen.rectangle, Some((2, 0, 2, 2)));
+    assert_eq!(seen.block_text, "ab");
+}
+
+#[test]
+fn vertical_blocks_switches_unmarks_and_is_ticked() {
+    let (_directory, root) = files();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(shifted_key("right"));
+    actions.push(Action::call(|context| {
+        let origin = context.tree.origin().unwrap();
+        context
+            .tree
+            .emit_soon(origin, crate::widgets::editor::commands::VerticalBlocks);
+    }));
+    actions.push(pause());
+    actions.push(record(&seen, |context| {
+        let window = editor_window(&context.tree).unwrap();
+        let id = context.tree.get::<EditWindow>(window).unwrap().editor;
+        let editor = editor(&context.tree);
+        let command = crate::widgets::editor::commands::VerticalBlocks;
+        (
+            editor.vertical_blocks.get_untracked(),
+            navkit::reactive::untracked(|| editor.has_block()),
+            context.tree.command_checked_from(&command, Some(id)),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (true, false, Some(true)));
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn a_rectangle_no_column_wide_marks_nothing() {
+    let seen = columns_editor(b"abcd\nefgh\n", vec![shifted_key("down")]);
+    assert_eq!(seen.rectangle, None);
+}
+
+#[test]
+fn a_rectangle_keeps_a_short_lines_padding_when_pasted_before_text() {
+    // Columns 2 to 5 of "ab" are all padding: pasted at column 0 of "zw",
+    // they push it along.
+    crate::settings::shared().system.system_clipboard.set(false);
+    let mut keys = over_three_lines();
+    keys.extend([
+        chord("insert", false, true, false),
+        press("up"),
+        press("up"),
+        press("home"),
+        shifted_key("insert"),
+        pause(),
+    ]);
+    let seen = columns_editor(b"abcdef\nab\nabcdef\n", keys);
+    assert_eq!(seen.text, b"cdeabcdef\n   ab\ncdeabcdef\n");
+}
+
+#[test]
+fn padding_with_nothing_after_it_is_left_off() {
+    // "ef" is short of columns 2 to 4: pasted at the end of "abcd", its
+    // piece is padding alone and goes nowhere, exactly at the end or past it.
+    crate::settings::shared().system.system_clipboard.set(false);
+    let mut keys = rights(2);
+    keys.extend(shifted_times("right", 2));
+    keys.extend([
+        shifted_key("down"),
+        chord("insert", false, true, false),
+        press("up"),
+        press("end"),
+        shifted_key("insert"),
+        pause(),
+    ]);
+    let seen = columns_editor(b"abcd\nef\n", keys);
+    assert_eq!(seen.text, b"abcdcd\nef\n");
+    assert_eq!(seen.cursor, (0, 4));
+}
+
+#[test]
+fn a_tab_straddling_the_left_edge_is_never_cut() {
+    // Columns 2 to 8: on "a\tbc" the tab starts at 1 and "b" at 8, so
+    // nothing of it is in.
+    let mut keys = rights(2);
+    keys.extend(shifted_times("right", 6));
+    keys.extend([shifted_key("down"), shifted_key("delete")]);
+    let seen = columns_editor(b"abcdefghij\na\tbc\n", keys);
+    assert_eq!(seen.text, b"abij\na\tbc\n");
+}
+
+#[test]
+fn only_the_rectangles_lines_are_painted() {
+    use navkit::Surface as _;
+    let (_directory, root) = files();
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(shifted_times("right", 2));
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    let tree = &app.context.tree;
+    let window = editor_window(tree).unwrap();
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    let selected = tree.geometry(editor).part_style("selected", &[], &[]);
+    let count = (0..buffer.height)
+        .flat_map(|y| (0..buffer.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| buffer.get(x, y).style == selected)
+        .count();
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn without_persistent_blocks_a_movement_unmarks_a_rectangle() {
+    without_persistent_blocks();
+    let seen = columns_editor(
+        b"abcd\nefgh\n",
+        vec![shifted_key("right"), shifted_key("down"), press("right")],
+    );
+    assert_eq!(seen.rectangle, None);
+}
+
+#[test]
+fn a_click_unmarks_a_rectangle() {
+    use navkit::events::MouseAction::{Press, Release};
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let (seen, _, _) = mouse_on(
+        None,
+        shifted_times("right", 2),
+        vec![(3, 1, left(Press)), (3, 1, left(Release))],
+    );
+    assert_eq!(seen.rectangle, None);
+}
+
+#[test]
+fn a_double_click_marks_the_word_as_a_rectangle_and_copies_it() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let (seen, _) = mouse(vec![(8, 0, Pointer::Double)]);
+    assert_eq!((seen.rectangle, seen.block), (Some((0, 6, 0, 10)), None));
+    assert_eq!(seen.clipboard, [("line".to_string(), true)]);
 }

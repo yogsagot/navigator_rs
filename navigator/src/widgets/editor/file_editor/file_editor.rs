@@ -51,7 +51,8 @@ use crate::widgets::editor::commands::{
     ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, DeleteBack, DeleteChar, DeleteLine,
     DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine, LineEnd, LineStart, MoveDown,
     MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown,
-    ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, WordLeft, WordRight, movement_extend,
+    ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, VerticalBlocks, WordLeft, WordRight,
+    movement_extend,
 };
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
@@ -77,21 +78,62 @@ fn persistent_blocks() -> bool {
 /// A marked block: its start, then its end.
 pub type Block = Option<(Pos, Pos)>;
 
-/// What keeps `block` on the text a buffer edits: Python's `_follow_edit`.
-fn follower(block: Reactive<Block>) -> Listener {
+/// A column block's two opposite corners as screen cells `(line, col)`, the
+/// one marking started from first.
+pub type Corners = Option<((usize, usize), (usize, usize))>;
+
+/// An end of a block of either kind: a place in the text for a stream
+/// block, a screen cell for a column one.  Marking speaks of ends either
+/// way, so Shift+movement, Shift+click and a drag are one code for both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum End {
+    Place(Pos),
+    Cell(usize, usize),
+}
+
+thread_local! {
+    /// The text of the last column block copied, with the padded pieces it
+    /// was copied from: a paste of exactly that text goes in as a rectangle.
+    /// Shared by every editor, as the clipboard is, holding only the newest
+    /// copy; the thread's, as the application runs on one.
+    static COLUMN_CLIP: RefCell<Option<(String, Vec<Text>)>> = const { RefCell::new(None) };
+}
+
+/// What keeps the blocks on the text a buffer edits: Python's
+/// `_follow_edit`.
+///
+/// A column block keeps its columns and moves only by whole lines, when an
+/// edit adds or takes out line breaks above it.
+fn follower(block: Reactive<Block>, column_block: Reactive<Corners>) -> Listener {
     Box::new(move |kind: EditKind, start: Pos, end: Pos| {
-        let Some((first, last)) = block.get_untracked() else {
-            return;
-        };
-        let first = shifted(first, kind, start, end, false);
-        let last = shifted(last, kind, start, end, true);
-        block.set((first < last).then_some((first, last)));
+        if let Some((first, last)) = block.get_untracked() {
+            let first = shifted(first, kind, start, end, false);
+            let last = shifted(last, kind, start, end, true);
+            block.set((first < last).then_some((first, last)));
+        }
+        if let Some((one, other)) = column_block.get_untracked()
+            && end.line != start.line
+        {
+            // A break typed at a line's very start pushes it down, block and
+            // all.
+            let moved = |(line, col): (usize, usize)| {
+                (
+                    shifted(Pos::new(line, 0), kind, start, end, false).line,
+                    col,
+                )
+            };
+            column_block.set(Some((moved(one), moved(other))));
+        }
     })
 }
 
-/// `buffer`, its block followed: Python's `_use`.
-fn followed(mut buffer: EditBuffer, block: Reactive<Block>) -> EditBuffer {
-    buffer.listeners.push(follower(block));
+/// `buffer`, its blocks followed: Python's `_use`.
+fn followed(
+    mut buffer: EditBuffer,
+    block: Reactive<Block>,
+    column_block: Reactive<Corners>,
+) -> EditBuffer {
+    buffer.listeners.push(follower(block, column_block));
     buffer
 }
 
@@ -117,18 +159,21 @@ pub struct FileEditor {
     /// Overwrite rather than insert: the `:overwrite` state, which gives the
     /// caret DN's `BlockCursor`.
     pub overwrite: Reactive<bool>,
-    /// Column blocks rather than stream ones: DN's `VertBlock`.  Read by
-    /// [`FileEditor::info_text`]; nothing switches it until column blocks
-    /// are written.
-    #[allow(dead_code)]
+    /// Column blocks rather than stream ones: DN's `VertBlock`, switched by
+    /// Editor > Options > *Vertical blocks*.
     pub vertical_blocks: Reactive<bool>,
-    /// The marked block, its start before its end, or None: a stream block,
-    /// from one place in the text to another.  It stays when the cursor
-    /// moves, as DN's *Persistent blocks* kept it, and follows the edits made
-    /// around it ([`EditBuffer::listeners`]).
+    /// The marked stream block, its start before its end, or None: from one
+    /// place in the text to another.  It stays when the cursor moves, as
+    /// DN's *Persistent blocks* kept it, and follows the edits made around it
+    /// ([`EditBuffer::listeners`]).
     pub block: Reactive<Block>,
+    /// The marked column block, or None.  Columns, not indices, because a
+    /// rectangle runs past short lines' ends and across tabs;
+    /// [`FileEditor::rectangle`] is what it covers.  Only one of the two
+    /// blocks is ever marked, the one [`FileEditor::vertical_blocks`] says.
+    pub column_block: Reactive<Corners>,
     /// The block's fixed end while the left button drags, else None.
-    drag_from: Rc<Cell<Option<Pos>>>,
+    drag_from: Rc<Cell<Option<End>>>,
     /// Whether the text differs from what was last saved.
     pub modified: Computed<bool>,
     pub line_count: Computed<usize>,
@@ -145,7 +190,12 @@ impl FileEditor {
     pub fn new(geometry: Geometry) -> FileEditor {
         geometry.can_focus.set(true);
         let block = Reactive::new(None).named("FileEditor.block");
-        let buffer = Rc::new(RefCell::new(followed(EditBuffer::default(), block)));
+        let column_block = Reactive::new(None).named("FileEditor.column_block");
+        let buffer = Rc::new(RefCell::new(followed(
+            EditBuffer::default(),
+            block,
+            column_block,
+        )));
         let revision = Reactive::new(0).named("FileEditor.revision");
         let line = Reactive::new(0).named("FileEditor.line");
         let col = Reactive::new(0).named("FileEditor.col");
@@ -208,6 +258,7 @@ impl FileEditor {
             overwrite,
             vertical_blocks,
             block,
+            column_block,
             drag_from: Rc::default(),
             modified,
             line_count,
@@ -240,8 +291,9 @@ impl FileEditor {
                 .get_untracked();
             document.newline = newline_named(&divisor).unwrap_or(DEFAULT_NEWLINE);
         }
-        *self.buffer.borrow_mut() = followed(EditBuffer::new(document), self.block);
-        self.block.set(None);
+        *self.buffer.borrow_mut() =
+            followed(EditBuffer::new(document), self.block, self.column_block);
+        self.unmark();
         self.path.set(Some(path.to_path_buf()));
         for cell in [self.line, self.col, self.top, self.left] {
             cell.set(0);
@@ -510,25 +562,94 @@ impl FileEditor {
         Pos::new(self.line.get_untracked(), index.min(self.current().len()))
     }
 
+    /// The cursor as an end of the kind of block in force.
+    fn here(&self) -> End {
+        if self.vertical_blocks.get_untracked() {
+            End::Cell(self.line.get_untracked(), self.col.get_untracked())
+        } else {
+            End::Place(self.mark_pos())
+        }
+    }
+
+    /// The ends of the block of the kind in force, if one is marked.
+    fn block_ends(&self) -> Option<(End, End)> {
+        if self.vertical_blocks.get_untracked() {
+            let ((a, x), (b, y)) = self.column_block.get_untracked()?;
+            Some((End::Cell(a, x), End::Cell(b, y)))
+        } else {
+            let (first, last) = self.block.get_untracked()?;
+            Some((End::Place(first), End::Place(last)))
+        }
+    }
+
+    /// Whether a block of either kind is marked; tracked, for `enables`.
+    pub fn has_block(&self) -> bool {
+        self.block.get().is_some() || self.column_block.get().is_some()
+    }
+
+    fn unmark(&self) {
+        self.block.set(None);
+        self.column_block.set(None);
+    }
+
+    /// Mark from `anchor` to `here`; nothing, if the two enclose nothing.
+    fn set_block(&self, anchor: End, here: End) {
+        match (anchor, here) {
+            (End::Cell(a, x), End::Cell(b, y)) => {
+                self.column_block.set((x != y).then_some(((a, x), (b, y))));
+            }
+            (End::Place(anchor), End::Place(here)) => {
+                self.block
+                    .set((anchor != here).then(|| (anchor.min(here), anchor.max(here))));
+            }
+            // The kind switched between the two: start afresh.
+            _ => self.unmark(),
+        }
+    }
+
     /// A Shift+movement from `before`: the block grows from wherever the
     /// cursor stood unless that was one of the block's ends, in which case
     /// the other end stays put -- Shift+Right then Shift+Left takes back what
     /// the first marked.
-    fn extend_block(&self, before: Pos) {
-        let here = self.mark_pos();
-        let anchor = match self.block.get_untracked() {
+    fn extend_block(&self, before: End) {
+        let anchor = match self.block_ends() {
             Some((first, last)) if before == first => last,
             Some((first, last)) if before == last => first,
             _ => before,
         };
-        self.block
-            .set((anchor != here).then(|| (anchor.min(here), anchor.max(here))));
+        self.set_block(anchor, self.here());
     }
 
-    fn mark_to(&self, anchor: Pos) {
-        let here = self.mark_pos();
-        self.block
-            .set((anchor != here).then(|| (anchor.min(here), anchor.max(here))));
+    /// The column block as `(top, left, bottom, right)`: lines inclusive,
+    /// columns end-exclusive.
+    pub fn rectangle(&self) -> Option<(usize, usize, usize, usize)> {
+        let ((a, x), (b, y)) = self.column_block.get()?;
+        Some((a.min(b), x.min(y), a.max(b), x.max(y)))
+    }
+
+    /// Each line's part of the column block, padded out to its width.
+    fn column_pieces(&self) -> Vec<Text> {
+        let Some((top, left, bottom, right)) = self.rectangle() else {
+            return Vec::new();
+        };
+        let buffer = self.buffer.borrow();
+        let lines = &buffer.document.lines;
+        let tab = self.tab_size;
+        let empty = Text::new();
+        (top..=bottom)
+            .map(|number| {
+                let text = lines.get(number).unwrap_or(&empty);
+                let (i, j) = columns::span(text, left, right, tab);
+                let shown = columns::column_of(text, j, tab) - columns::column_of(text, i, tab);
+                let mut piece = text[i..j].to_vec();
+                piece.extend(vec![Code::of(' '); (right - left).saturating_sub(shown)]);
+                piece
+            })
+            .collect()
+    }
+
+    fn mark_to(&self, anchor: End) {
+        self.set_block(anchor, self.here());
     }
 
     /// The cursor to the cell under `(x, y)`, held inside the text's rows.
@@ -543,9 +664,7 @@ impl FileEditor {
     /// A block marked by the mouse is the primary selection, as a drag
     /// elsewhere is.
     fn copy_primary(&self, tree: &Tree) {
-        if self.block.get_untracked().is_some() {
-            tree.copy_to_clipboard(&self.block_text(), true);
-        }
+        self.copy_block(tree, true);
     }
 
     /// A left press, move or release: place, drag and mark.
@@ -554,21 +673,21 @@ impl FileEditor {
             MouseAction::Press => {
                 tree.focus(id);
                 self.moved();
-                let before = self.mark_pos();
+                let before = self.here();
                 self.point(event.x, event.y);
-                let here = self.mark_pos();
+                let here = self.here();
                 if event.shift {
                     // Shift+click: the block's far end stays, as
                     // Shift+movement keeps it.
                     self.extend_block(before);
-                    let anchor = match self.block.get_untracked() {
+                    let anchor = match self.block_ends() {
                         None => here,
                         Some((first, last)) if here == last => first,
                         Some((_, last)) => last,
                     };
                     self.drag_from.set(Some(anchor));
                 } else {
-                    self.block.set(None);
+                    self.unmark();
                     self.drag_from.set(Some(here));
                 }
                 tree.capture_mouse(id);
@@ -615,14 +734,33 @@ impl FileEditor {
         while stop < text.len() && !is_break(text[stop]) {
             stop += 1;
         }
-        self.block
-            .set(Some((Pos::new(at.line, start), Pos::new(at.line, stop))));
+        if self.vertical_blocks.get_untracked() {
+            let tab = self.tab_size;
+            let (from, to) = (
+                columns::column_of(&text, start, tab),
+                columns::column_of(&text, stop, tab),
+            );
+            self.column_block
+                .set(Some(((at.line, from), (at.line, to))));
+        } else {
+            self.block
+                .set(Some((Pos::new(at.line, start), Pos::new(at.line, stop))));
+        }
         self.go(Pos::new(at.line, stop));
         self.copy_primary(tree);
     }
 
     /// What the block holds, its line breaks plain LF: what a copy hands out.
+    ///
+    /// A column block's lines lose the blanks that only padded them out.
     pub fn block_text(&self) -> String {
+        if self.column_block.get_untracked().is_some() {
+            let lines: Vec<String> = untracked(|| self.column_pieces())
+                .iter()
+                .map(|piece| string_of(piece).trim_end_matches(' ').to_string())
+                .collect();
+            return lines.join("\n");
+        }
         let Some((first, last)) = self.block.get_untracked() else {
             return String::new();
         };
@@ -630,22 +768,60 @@ impl FileEditor {
         string_of(&with_breaks(&text, Ending::LineFeed))
     }
 
-    fn delete_block(&self) {
-        let Some((first, last)) = self.block.get_untracked() else {
+    /// Delete the block inside an open group; the cursor to where it began.
+    fn take_block(&self) {
+        if let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) {
+            let last = bottom.min(self.line_total() - 1);
+            for number in top..=last {
+                let (i, j) = columns::span(&self.line_text(number), left, right, self.tab_size);
+                self.delete_range(Pos::new(number, i), Pos::new(number, j));
+            }
+            self.column_block.set(None);
+            self.go_column(top as i64, left as i64);
             return;
-        };
+        }
+        if let Some((first, last)) = self.block.get_untracked() {
+            self.delete_range(first, last);
+            self.go(first);
+        }
+    }
+
+    fn delete_block(&self) {
+        if !untracked(|| self.has_block()) {
+            return;
+        }
         self.begin(None);
-        self.delete_range(first, last);
-        self.go(first);
+        self.take_block();
         self.end();
+    }
+
+    /// Hand the block to the clipboard; a column block is remembered as one,
+    /// so pasting it back puts it in as a rectangle, as DN's clipboard knew a
+    /// vertical block from a stream one.
+    fn copy_block(&self, tree: &Tree, primary: bool) {
+        if !untracked(|| self.has_block()) {
+            return;
+        }
+        let text = self.block_text();
+        if self.column_block.get_untracked().is_some() {
+            let pieces = untracked(|| self.column_pieces());
+            COLUMN_CLIP.with(|clip| *clip.borrow_mut() = Some((text.clone(), pieces)));
+        }
+        tree.copy_to_clipboard(&text, primary);
+    }
+
+    /// Switch between column and stream blocks; what is marked is unmarked.
+    fn switch_vertical_blocks(&self) {
+        self.unmark();
+        self.vertical_blocks.update(|vertical| !vertical);
     }
 
     /// `cmCut`, `cmCopy`, `cmPaste` and `cmClear`, which reach the
     /// clipboard through the tree; false for any other command.
     fn clipboard_command(&self, tree: &Tree, command: &dyn Any) -> bool {
         let copy = command.is::<ClipboardCopy>() || command.is::<ClipboardCut>();
-        if copy && self.block.get_untracked().is_some() {
-            tree.copy_to_clipboard(&self.block_text(), false);
+        if copy {
+            self.copy_block(tree, false);
         }
         if command.is::<ClipboardCut>() || command.is::<ClearBlock>() {
             self.delete_block();
@@ -663,6 +839,9 @@ impl FileEditor {
     /// A line whose break is in the block gets one more, so an empty line
     /// inside it shows.
     fn block_columns(&self, lines: &[Text], number: usize) -> Option<(usize, usize)> {
+        if let Some((top, left, bottom, right)) = self.rectangle() {
+            return (top..=bottom).contains(&number).then_some((left, right));
+        }
         let (first, last) = self.block.get()?;
         if !(first.line..=last.line).contains(&number) {
             return None;
@@ -694,21 +873,19 @@ impl FileEditor {
     /// The block goes in the same undo group as what replaces it, and starts
     /// a group of its own rather than joining a run of typing before it.
     fn begin_replacing(&self, merge: Option<Merge>) {
-        let block = self.block.get_untracked();
-        let Some((first, last)) = block.filter(|_| !persistent_blocks()) else {
+        if persistent_blocks() || !untracked(|| self.has_block()) {
             self.begin(merge);
             return;
-        };
+        }
         self.moved();
         self.begin(merge);
-        self.delete_range(first, last);
-        self.go(first);
+        self.take_block();
     }
 
     /// Backspace and Del with *Persistent blocks* off: the block, if any,
     /// and nothing else.
     fn deleting_block(&self) -> bool {
-        if persistent_blocks() || self.block.get_untracked().is_none() {
+        if persistent_blocks() || !untracked(|| self.has_block()) {
             return false;
         }
         self.delete_block();
@@ -757,13 +934,65 @@ impl FileEditor {
     }
 
     /// A paste: line breaks become the file's own.
+    ///
+    /// Text a column block was copied as goes back in as a rectangle
+    /// ([`FileEditor::insert_rectangle`]).
     pub fn insert_text(&self, pasted: &str) {
+        let plain = string_of(&with_breaks(&text(pasted), Ending::LineFeed));
+        let pieces = COLUMN_CLIP.with(|clip| {
+            clip.borrow()
+                .as_ref()
+                .filter(|(copied, _)| *copied == plain)
+                .map(|(_, pieces)| pieces.clone())
+        });
+        if let Some(pieces) = pieces {
+            self.insert_rectangle(&pieces);
+            return;
+        }
         let newline = self.buffer.borrow().document.newline;
         let inserted = with_breaks(&text(pasted), newline);
         self.begin_replacing(None);
         let at = self.pad();
         let end = self.insert_at(at, &inserted);
         self.go(end);
+        self.end();
+    }
+
+    /// Each piece at the cursor's column, one line under another.
+    ///
+    /// Short lines are padded out to the column and lines are added past the
+    /// text's end; a piece with nothing after it loses its padding.  The
+    /// cursor stays at the top-left corner.
+    fn insert_rectangle(&self, pieces: &[Text]) {
+        self.begin_replacing(None);
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        for (offset, piece) in pieces.iter().enumerate() {
+            let number = line + offset;
+            if number >= self.line_total() {
+                let (end, newline) = {
+                    let buffer = self.buffer.borrow();
+                    (buffer.document.end(), buffer.document.newline.text())
+                };
+                self.insert_at(end, &newline);
+            }
+            let text = self.line_text(number);
+            let (mut index, past) = columns::index_at(&text, col, self.tab_size);
+            let mut piece = piece.clone();
+            if index >= text.len() {
+                while piece.last().is_some_and(|code| code.is(' ')) {
+                    piece.pop();
+                }
+                if piece.is_empty() {
+                    continue;
+                }
+            }
+            if past > 0 {
+                self.insert_at(Pos::new(number, index), &vec![Code::of(' '); past]);
+                index += past;
+            }
+            self.insert_at(Pos::new(number, index), &piece);
+        }
+        self.go_column(line as i64, col as i64);
         self.end();
     }
 
@@ -1044,11 +1273,11 @@ impl FileEditor {
     /// `_marking`.  Without Shift, and with the Editor setup's *Persistent
     /// blocks* off, the block goes.
     fn command(&self, command: &dyn Any) -> bool {
-        let before = self.mark_pos();
+        let before = self.here();
         let done = self.run(command);
         match movement_extend(command) {
             Some(true) => self.extend_block(before),
-            Some(false) if !persistent_blocks() => self.block.set(None),
+            Some(false) if !persistent_blocks() => self.unmark(),
             _ => {}
         }
         done
@@ -1115,6 +1344,8 @@ impl FileEditor {
             self.overwrite.update(|overwrite| !overwrite);
         } else if command.is::<Undo>() {
             self.undo();
+        } else if command.is::<VerticalBlocks>() {
+            self.switch_vertical_blocks();
         } else {
             return false;
         }
@@ -1279,6 +1510,7 @@ impl Widget for FileEditor {
             EventType::of::<ClipboardCopy>(),
             EventType::of::<ClipboardPaste>(),
             EventType::of::<ClearBlock>(),
+            EventType::of::<VerticalBlocks>(),
         ]
     }
 
@@ -1298,9 +1530,17 @@ impl Widget for FileEditor {
             || command.is::<ClipboardCopy>()
             || command.is::<ClearBlock>()
         {
-            return self.block.get().is_some();
+            return self.has_block();
         }
         true
+    }
+
+    /// Editor > Options ticks *Vertical blocks* while column blocks are in
+    /// force.
+    fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
+        (command as &dyn Any)
+            .is::<VerticalBlocks>()
+            .then(|| self.vertical_blocks.get())
     }
 
     /// Re-follow the cursor when the size changes, as Python's `layout`

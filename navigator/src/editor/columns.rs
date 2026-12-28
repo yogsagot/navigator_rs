@@ -110,3 +110,22 @@ pub fn cells(line: &[Code], tab: usize, limit: Option<usize>) -> Vec<(Option<cha
     }
     out
 }
+
+/// The indices of the characters that start in columns `left` to `right`.
+///
+/// What a column block holds of `line`: a tab or a wide character belongs to
+/// the column it starts in, so one straddling `left` stays outside.  Past the
+/// line's end both are its length.
+pub fn span(line: &[Code], left: usize, right: usize, tab: usize) -> (usize, usize) {
+    let (mut column, mut first) = (0, None);
+    for (index, &code) in line.iter().enumerate() {
+        if first.is_none() && column >= left {
+            first = Some(index);
+        }
+        if column >= right {
+            return (first.unwrap_or(index), index);
+        }
+        column += advance(code, column, tab);
+    }
+    (first.unwrap_or(line.len()), line.len())
+}

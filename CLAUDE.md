@@ -1568,6 +1568,25 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   replacement after typing kept apart from it -- reached through a double click, the one way to mark without a
   movement sealing the run (navigator's tests' `mouse_then`). The pty driver's `nopersist` mode replaces, unmarks,
   deletes alone and undoes in `one.txt`, then abandons it.
+- Vertical blocks (Python's `43a6c9bf2`): **the editor has column blocks**, switched by Editor > Options > *Vertical
+  blocks* (nav's `VerticalBlocks`, handled and ticked by `FileEditor::checks`; the setting seeds it). One kind is
+  marked at a time: `FileEditor::column_block` (`Corners`: two `(line, col)` screen cells, the one marking started
+  from first) beside the stream `block`, `rectangle()` (top, left, bottom, right; columns end-exclusive) and
+  `has_block()`. Python's duck-typed ends are a private `End` (`Place(Pos)` or `Cell(line, col)`): `here`,
+  `block_ends`, `set_block` (nothing if no column wide), `unmark`, so Shift+movement, Shift+click, a drag and a
+  double click serve both kinds. `editor::columns::span(line, left, right, tab)` is what a rectangle holds of a line
+  (a tab or wide character belongs to the column it starts in); `column_pieces` pads each to the width,
+  `block_text` drops the padding, `take_block` deletes each line's span, and the follower moves a rectangle by whole
+  lines only. A copy of a rectangle is remembered in the thread-local `COLUMN_CLIP` (Python's module dict), so a
+  paste of exactly that text goes back in as one (`insert_rectangle`: short lines padded, lines added past the end,
+  a piece with nothing after it left off, the cursor at the top-left). Tests beyond Python's (mutations showed them
+  uncaught): a rectangle no column wide marks nothing, a short line's padding pasted before text, padding alone
+  left off at a line's end, a tab straddling the left edge never cut, only the rectangle's lines painted, a movement
+  without persistent blocks and a click unmarking a rectangle, a double click marking a rectangle and copying it.
+  Equivalent mutants left: the follower's guard on a line break (a same-line edit moves no line), `open`'s unmark
+  (an editor is opened once), `insert_rectangle`'s final cursor move (nothing it inserts moves the cursor), and
+  `span`'s `first.unwrap_or(index)` (`first` is always set once a column reaches `right >= left`). The pty driver's
+  `columns` mode types three lines, marks, copies, pastes, cuts and undoes a rectangle.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1579,7 +1598,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `e01f05e55` "Persistent blocks". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `43a6c9bf2` "Vertical blocks". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1590,7 +1609,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `43a6c9bf2` "Vertical blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `649362acf` "Column blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
