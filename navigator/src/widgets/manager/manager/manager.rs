@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,13 @@ use navml::widgets::dialog::control::escape_caption;
 use navml::widgets::dialog::dialog::{Answer, Dialog, DialogError};
 use navml::widgets::dialog::list_viewer::Item;
 use navml::widgets::dialog::tree_view::ChosenEvent;
+use navml::widgets::menu::menu_item::MenuCommand;
+use navml::widgets::menu::popup_menu::PopupMenu;
+use navml::widgets::menu::sub_menu::{self, Place, SubMenu, add_item, add_line};
 use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
+use crate::bookmarks;
 use crate::commands::ToggleConsole;
 use crate::file_history::{open_editor, open_viewer};
 use crate::fileattr::{self, AttrJob, AttrRequest};
@@ -33,6 +37,7 @@ use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Rep
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
 use crate::filelink::{self, LinkRequest};
 use crate::job::Job;
+use crate::models::bookmark::Bookmark;
 use crate::settings;
 use crate::subshell::shell_quote;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
@@ -50,6 +55,7 @@ use crate::widgets::manager::commands::{
     ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
     ViewAsText,
 };
+use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight};
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::manager::panel::{DirEntry, Panel};
@@ -476,6 +482,14 @@ impl Manager {
             } else {
                 self.run_external(id, tree, "EDITOR", "vi");
             }
+        } else if event.downcast_ref::<ChangeLeft>().is_some() {
+            let panel = self.bring_side(tree, Side::Left);
+            Manager::spawn_bookmarks(id, tree, panel);
+        } else if event.downcast_ref::<ChangeRight>().is_some() {
+            let panel = self.bring_side(tree, Side::Right);
+            Manager::spawn_bookmarks(id, tree, panel);
+        } else if event.downcast_ref::<ChangeDrive>().is_some() {
+            Manager::spawn_bookmarks(id, tree, panel);
         } else if event.downcast_ref::<ChangeDirectory>().is_some() {
             // Started, not awaited, for the reason `MakeDirectory` gives.
             if let Some(waker) = tree.waker() {
@@ -831,6 +845,36 @@ impl Manager {
                 }
                 window.refit();
             }
+        }
+    }
+
+    // -- bookmarks -----------------------------------------------------------
+
+    /// `side`'s panel, showing: Alt+F1 and Alt+F2 change a panel, so one
+    /// hidden by Ctrl+F1/F2 comes back, and the tree or quick view standing
+    /// in its place gives way, as DN's `_ChangeDrive` replaced a drive that
+    /// was not a disk.
+    pub fn bring_side(&self, tree: &mut Tree, side: Side) -> WidgetId {
+        let panel = match side {
+            Side::Left => self.left,
+            Side::Right => self.right,
+        };
+        if self.hidden_side.get_untracked() == Some(side) {
+            self.show_side(tree, side);
+        }
+        if self.replaced.get_untracked() == Some(panel)
+            && let Some(replacement) = self.replacement.get_untracked()
+        {
+            self.switch_view(tree, replacement);
+        }
+        panel
+    }
+
+    /// Start [`choose_bookmark`] for `panel`, for the reason `MakeDirectory`
+    /// gives.
+    fn spawn_bookmarks(id: WidgetId, tree: &mut Tree, panel: WidgetId) {
+        if let Some(waker) = tree.waker() {
+            let _ = tree.spawn(choose_bookmark(waker, id, panel));
         }
     }
 
@@ -1233,6 +1277,145 @@ pub async fn select_group(waker: Waker, panel: WidgetId, select: bool, invert: b
             found.select_group(&mask, select, except_mask);
         }
     });
+}
+
+// -- bookmarks ---------------------------------------------------------------
+
+/// The marked keys the bookmarks are chosen by, in order: the digits as DN's
+/// box had its drive letters, then the letters *Add* and *Remove* leave free.
+pub const BOOKMARK_KEYS: &str = "1234567890bcdefghijklmnopqstuvwxyz";
+
+/// The box's entries for `rows` in a new submenu, and the item that adds or
+/// removes: `(menu, toggle)`.  The rows' items are the menu's first entries.
+///
+/// The home directory `home` is spelled `~`, as a shell would; a file name's
+/// tildes are doubled so the caption shows them rather than marking a key.
+/// A bookmark whose directory is gone -- a drive no longer mounted -- is
+/// greyed.
+pub fn bookmark_menu(
+    tree: &mut Tree,
+    rows: &[Bookmark],
+    bookmarked: bool,
+    home: &str,
+) -> (WidgetId, WidgetId) {
+    let menu = SubMenu::insert(tree, Frame::default());
+    let home = home.trim_end_matches('/');
+    for (index, row) in rows.iter().enumerate() {
+        let mut shown = row.path.clone();
+        if let Some(rest) = shown.strip_prefix(home)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            shown = format!("~{rest}");
+        }
+        let caption = escape_caption(&shown);
+        let caption = match BOOKMARK_KEYS.chars().nth(index) {
+            Some(key) => format!("~{key}~ {caption}"),
+            None => format!("  {caption}"),
+        };
+        let item = add_item(tree, menu, &caption, MenuCommand::default(), "", Place::End)
+            .expect("the end is always there");
+        tree.geometry(item)
+            .disabled
+            .set(!Path::new(&row.path).is_dir());
+    }
+    if !rows.is_empty() {
+        add_line(tree, menu, Place::End).expect("the end is always there");
+    }
+    let caption = if bookmarked {
+        "~R~emove this folder"
+    } else {
+        "~A~dd this folder"
+    };
+    let toggle = add_item(tree, menu, caption, MenuCommand::default(), "", Place::End)
+        .expect("the end is always there");
+    (menu, toggle)
+}
+
+/// What one round of [`choose_bookmark`] showed.
+struct BookmarkBox {
+    popup: WidgetId,
+    items: Vec<WidgetId>,
+    toggle: WidgetId,
+    rows: Vec<Bookmark>,
+    path: PathBuf,
+    bookmarked: bool,
+    current: i32,
+}
+
+/// The bookmarks in a box over `panel`, and `panel` goes where it says.
+///
+/// DOS Navigator's `SelectDrive`, placed as `_ChangeDrive` placed it:
+/// centred on the panel, one row under its top edge, with the panel's own
+/// entry selected.  The last entry adds the panel's directory, or removes it
+/// if it is bookmarked already; removing one opens the box again, without
+/// it, so several can go in a row.  `manager` is whose point of view an
+/// entry is judged from.  A database error panics, as the histories' do.
+pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
+    let mut keep: Option<i32> = None;
+    loop {
+        let shown = waker
+            .ask(move |context| {
+                let tree = &mut context.tree;
+                // The layout settles in effects; a side just brought back
+                // has to be where it will be before the box is placed by it.
+                navkit::reactive::flush_effects();
+                let path = tree.get::<Panel>(panel)?.path.get_untracked();
+                let rows = bookmarks::bookmarks().expect("the bookmarks");
+                let here = bookmarks::find_bookmark(&path).expect("the bookmarks");
+                let home = std::env::home_dir().unwrap_or_default();
+                let (menu, toggle) =
+                    bookmark_menu(tree, &rows, here.is_some(), &home.to_string_lossy());
+                let items = sub_menu::entries(tree, menu)[..rows.len()].to_vec();
+                let current = keep.unwrap_or_else(|| {
+                    here.as_ref()
+                        .and_then(|here| rows.iter().position(|row| row.path == here.path))
+                        .map_or(0, |index| index as i32)
+                });
+                let (width, _) = PopupMenu::measure(tree, menu, Some(manager));
+                let (dx, dy) = tree.offset(panel);
+                let frame = tree.frame(panel);
+                let at = (dx + frame.x + (frame.width - width) / 2, dy + frame.y + 1);
+                let popup = PopupMenu::with(tree, menu, at, current, Some(manager));
+                Some(BookmarkBox {
+                    popup,
+                    items,
+                    toggle,
+                    rows,
+                    path,
+                    bookmarked: here.is_some(),
+                    current,
+                })
+            })
+            .await
+            .flatten();
+        let Some(shown) = shown else {
+            return;
+        };
+        let popup = shown.popup;
+        let Ok(Some(chosen)) = PopupMenu::execute(&waker, move |_| popup).await else {
+            return;
+        };
+        if chosen == shown.toggle {
+            if !shown.bookmarked {
+                bookmarks::add_bookmark(&shown.path).expect("the bookmarks");
+                return;
+            }
+            bookmarks::remove_bookmark(&shown.path).expect("the bookmarks");
+            keep = Some(shown.current.min((shown.rows.len() as i32 - 2).max(0)));
+            continue;
+        }
+        let Some(index) = shown.items.iter().position(|&item| item == chosen) else {
+            return;
+        };
+        let path = PathBuf::from(&shown.rows[index].path);
+        waker.call(move |context| {
+            if let Some(found) = context.tree.get::<Panel>(panel) {
+                found.path.set(path);
+                context.tree.focus(panel);
+            }
+        });
+        return;
+    }
 }
 
 /// Alt+T: *Choose Directory*, and the active panel goes where it says.
@@ -2025,6 +2208,9 @@ impl Widget for Manager {
             EventType::of::<UnselectGroup>(),
             EventType::of::<InvertSelection>(),
             EventType::of::<ChangeDirectory>(),
+            EventType::of::<ChangeDrive>(),
+            EventType::of::<ChangeLeft>(),
+            EventType::of::<ChangeRight>(),
             EventType::of::<QuickView>(),
             EventType::of::<View>(),
             EventType::of::<ViewAsText>(),

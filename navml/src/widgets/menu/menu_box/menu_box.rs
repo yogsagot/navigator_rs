@@ -78,12 +78,17 @@ impl MenuBox {
         menu: Option<WidgetId>,
         behind: Option<WidgetId>,
     ) -> WidgetId {
-        tree.insert_with(frame, |geometry| MenuBox {
+        tree.insert_with(frame, |geometry| MenuBox::new(geometry, menu, behind))
+    }
+
+    /// The box itself, for a widget that embeds one.
+    pub fn new(geometry: Geometry, menu: Option<WidgetId>, behind: Option<WidgetId>) -> MenuBox {
+        MenuBox {
             geometry,
             menu,
             behind,
             current: Reactive::new(-1).named("MenuBox.current"),
-        })
+        }
     }
 
     /// The entries of the submenu this box shows.
@@ -191,6 +196,22 @@ impl Widget for MenuBox {
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
 
     fn render_in_tree(&self, _id: WidgetId, tree: &Tree, frame: &Frame, surface: &mut dyn Surface) {
+        self.paint(tree, frame, surface, MenuBox::enabled);
+    }
+}
+
+impl MenuBox {
+    /// Paint the box, asking `enabled` which entries are -- Python's
+    /// overridable `enabled`, which a [`PopupBox`] answers its own way.
+    ///
+    /// [`PopupBox`]: crate::widgets::menu::popup_menu::PopupBox
+    pub fn paint(
+        &self,
+        tree: &Tree,
+        frame: &Frame,
+        surface: &mut dyn Surface,
+        enabled: fn(&Tree, WidgetId, Option<WidgetId>) -> bool,
+    ) {
         let (width, normal) = (frame.width, frame.style);
         let [
             top_left,
@@ -231,7 +252,7 @@ impl Widget for MenuBox {
             }
             let states = [
                 ("selected", index as i32 == current),
-                ("disabled", !MenuBox::enabled(tree, entry, self.behind)),
+                ("disabled", !enabled(tree, entry, self.behind)),
             ];
             let row = self.geometry.part_style("item", &[], &states);
             frame_line(surface, y, (vertical, vertical), ' ', row);

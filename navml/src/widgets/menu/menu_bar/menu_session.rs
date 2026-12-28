@@ -387,7 +387,7 @@ impl Widget for MenuSession {
 }
 
 /// The entry whose marked letter is `char`, or -1.
-fn letter(tree: &Tree, entries: &[WidgetId], char: char) -> i32 {
+pub(crate) fn letter(tree: &Tree, entries: &[WidgetId], char: char) -> i32 {
     let char = char.to_lowercase().to_string();
     entries
         .iter()

@@ -1,5 +1,5 @@
-//! The menu widgets: Turbo Vision's `TMenuBar` and `TMenuBox`, and the tree
-//! they are read from.
+//! The menu widgets: Turbo Vision's `TMenuBar`, `TMenuBox` and `TMenuPopup`,
+//! and the tree they are read from.
 //!
 //! A **group**, not a component.  The tree is written in markup, one block
 //! per entry:
@@ -27,4 +27,5 @@ pub mod menu_bar;
 pub mod menu_box;
 pub mod menu_item;
 pub mod menu_line;
+pub mod popup_menu;
 pub mod sub_menu;

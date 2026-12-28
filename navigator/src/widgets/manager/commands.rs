@@ -74,8 +74,17 @@ commands! {
 commands! {
     /// Alt+B, `cmSortBy`.
     SortBy => "Sort";
-    /// Alt+C, `cmChangeDrive`.
+    /// Alt+C, `cmChangeDrive`: the bookmarks, for the active panel.
+    ///
+    /// DOS Navigator's drive letters; [`crate::bookmarks`] has the
+    /// departure.
     ChangeDrive => "Drive";
+    /// Alt+F1, `cmChangeLeft`: the bookmarks, for the left panel.
+    ///
+    /// Untitled, as `StatusDef hcFilePanel` left Alt-F1 off its Alt row.
+    ChangeLeft => "";
+    /// Alt+F2, `cmChangeRight`: the bookmarks, for the right panel.
+    ChangeRight => "";
     /// Alt+S, `cmPanelSetup`.
     PanelSetup => "Setup";
     /// Alt+L, `cmMakeList`.

@@ -68,6 +68,7 @@ pub use menu::menu_bar::MenuBar;
 pub use menu::menu_box::MenuBox;
 pub use menu::menu_item::MenuItem;
 pub use menu::menu_line::MenuLine;
+pub use menu::popup_menu::PopupMenu;
 pub use menu::sub_menu::SubMenu;
 pub use progress_bar::ProgressBar;
 pub use spacer::Spacer;

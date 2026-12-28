@@ -331,7 +331,9 @@ fn the_application_s_components_build() {
     assert_eq!(
         written,
         [
+            "models/bookmark/bookmark_nml.rs",
             "models/edit_record/edit_record_nml.rs",
+            "models/marker/marker_nml.rs",
             "models/view_record/view_record_nml.rs",
             "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/editor/edit_window/edit_window_nml.rs",

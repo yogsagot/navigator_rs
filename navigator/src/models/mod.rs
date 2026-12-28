@@ -4,6 +4,8 @@
 //! whose root extends [`navkit::database::Model`].  [`file_record`] is the
 //! hand-written trait the per-file histories share.
 
+pub mod bookmark;
 pub mod edit_record;
 pub mod file_record;
+pub mod marker;
 pub mod view_record;

@@ -48,6 +48,8 @@ use super::{Navigator, USAGE, filetypes, icons, parse_arguments, version_banner}
 
 /// Python's `tests/test_attr_dialog.py`.
 mod attr_dialog;
+/// Python's `tests/test_bookmarks.py`.
+mod bookmarks;
 /// Python's `tests/test_copy_dialog.py`.
 mod copy_dialog;
 /// Python's `tests/test_delete_dialog.py`.

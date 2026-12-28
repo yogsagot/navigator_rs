@@ -1,0 +1,316 @@
+//! Bookmarks: the directories Alt+F1, Alt+F2 and Alt+C offer.
+//!
+//! **A departure.**  DOS Navigator's `cmChangeLeft`/`cmChangeRight` and the
+//! panel's `cmChangeDrive` ran `SelectDrive`: a box of drive letters over the
+//! panel, the panel's own drive selected, and the letter chosen sent the panel
+//! to that drive.  A POSIX file system has one root and no letters, so the same
+//! box lists bookmarked directories instead, and its last entry adds the
+//! panel's directory to them -- or, if it is one already, removes it.
+//!
+//! **The first set is written once**, the first time Navigator opens a
+//! database without it: the home directory, the desktop folders in it that
+//! exist (`xdg-user-dirs`' names where `user-dirs.dirs` gives them, the English
+//! ones otherwise), and every directory under `/mnt` and `/media`.  A
+//! [`Marker`] row records that it was, so a user who removes every bookmark
+//! keeps an empty list rather than getting the defaults back.
+//!
+//! The rows are [`Bookmark`]s; a path is stored absolute, case and all, as the
+//! file histories store theirs.
+
+use std::path::{Path, PathBuf};
+
+use navkit::database::{DatabaseError, Model, shared};
+
+use crate::models::bookmark::Bookmark;
+use crate::models::marker::Marker;
+
+/// The [`Marker`] that says the first set has been written.
+pub const SEEDED: &str = "bookmarks seeded";
+
+/// The desktop folders, in the order they are offered: the `XDG_*_DIR` name
+/// `user-dirs.dirs` gives each, and the folder to look for without one.
+pub const USER_DIRS: [(&str, &str); 6] = [
+    ("XDG_DESKTOP_DIR", "Desktop"),
+    ("XDG_DOCUMENTS_DIR", "Documents"),
+    ("XDG_DOWNLOAD_DIR", "Downloads"),
+    ("XDG_MUSIC_DIR", "Music"),
+    ("XDG_PICTURES_DIR", "Pictures"),
+    ("XDG_VIDEOS_DIR", "Videos"),
+];
+
+/// The name a directory is bookmarked under: absolute, nothing else changed.
+pub fn key_of(path: &Path) -> String {
+    std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `text` split as a POSIX shell splits words, Python's `shlex.split`: `None`
+/// for a quote left open or a backslash at the end.
+///
+/// Inside double quotes a backslash escapes only `"` and `\`, as `shlex`'s
+/// `escapedquotes` has it; inside single quotes nothing is special.
+fn shell_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            ' ' | '\t' | '\n' | '\r' => {
+                if let Some(done) = word.take() {
+                    words.push(done);
+                }
+            }
+            '\\' => word.get_or_insert_default().push(characters.next()?),
+            '\'' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match characters.next()? {
+                        '\'' => break,
+                        other => word.push(other),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match characters.next()? {
+                        '"' => break,
+                        '\\' => {
+                            let next = characters.next()?;
+                            if next != '"' && next != '\\' {
+                                word.push('\\');
+                            }
+                            word.push(next);
+                        }
+                        other => word.push(other),
+                    }
+                }
+            }
+            other => word.get_or_insert_default().push(other),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
+/// What `user-dirs.dirs` names, as `xdg-user-dirs-update` writes it.
+///
+/// Lines are `XDG_DESKTOP_DIR="$HOME/Desktop"`: a shell assignment whose
+/// value is either `$HOME/` and a relative path or an absolute one.  A file
+/// that is missing or unreadable names nothing.
+pub fn read_user_dirs(home: &Path, config_home: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(text) = std::fs::read_to_string(config_home.join("user-dirs.dirs")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let Some(words) = shell_words(value) else {
+            continue;
+        };
+        let [value] = words.as_slice() else {
+            continue;
+        };
+        let path = if value == "$HOME" || value.starts_with("$HOME/") {
+            home.join(value.get("$HOME/".len()..).unwrap_or(""))
+        } else if value.starts_with('/') {
+            PathBuf::from(value)
+        } else {
+            continue;
+        };
+        let name = name.trim().to_string();
+        // A name given twice keeps the last, as a dict's assignment does.
+        match found.iter_mut().find(|(known, _)| *known == name) {
+            Some(entry) => entry.1 = path,
+            None => found.push((name, path)),
+        }
+    }
+    found
+}
+
+/// `path`'s subdirectories, sorted; none if it cannot be read.
+fn subdirectories(path: &Path) -> Vec<PathBuf> {
+    let Ok(listing) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = listing
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|child| child.is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Where the first set is looked for: Python's `default_bookmarks` keywords.
+#[derive(Debug, Clone)]
+pub struct Places {
+    pub home: PathBuf,
+    pub config_home: PathBuf,
+    pub mnt: PathBuf,
+    pub media: PathBuf,
+    pub user: String,
+}
+
+impl Places {
+    /// This user's: the home directory, `$XDG_CONFIG_HOME` (else
+    /// `~/.config`), `/mnt`, `/media`, and the login name.
+    pub fn of_this_user() -> Places {
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| home.join(".config"), PathBuf::from);
+        Places {
+            user: login_name(&home),
+            home,
+            config_home,
+            mnt: PathBuf::from("/mnt"),
+            media: PathBuf::from("/media"),
+        }
+    }
+}
+
+/// Python's `getpass.getuser()`: the first of `LOGNAME`, `USER`, `LNAME` and
+/// `USERNAME` that is set, else the password database's name for this user,
+/// else the home directory's name.
+fn login_name(home: &Path) -> String {
+    for variable in ["LOGNAME", "USER", "LNAME", "USERNAME"] {
+        if let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
+            return value.to_string_lossy().into_owned();
+        }
+    }
+    // SAFETY: `getuid` has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let name = crate::fileattr::user_name(uid);
+    if name == uid.to_string() {
+        home.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    } else {
+        name
+    }
+}
+
+/// The first set, in the order it is offered.
+///
+/// `/media/$USER` is where udisks mounts a desktop's removable drives, so it
+/// is the drives under it that are offered, not the folder itself; anything
+/// else directly in `/media` -- Debian's `/media/cdrom` -- is offered as it
+/// is.  A desktop folder `user-dirs.dirs` points at the home directory itself
+/// is how it says "none", and is left out.
+pub fn default_bookmarks(places: &Places) -> Vec<PathBuf> {
+    let home = &places.home;
+    let named = read_user_dirs(home, &places.config_home);
+    let mut found = vec![home.clone()];
+    for (variable, folder) in USER_DIRS {
+        let path = named
+            .iter()
+            .find(|(name, _)| name == variable)
+            .map_or_else(|| home.join(folder), |(_, path)| path.clone());
+        if path != *home && path.is_dir() {
+            found.push(path);
+        }
+    }
+    found.extend(subdirectories(&places.mnt));
+    for child in subdirectories(&places.media) {
+        if child.file_name().is_some_and(|name| *name == *places.user) {
+            found.extend(subdirectories(&child));
+        } else {
+            found.push(child);
+        }
+    }
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for path in found {
+        if !unique.contains(&path) {
+            unique.push(path);
+        }
+    }
+    unique
+}
+
+/// Write the first set unless it has been written before; true if it was
+/// now.  `paths` stands for Python's argument; `None` is the first set.
+pub fn seed_bookmarks(paths: Option<&[PathBuf]>) -> Result<bool, DatabaseError> {
+    shared().transaction(|| {
+        if Marker::filter("name", SEEDED).exists()? {
+            return Ok(false);
+        }
+        let defaults;
+        let paths = match paths {
+            Some(paths) => paths,
+            None => {
+                defaults = default_bookmarks(&Places::of_this_user());
+                &defaults
+            }
+        };
+        for path in paths {
+            add_bookmark(path)?;
+        }
+        Marker {
+            name: SEEDED.to_string(),
+            ..Marker::default()
+        }
+        .create()?;
+        Ok(true)
+    })
+}
+
+/// Every bookmark, in the order the box lists them.
+pub fn bookmarks() -> Result<Vec<Bookmark>, DatabaseError> {
+    Bookmark::query().order("seq").all()
+}
+
+pub fn find_bookmark(path: &Path) -> Result<Option<Bookmark>, DatabaseError> {
+    Bookmark::get(&[("path", key_of(path).into())])
+}
+
+/// `path` bookmarked, after every other; one already bookmarked stays where
+/// it is.
+pub fn add_bookmark(path: &Path) -> Result<Bookmark, DatabaseError> {
+    let key = key_of(path);
+    if let Some(existing) = Bookmark::get(&[("path", key.clone().into())])? {
+        return Ok(existing);
+    }
+    let last = Bookmark::query().order("-seq").first()?;
+    Bookmark {
+        path: key,
+        seq: last.map_or(1, |last| last.seq + 1),
+        ..Bookmark::default()
+    }
+    .create()
+}
+
+/// `path` no longer bookmarked; false if it was not.
+pub fn remove_bookmark(path: &Path) -> Result<bool, DatabaseError> {
+    Ok(Bookmark::delete_where(&[("path", key_of(path).into())])? > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_words;
+
+    #[test]
+    fn words_are_split_and_unquoted_as_a_shell_does() {
+        let words = |text| shell_words(text).map(|words| words.join("|"));
+        assert_eq!(
+            words(r#""$HOME/My Music""#).as_deref(),
+            Some("$HOME/My Music")
+        );
+        assert_eq!(words("'a b' c").as_deref(), Some("a b|c"));
+        assert_eq!(words(r#""a\"b\\c\d""#).as_deref(), Some(r#"a"b\c\d"#));
+        assert_eq!(words(r"a\ b").as_deref(), Some("a b"));
+        assert_eq!(words(r#"x"y"'z'"#).as_deref(), Some("xyz"));
+        assert_eq!(words(r#""#).as_deref(), Some(""));
+        assert_eq!(words(r#""""#).as_deref(), Some(""));
+        assert_eq!(words(r#""open"#), None);
+        assert_eq!(words("'open"), None);
+        assert_eq!(words("end\\"), None);
+    }
+}

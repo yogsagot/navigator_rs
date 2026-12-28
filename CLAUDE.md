@@ -1409,6 +1409,33 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   around each test; each Rust test has its own thread, so its own store. One test beyond Python's (mutations showed
   them uncaught): nought typed keeps one, nothing typed keeps the old size, `history_limit`'s floor. The pty driver's
   `histsize` mode types 7 in the dialog; both sides write `history_size = 7`.
+- Alt+F1/Alt+F2 (Python's `028ffa553`): **bookmarks stand where DN's drive letters stood**, a departure: Alt+F1,
+  Alt+F2 and Alt+C (nav's `ChangeLeft`, `ChangeRight` -- untitled -- and `ChangeDrive`, in Manager's `keys:` block;
+  Manager > Bookmarks left/right) open a box of bookmarked directories over that panel, its own
+  selected, the last entry *Add this folder* or *Remove this folder* (a removal reopens the box on the same row).
+  nav's **`crate::bookmarks`** (`key_of`, `read_user_dirs` -- with a hand-written `shell_words` for `shlex.split`
+  --, `Places` for Python's `default_bookmarks` keywords, `Places::of_this_user` with `getpass.getuser`'s order,
+  `default_bookmarks`, `seed_bookmarks(Option<&[PathBuf]>)`, `bookmarks`, `find_bookmark`, `add_bookmark`,
+  `remove_bookmark`; database errors are `Result`s, `main` printing `nav: bookmarks: ..` after `open_database`) and
+  the models **`Bookmark`** (`bookmarks`: path, seq) and **`Marker`** (`markers`: name; `"bookmarks seeded"` keeps an
+  emptied list empty). navml's Rust-only **`PopupMenu`** (`widgets/menu/popup_menu/`, Turbo Vision's `TMenuPopup`):
+  a modal full-screen layer like `MenuSession` holding one **`PopupBox`** (a `MenuBox` embedder whose command-less
+  item is enabled unless `disabled`; `MenuBox::paint(.., enabled)` and `MenuBox::new` split out for it, since a
+  Rust embedder cannot override `enabled`); `PopupMenu::with(tree, menu, at, current, behind)`, `insert` an empty
+  one, `measure`, and `execute(waker, make)` as `Dialog::execute`, answering the chosen item's id -- **the popup owns
+  its menu and discards it with itself**, so a caller compares against ids it noted. `unmounting` answers `None`.
+  `menu_session::letter` is `pub(crate)` for it. The Manager's `bring_side` (shows a hidden side, gives the tree or
+  quick view's place back) runs in the handler; `choose_bookmark(waker, manager, panel)` is the spawned loop, built
+  through `Waker::ask` with `navkit::reactive::flush_effects()` for Python's `panels.arrange()`; `bookmark_menu(tree,
+  rows, bookmarked, home)` takes the home directory where Python's test monkeypatches `Path.home`. Python's tests
+  are `navigator/src/tests/bookmarks.rs`; tests beyond Python's (mutations showed them uncaught): `user-dirs.dirs`'
+  `$HOME` alone, a relative value, a repeated name; sorted mounts; `~` only at a name's end; past the 34 marked
+  keys; no line without rows; the box's keys and Ctrl+letter; a click chosen on release and a press outside; the
+  placement on the panel (a side just brought back included) and the clamp to the screen; popup and menu leaving
+  the arena, also when taken down another way; the row kept after a removal; Alt+C on the right panel. Equivalent
+  mutants left: End setting the selection to 0 (stepping back wraps to the last all the same) and `flush_effects`
+  (the loop has run the layout effect before the task's call; kept for Python's `arrange()`). The pty
+  driver's `bookmarks` mode seeds, adds, shows Remove and removes.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1420,7 +1447,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1117760b3` "View/Edit history limit setting". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `028ffa553` "Alt+F1/Alt+F2". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1431,7 +1458,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `028ffa553` "Alt+F1/Alt+F2". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `3129850c3` "Bookmarks enhancements". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

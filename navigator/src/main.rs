@@ -679,6 +679,9 @@ fn run(arguments: &[String], inside: bool) -> ExitCode {
     if let Some(complaint) = open_database(arguments.database.as_deref()) {
         eprintln!("nav: {complaint}");
     }
+    if let Err(error) = bookmarks::seed_bookmarks(None) {
+        eprintln!("nav: bookmarks: {error}");
+    }
     let settings = settings::shared();
     // A flag is this session's alone: it wins over the settings file and is
     // never written back to it.
@@ -752,6 +755,7 @@ fn run(arguments: &[String], inside: bool) -> ExitCode {
 }
 
 mod about;
+mod bookmarks;
 mod commands;
 mod editor;
 mod file_history;

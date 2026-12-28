@@ -1,0 +1,352 @@
+//! A menu box opened on its own, anywhere, answering with the entry chosen.
+//!
+//! Turbo Vision's `TMenuPopup`: what DOS Navigator's `SelectDrive` ran to
+//! offer the drive letters over a panel.  It is one [`MenuBox`], without the
+//! bar, on a modal layer that covers the screen and takes every key and
+//! click, and it is run the way a dialog is -- [`PopupMenu::execute`]
+//! returns once it closes, with the [`MenuItem`] chosen or `None` -- so the
+//! same rule holds: **spawn it, never await it inside a handler.**
+//!
+//! The keys are `TMenuView.Execute`'s for a box: Up and Down move, skipping
+//! lines and wrapping round, Home and End go to the ends, Enter or the marked
+//! letter chooses, Esc closes.  A click chooses what it is released on, and a
+//! press outside the box closes it.
+//!
+//! **An entry need not ask for a command.**  A bar's item without one is
+//! greyed until its feature exists; a popup's entries are usually choices its
+//! caller reads off the answer, so here an item is enabled unless it is
+//! `disabled`, and only one that does name a command is asked whether it
+//! would run ([`PopupBox::enabled`]).
+//!
+//! **The popup owns its menu.**  Python's menu is an object nobody else
+//! holds once the popup is gone; here its entries are nodes in the arena, so
+//! `execute` discards the menu with the popup.  The answer is the chosen
+//! item's id, which the caller compares with the ids it noted while building
+//! the menu.
+
+use navkit::application::{Waker, is_dispatching};
+use navkit::events::{KeyEvent, MouseAction, MouseButton, MouseClickEvent};
+use navkit::widget::Geometry;
+use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
+use tokio::sync::oneshot;
+
+use crate::widgets::dialog::dialog::DialogError;
+use crate::widgets::menu::menu_bar::menu_session::letter;
+use crate::widgets::menu::menu_box::MenuBox;
+use crate::widgets::menu::menu_item::MenuItem;
+use crate::widgets::menu::sub_menu::SubMenu;
+
+/// A [`MenuBox`] whose command-less items are choices, not stubs.
+pub struct PopupBox {
+    pub menu_box: MenuBox,
+}
+
+impl PopupBox {
+    /// A box for `menu` at `frame`, judged from `behind`.
+    pub fn with(
+        tree: &mut Tree,
+        frame: Frame,
+        menu: Option<WidgetId>,
+        behind: Option<WidgetId>,
+    ) -> WidgetId {
+        tree.insert_with(frame, |geometry| PopupBox {
+            menu_box: MenuBox::new(geometry, menu, behind),
+        })
+    }
+
+    /// Whether choosing `entry` would do anything: an item without a command
+    /// unless it is `disabled`, anything else as [`MenuBox::enabled`] says.
+    pub fn enabled(tree: &Tree, entry: WidgetId, behind: Option<WidgetId>) -> bool {
+        if let Some(item) = tree.get::<MenuItem>(entry)
+            && item.command.get().is_none()
+        {
+            return !tree.geometry(entry).disabled.get();
+        }
+        MenuBox::enabled(tree, entry, behind)
+    }
+}
+
+impl Widget for PopupBox {
+    fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
+
+    fn type_names(&self) -> Vec<&'static str> {
+        vec!["PopupBox", "MenuBox"]
+    }
+
+    fn render_in_tree(&self, _id: WidgetId, tree: &Tree, frame: &Frame, surface: &mut dyn Surface) {
+        self.menu_box.paint(tree, frame, surface, PopupBox::enabled);
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.menu_box)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.menu_box)
+    }
+}
+
+/// What `execute` waits for: the popup, and the item chosen.
+type Closed = Result<(WidgetId, Option<WidgetId>), DialogError>;
+
+/// `menu`'s entries in a box at `at`, the entry `start` selected.
+pub struct PopupMenu {
+    pub geometry: Geometry,
+    /// The submenu whose entries the box shows; discarded with the popup.
+    pub menu: WidgetId,
+    /// Where the box's top left corner goes, in screen coordinates; it is
+    /// moved back onto the screen if it would not fit.
+    pub at: (i32, i32),
+    /// The entry selected when the box opens; -1 for the first one.
+    pub start: i32,
+    /// The widget whose point of view decides whether an entry that names a
+    /// command is enabled.
+    pub behind: Option<WidgetId>,
+    /// The box, once open.
+    pub menu_box: Option<WidgetId>,
+    pending: Option<oneshot::Sender<Closed>>,
+}
+
+impl PopupMenu {
+    /// A popup of an empty menu at the corner, as Python's defaults make.
+    pub fn insert(tree: &mut Tree, _frame: Frame) -> WidgetId {
+        let menu = SubMenu::insert(tree, Frame::default());
+        PopupMenu::with(tree, menu, (0, 0), -1, None)
+    }
+
+    /// A layer over the whole of whatever it is overlaid on, not yet open:
+    /// `menu`'s box goes at `x`, `y` with entry `current` selected.
+    pub fn with(
+        tree: &mut Tree,
+        menu: WidgetId,
+        (x, y): (i32, i32),
+        current: i32,
+        behind: Option<WidgetId>,
+    ) -> WidgetId {
+        tree.insert_with(Frame::default(), |geometry| {
+            geometry.modal.set(true);
+            geometry.can_focus.set(true);
+            // The layer covers its parent, all four sides bound, as a menu's
+            // does.
+            geometry.x.bind(|| 0);
+            geometry.y.bind(|| 0);
+            geometry
+                .width
+                .bind(move || geometry.parent.get().map_or(0, |parent| parent.width.get()));
+            geometry.height.bind(move || {
+                geometry
+                    .parent
+                    .get()
+                    .map_or(0, |parent| parent.height.get())
+            });
+            PopupMenu {
+                geometry,
+                menu,
+                at: (x, y),
+                start: current,
+                behind,
+                menu_box: None,
+                pending: None,
+            }
+        })
+    }
+
+    /// The `(width, height)` the box for `menu` takes.
+    pub fn measure(tree: &Tree, menu: WidgetId, behind: Option<WidgetId>) -> (i32, i32) {
+        MenuBox::measure(tree, menu, behind)
+    }
+
+    // -- running -----------------------------------------------------------
+
+    /// Show the popup `make` builds and answer with the item chosen, or
+    /// `None` for Esc.
+    pub async fn execute(
+        waker: &Waker,
+        make: impl FnOnce(&mut Tree) -> WidgetId + Send + 'static,
+    ) -> Result<Option<WidgetId>, DialogError> {
+        if is_dispatching() {
+            return Err(DialogError::AwaitedFromHandler);
+        }
+        let (sender, receiver) = oneshot::channel::<Closed>();
+        waker.call(move |context| {
+            let tree = &mut context.tree;
+            let id = make(tree);
+            if tree.root().is_none() {
+                let _ = sender.send(Err(DialogError::NoApplication));
+                return;
+            }
+            let popup = tree.get_mut::<PopupMenu>(id).expect("a PopupMenu");
+            if popup.pending.is_some() {
+                let _ = sender.send(Err(DialogError::AlreadyShowing("PopupMenu".into())));
+                return;
+            }
+            popup.pending = Some(sender);
+            tree.overlay(id);
+            PopupMenu::open(id, tree);
+        });
+        let (id, chosen) = receiver.await.map_err(|_| DialogError::NoApplication)??;
+        waker.call(move |context| {
+            let tree = &mut context.tree;
+            let menu = tree.get::<PopupMenu>(id).map(|popup| popup.menu);
+            tree.discard(id);
+            if let Some(menu) = menu {
+                tree.discard(menu);
+            }
+        });
+        Ok(chosen)
+    }
+
+    /// Come down, answering `result`.
+    pub fn close(&mut self, id: WidgetId, tree: &mut Tree, result: Option<WidgetId>) {
+        match self.pending.take() {
+            Some(pending) => {
+                let _ = pending.send(Ok((id, result)));
+            }
+            None => {
+                if let Some(parent) = tree.parent(id) {
+                    tree.remove(parent, id);
+                }
+            }
+        }
+    }
+
+    fn open(id: WidgetId, tree: &mut Tree) {
+        let popup = tree.get::<PopupMenu>(id).expect("a PopupMenu");
+        let (menu, (x, y), start, behind) = (popup.menu, popup.at, popup.start, popup.behind);
+        let layer = popup.geometry;
+        let (width, height) = PopupMenu::measure(tree, menu, behind);
+        let (layer_width, layer_height) = (layer.width.get(), layer.height.get());
+        let width = width.min(layer_width.max(10));
+        let frame = Frame {
+            x: x.min(layer_width - width).max(0),
+            y: y.min(layer_height - height).max(0),
+            width,
+            height,
+            ..Frame::default()
+        };
+        let opened = PopupBox::with(tree, frame, Some(menu), behind);
+        tree.add(id, opened);
+        tree.get_mut::<PopupMenu>(id).expect("a PopupMenu").menu_box = Some(opened);
+        let menu_box = a_box(tree, opened);
+        if menu_box.selectable(tree, start) {
+            menu_box.current.set(start);
+        } else {
+            menu_box.current.set(-1);
+            menu_box.step(tree, 1);
+        }
+    }
+
+    /// Enter on entry `index`: close with it, if it can be chosen.
+    pub fn choose(&mut self, id: WidgetId, tree: &mut Tree, index: i32) {
+        let Some(opened) = self.menu_box else {
+            return;
+        };
+        let menu_box = a_box(tree, opened);
+        let entries = menu_box.entries(tree);
+        let Some(&entry) = usize::try_from(index).ok().and_then(|at| entries.get(at)) else {
+            return;
+        };
+        menu_box.current.set(index);
+        if tree.get::<MenuItem>(entry).is_some() && PopupBox::enabled(tree, entry, self.behind) {
+            self.close(id, tree, Some(entry));
+        }
+    }
+
+    fn key(&mut self, id: WidgetId, tree: &mut Tree, event: &KeyEvent) {
+        let Some(opened) = self.menu_box else {
+            return;
+        };
+        let menu_box = a_box(tree, opened);
+        let current = menu_box.current;
+        if event.matches(&["escape"]) {
+            self.close(id, tree, None);
+        } else if event.matches(&["up"]) {
+            menu_box.step(tree, -1);
+        } else if event.matches(&["down"]) {
+            menu_box.step(tree, 1);
+        } else if event.matches(&["home"]) {
+            current.set(-1);
+            menu_box.step(tree, 1);
+        } else if event.matches(&["end"]) {
+            current.set(menu_box.entries(tree).len() as i32);
+            menu_box.step(tree, -1);
+        } else if event.matches(&["enter"]) {
+            self.choose(id, tree, current.get_untracked());
+        } else if let Some(char) = event.char
+            && !event.ctrl
+        {
+            let index = letter(tree, &menu_box.entries(tree), char);
+            if index >= 0 {
+                self.choose(id, tree, index);
+            }
+        }
+    }
+
+    fn click(&mut self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) {
+        let Some(opened) = self.menu_box else {
+            return;
+        };
+        if event.button != MouseButton::Left || event.is_wheel() {
+            return;
+        }
+        let frame = tree.frame(opened);
+        if frame.contains(event.x, event.y) {
+            let menu_box = a_box(tree, opened);
+            let row = menu_box.entry_at(tree, event.y - frame.y);
+            let inside = frame.x + 2 <= event.x && event.x < frame.x + frame.width - 2;
+            if row >= 0 && inside && menu_box.selectable(tree, row) {
+                if event.action == MouseAction::Release {
+                    self.choose(id, tree, row);
+                } else {
+                    menu_box.current.set(row);
+                }
+            }
+            return;
+        }
+        if event.action == MouseAction::Press {
+            self.close(id, tree, None);
+        }
+    }
+}
+
+fn a_box(tree: &Tree, id: WidgetId) -> &MenuBox {
+    tree.find::<MenuBox>(id).expect("a MenuBox")
+}
+
+impl Widget for PopupMenu {
+    /// The box is placed when the popup opens, never by a cascade.
+    fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
+
+    /// The box over its shadow; the layer itself paints and dims nothing.
+    fn dims_beneath(&self) -> bool {
+        false
+    }
+
+    /// Taken down some other way -- the application stopping, say -- it
+    /// answers nothing chosen.
+    fn unmounting(&mut self, id: WidgetId, _tree: &mut Tree) {
+        if let Some(pending) = self.pending.take() {
+            let _ = pending.send(Ok((id, None)));
+        }
+    }
+
+    fn on_key<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        self.key(id, tree, event);
+        handled(true)
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        self.click(id, tree, event);
+        handled(true)
+    }
+}
