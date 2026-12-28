@@ -22,7 +22,7 @@ use super::quiet_navigator;
 use crate::Navigator;
 use crate::file_history::{Placement, scaled};
 use crate::models::edit_record::EditRecord;
-use crate::models::file_record::{FileRecord, MAX_RECORDS};
+use crate::models::file_record::FileRecord;
 use crate::models::view_record::ViewRecord;
 use crate::widgets::Shell;
 use crate::widgets::editor::edit_window::EditWindow;
@@ -342,12 +342,15 @@ fn a_record_stored_again_moves_to_the_front_and_keeps_its_pin() {
 }
 
 #[test]
-fn past_twenty_the_oldest_unpinned_records_go() {
+fn past_the_history_size_the_oldest_unpinned_records_go() {
+    let size = crate::settings::shared().interface.history_size;
+    assert_eq!(size.get(), 50);
+    size.set(5);
     let directory = TempDir::new().unwrap();
     let root = directory.path();
     store(&root.join("keep"));
     ViewRecord::toggle_pin(&text(&root.join("keep"))).unwrap();
-    for n in 0..MAX_RECORDS + 3 {
+    for n in 0..8 {
         store(&root.join(format!("f{n}")));
     }
     let paths: Vec<String> = ViewRecord::ordered()
@@ -356,8 +359,8 @@ fn past_twenty_the_oldest_unpinned_records_go() {
         .map(|record| record.path)
         .collect();
     assert!(paths.contains(&text(&root.join("keep"))));
-    assert!(!paths.contains(&text(&root.join("f0"))));
-    assert_eq!(paths.len() as i64, MAX_RECORDS + 1);
+    assert!(!paths.contains(&text(&root.join("f2"))));
+    assert_eq!(paths.len(), 5 + 1);
 }
 
 #[test]

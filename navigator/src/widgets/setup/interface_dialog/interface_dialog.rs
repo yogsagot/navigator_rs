@@ -5,8 +5,9 @@ use navkit::{Frame, Tree, WidgetId};
 use navml::widgets::dialog::dialog::{Answer, Dialog};
 
 use crate::settings::InterfaceData;
-use crate::settings::{self, Changes, Section, from_bits};
+use crate::settings::{self, Changes, Section, Value, from_bits};
 use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::masked_field::MaskedField;
 
 #[allow(dead_code)]
 mod interface_dialog_nml {
@@ -39,8 +40,18 @@ impl InterfaceDialog {
             .expect("CheckBoxes")
             .value;
         options.set(section.to_bits(InterfaceData::OPTIONS));
+        let size = tree
+            .get::<MaskedField>(markup.history_size)
+            .expect("a MaskedField")
+            .value;
+        let current = section.history_size.get_untracked();
+        size.set(format!("{current:03}"));
         markup.base.set_accept(move || {
-            let values = from_bits(InterfaceData::OPTIONS, options.get());
+            let mut values = from_bits(InterfaceData::OPTIONS, options.get());
+            // A blank place counts as nought; a list kept to nothing keeps one.
+            let typed = size.get().replace(' ', "0");
+            let number = typed.parse::<i32>().map_or(current, |number| number.max(1));
+            values.push(("history_size", Value::Int(number)));
             Answer::of(vec![("interface", values)] as Changes)
         });
         InterfaceDialog { markup }

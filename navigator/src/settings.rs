@@ -604,6 +604,11 @@ section! {
         track_editing: bool = true, "Track editing history: Alt+PgUp, positions restored";
         track_viewing: bool = true, "Track viewing history: Alt+PgDn, positions restored";
         track_directories: bool = false, "Track directories", honoured = false;
+        /// A departure: DN fixed these at 20 (`MaxHistorySize`,
+        /// `MaxEditHistorySize`), when every list sat in 64K of DOS memory.
+        /// One size for every history; pinned entries are never counted out.
+        history_size: i32 = 50,
+            "Entries kept per history list: input lines, viewed and edited files";
     }
 }
 

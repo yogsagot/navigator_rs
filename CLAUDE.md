@@ -1377,7 +1377,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   seq, the window's rectangle on its desktop's size, and each window's own state); Python's `FileRecord(Model)` base
   is **`models::file_record::FileRecord`, a trait over `Model`** -- a Rust model's base is the trait the generated
   half implements -- whose hand-written halves say where `path`/`pinned`/`seq` are and give a `Placement`, and get
-  `ordered`, `find`, `store(path, values)` (`MAX_RECORDS` 20, a pin kept), `toggle_pin`, `forget`, `swap`; `key_of` is
+  `ordered`, `find`, `store(path, values)` (`MAX_RECORDS` 20 then, a pin kept), `toggle_pin`, `forget`, `swap`; `key_of` is
   `std::path::absolute`. **`crate::file_history`** (Python's module): `Placement`, `window_values(&Window)` (a zoomed
   window records the rectangle its zoom set aside: navml's new `Window::restore`/`set_restore`), `scaled`
   (`AdjustToDesktopSize`, `MIN_WIDTH`/`MIN_HEIGHT`), `place_window`, `open_viewer(tree, desktop, path,
@@ -1400,6 +1400,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `x_delta` reset). Equivalent mutants left: the cursor clamp (`seek` clamps it), `scaled`'s `width <= 0` guard
   (the minimum refuses it), the list's inert guard (an inert list loses the keyboard). The pty driver's `filehist`
   mode runs twice in one HOME: the second run opens each file from its list as it was left.
+- View/Edit history limit setting (Python's `1117760b3`): Interface's **`history_size`** (50, a departure from DN's
+  fixed 20; `[interface]`) sizes every history. `models::file_record::history_limit(size)` (at least one) replaces
+  `MAX_RECORDS` in `FileRecord::store`, and the `Shell` tells navml's `history::shared()` store its `limit` from an
+  effect registered in `mounted` (Python's `_size_histories`), since navml knows nothing of nav's settings.
+  `InterfaceDialog` is two rows taller, with a `MaskedField` *~H~istory size* (`999`): seeded `{:03}`, a blank place
+  read as nought, nought kept as one, an unreadable entry the current size. Python's conftest resets `HISTORY.limit`
+  around each test; each Rust test has its own thread, so its own store. One test beyond Python's (mutations showed
+  them uncaught): nought typed keeps one, nothing typed keeps the old size, `history_limit`'s floor. The pty driver's
+  `histsize` mode types 7 in the dialog; both sides write `history_size = 7`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1411,7 +1420,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `ab1f02144` "View/Edit history". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `1117760b3` "View/Edit history limit setting". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1422,8 +1431,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `1117760b3` "View/Edit history limit setting". (`c9b684dc4` and `4007bd6e6`, both "SQLite database
-integration, model, query and history" again, touch only skills, CLAUDE.md and `navkit/DESIGN.md`, and were skipped.)
+Next: `028ffa553` "Alt+F1/Alt+F2". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

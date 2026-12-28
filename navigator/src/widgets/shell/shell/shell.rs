@@ -26,6 +26,7 @@ use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
 use crate::file_history::{open_editor, open_viewer};
+use crate::models::file_record::history_limit;
 use crate::scheme::default_scheme;
 use crate::settings::Changes;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
@@ -1384,6 +1385,14 @@ impl Widget for Shell {
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
         self.markup.base.mounted(id, tree);
+        // Interface's *History size* is how long every input-line list grows:
+        // navml's store keeps DN's 20 unless told otherwise, and knows nothing
+        // of Navigator's settings, so it is told from here.
+        let size = crate::settings::shared().interface.history_size;
+        tree.effect(id, move || {
+            navml::history::shared().borrow_mut().limit = history_limit(size.get());
+        })
+        .named("Shell.size_histories");
     }
 
     fn children_changed(&mut self, id: WidgetId, tree: &mut Tree) {

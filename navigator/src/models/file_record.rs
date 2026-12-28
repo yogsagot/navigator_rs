@@ -4,7 +4,8 @@
 //! (`HISTRIES.PAS`): one record per file, newest first, the name's first
 //! character a flag -- `'+'` pinned, `' '` not -- and at most
 //! `MaxEditHistorySize` (20) of them, the oldest unpinned going first
-//! (`FreeLastUnmarked`).  This is that collection as a table: `path` is the
+//! (`FreeLastUnmarked`).  How many is Interface's *History size* here, 50 by
+//! default.  This is that collection as a table: `path` is the
 //! name without its flag, `pinned` the flag, and `seq` the order, larger
 //! first.
 //!
@@ -24,8 +25,12 @@ use navkit::database::{DatabaseError, Model, Value, shared};
 
 use crate::file_history::Placement;
 
-/// `MaxEditHistorySize`, which both collections were held to.
-pub const MAX_RECORDS: i64 = 20;
+/// How many unpinned entries a history keeps: Interface's *History size*,
+/// and one at the least, since a list kept to nothing would forget what was
+/// just put in it.
+pub fn history_limit(size: i32) -> usize {
+    usize::try_from(size.max(1)).unwrap_or(1)
+}
 
 /// The name a file is recorded under: absolute, and nothing else changed.
 pub fn key_of(path: &Path) -> String {
@@ -58,8 +63,10 @@ pub trait FileRecord: Model {
     ///
     /// `StoreViewInfo`/`StoreEditInfo`: the old record goes, the new one is
     /// inserted first carrying the old one's flag, and past the limit the
-    /// last unpinned record is freed.
+    /// last unpinned records are freed.
     fn store(path: &Path, values: &[(&str, Value)]) -> Result<(), DatabaseError> {
+        let size = crate::settings::shared().interface.history_size;
+        let limit = history_limit(size.get_untracked()) as i64;
         shared().transaction(|| {
             let newest = Self::query().order("-seq").first()?;
             let seq = newest.map_or(1, |record| record.seq() + 1);
@@ -68,7 +75,7 @@ pub trait FileRecord: Model {
             Self::upsert(&all)?;
             Self::filter("pinned", false)
                 .order("-seq")
-                .offset(MAX_RECORDS)
+                .offset(limit)
                 .delete()?;
             Ok(())
         })

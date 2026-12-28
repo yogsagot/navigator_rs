@@ -466,6 +466,83 @@ fn interface_ok_applies_and_saves() {
 }
 
 #[test]
+fn history_size_is_typed_in_interface_setup_and_sizes_every_history() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let mut app = navigator_in(temporary.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (before, typed, after) = (seen.clone(), seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |_| {
+                let limit = navml::history::shared().borrow().limit;
+                before.lock().unwrap().push(limit.to_string());
+            }),
+            run_command(InterfaceSetup),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = tree.get::<InterfaceDialog>(modal_id(context)).unwrap();
+                let size = tree.get::<MaskedField>(dialog.history_size).unwrap().value;
+                typed.lock().unwrap().push(size.get());
+                size.set("007".to_string());
+            }),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+            Action::call(move |_| {
+                let limit = navml::history::shared().borrow().limit;
+                after.lock().unwrap().push(limit.to_string());
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["50", "050", "7"]);
+    assert_eq!(settings::shared().interface.history_size.get(), 7);
+    assert!(
+        fs::read_to_string(config_path())
+            .unwrap()
+            .contains("history_size = 7")
+    );
+}
+
+/// Interface Setup with `typed` in *History size*, OK'd: the size it leaves.
+fn history_size_after(typed: &'static str) -> i32 {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let mut app = navigator_in(temporary.path());
+    run_app(
+        &mut app,
+        vec![
+            run_command(InterfaceSetup),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = tree.get::<InterfaceDialog>(modal_id(context)).unwrap();
+                let size = tree.get::<MaskedField>(dialog.history_size).unwrap().value;
+                size.set(typed.to_string());
+            }),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    settings::shared().interface.history_size.get()
+}
+
+#[test]
+fn a_history_size_of_nought_keeps_one_and_nothing_typed_keeps_the_old() {
+    // Beyond Python's tests: mutations showed both floors uncaught.
+    assert_eq!(history_size_after("000"), 1);
+    // The thread's settings, as the first left them.
+    settings::shared().interface.history_size.set(12);
+    assert_eq!(history_size_after(""), 12);
+    assert_eq!(crate::models::file_record::history_limit(0), 1);
+    assert_eq!(crate::models::file_record::history_limit(-3), 1);
+    assert_eq!(crate::models::file_record::history_limit(7), 7);
+}
+
+#[test]
 fn cancel_changes_nothing() {
     let temporary = TempDir::new().unwrap();
     let _config = config_in(temporary.path());
