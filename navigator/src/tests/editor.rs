@@ -853,3 +853,75 @@ fn one_undo_takes_back_a_run_of_unindents() {
     run_app(&mut app, actions).unwrap();
     assert_eq!(seen.lock().unwrap()[0], original.as_bytes());
 }
+
+// -- Line divisor -----------------------------------------------------------------
+
+/// A bare editor on `path`, opened with `new`: the newline its text took.
+fn opened_newline(path: &Path, new: bool) -> Ending {
+    let mut tree = navkit::Tree::new();
+    let id = FileEditor::insert(&mut tree, navkit::Frame::default());
+    let editor = tree.get::<FileEditor>(id).unwrap();
+    editor.open(path, new).unwrap();
+    editor.newline()
+}
+
+#[test]
+fn a_new_file_breaks_lines_as_line_divisor_says() {
+    let directory = TempDir::new().unwrap();
+    for (divisor, newline) in [
+        ("lf", Ending::LineFeed),
+        ("crlf", Ending::CarriageReturnLineFeed),
+        ("cr", Ending::CarriageReturn),
+    ] {
+        crate::settings::shared()
+            .editor
+            .line_divisor
+            .set(divisor.to_string());
+        let path = directory.path().join("new.txt");
+        assert_eq!(opened_newline(&path, true), newline, "{divisor}");
+    }
+}
+
+#[test]
+fn enter_in_an_empty_file_types_the_line_divisor() {
+    crate::settings::shared()
+        .editor
+        .line_divisor
+        .set("crlf".to_string());
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(typed("a"));
+    actions.push(press("enter"));
+    actions.extend(typed("b"));
+    actions.push(record(&seen, |context| editor(&context.tree).encode()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], b"a\r\nb");
+}
+
+#[test]
+fn a_file_with_breaks_keeps_its_own() {
+    crate::settings::shared()
+        .editor
+        .line_divisor
+        .set("crlf".to_string());
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("unix.txt");
+    fs::write(&path, b"one\ntwo\n").unwrap();
+    assert_eq!(opened_newline(&path, false), Ending::LineFeed);
+}
+
+// Beyond Python's: a single line with no break is a text with none yet too.
+#[test]
+fn a_single_line_takes_the_line_divisor() {
+    crate::settings::shared()
+        .editor
+        .line_divisor
+        .set("cr".to_string());
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("one.txt");
+    fs::write(&path, b"one line").unwrap();
+    assert_eq!(opened_newline(&path, false), Ending::CarriageReturn);
+}

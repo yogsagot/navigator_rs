@@ -686,8 +686,8 @@ section! {
         right_margin: i32 = 78, "Right margin", honoured = false;
         paragraph: i32 = 5, "Paragraph indent", honoured = false;
         /// DN's default was CR+LF; on POSIX a new line is LF.
-        line_divisor: String = "lf", "Line ending of a new file",
-            choices = EditorDefaultsData::LINE_DIVISORS, honoured = false;
+        line_divisor: String = "lf", "Line ending of a file with none yet, a new one",
+            choices = EditorDefaultsData::LINE_DIVISORS;
         tab_size: i32 = 8, "Tab size";
     }
 }

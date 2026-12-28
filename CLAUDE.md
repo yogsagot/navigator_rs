@@ -1504,6 +1504,12 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   half of the blank check (`before` is then the whole line), `keep`'s `<=` (one blank more deleted, one space more
   padded), and the move-only branch's `<=` (an empty delete records nothing; only the seal differs). The pty driver's
   `unindent` mode types an indented run in `one.txt`, unindents twice and undoes.
+- Line divisor option (Python's `1f96aa60e`): Editor's *Line divisor* is honoured: a text with no line break yet
+  (a new file, an empty one, a single line) takes the terminator it names (`editor::document::NEWLINES`, read with
+  `newline_named`), set by `FileEditor::open` as the document's `newline`; a file with breaks keeps its most common
+  one. `FileEditor::newline` reads it, for the tests. One test beyond Python's: a single line without a break takes
+  the setting. The pty driver's `divisor` mode presets CR+LF, adds a line to `one.txt`, saves, shows it with `od -c`
+  and puts the fixture back.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1515,7 +1521,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `6296d29a1` "Backspace unindent". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `1f96aa60e` "Line divisor option". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1526,7 +1532,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `1f96aa60e` "Line divisor option". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `7da73addf` "Shift+F4 new file". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

@@ -42,7 +42,9 @@ use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
 
 use crate::editor::buffer::{EditBuffer, Merge};
 use crate::editor::columns;
-use crate::editor::document::{Code, Document, Pos, Text, text, with_breaks};
+use crate::editor::document::{
+    Code, DEFAULT_NEWLINE, Document, Ending, Pos, Text, newline_named, text, with_breaks,
+};
 use crate::editor::save::write_file;
 use crate::widgets::editor::commands::{
     DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, InsertLine,
@@ -177,13 +179,26 @@ impl FileEditor {
     /// Edit `path` from its start, or say why it cannot be read.
     ///
     /// With `new`, a file that does not exist is an empty text that saving
-    /// will create -- Shift+F4's *Edit new file*.
+    /// will create -- Shift+F4's *Edit new file*. A text with no line break
+    /// to follow, new or not, breaks lines as the Editor setup's *Line
+    /// divisor* says.
     pub fn open(&self, path: &Path, new: bool) -> io::Result<()> {
-        let document = match Document::load(path) {
+        let mut document = match Document::load(path) {
             Ok(document) => document,
             Err(error) if new && error.kind() == io::ErrorKind::NotFound => Document::default(),
             Err(error) => return Err(error),
         };
+        if document
+            .endings
+            .iter()
+            .all(|&ending| ending == Ending::Nothing)
+        {
+            let divisor = crate::settings::shared()
+                .editor
+                .line_divisor
+                .get_untracked();
+            document.newline = newline_named(&divisor).unwrap_or(DEFAULT_NEWLINE);
+        }
         *self.buffer.borrow_mut() = EditBuffer::new(document);
         self.path.set(Some(path.to_path_buf()));
         for cell in [self.line, self.col, self.top, self.left] {
@@ -203,6 +218,12 @@ impl FileEditor {
         self.buffer.borrow_mut().mark_saved();
         self.bump();
         Ok(())
+    }
+
+    /// The line break the document types for Enter.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn newline(&self) -> Ending {
+        self.buffer.borrow().document.newline
     }
 
     /// The document's bytes as they stand: what saving would write.

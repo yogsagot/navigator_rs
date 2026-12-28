@@ -143,8 +143,23 @@ impl Ending {
     }
 }
 
-/// What a new file's line breaks are.
+/// What a new file's line breaks are, unless the editor is told otherwise.
 pub const DEFAULT_NEWLINE: Ending = Ending::LineFeed;
+
+/// The Editor setup's *Line divisor* choices, as the terminators they name.
+pub const NEWLINES: &[(&str, Ending)] = &[
+    ("lf", Ending::LineFeed),
+    ("crlf", Ending::CarriageReturnLineFeed),
+    ("cr", Ending::CarriageReturn),
+];
+
+/// The terminator a *Line divisor* choice names, if it is one of [`NEWLINES`].
+pub fn newline_named(name: &str) -> Option<Ending> {
+    NEWLINES
+        .iter()
+        .find(|(choice, _)| *choice == name)
+        .map(|&(_, ending)| ending)
+}
 
 /// A place in the text: a line, and an index into its [`Code`]s.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
