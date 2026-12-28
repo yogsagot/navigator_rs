@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use navkit::capabilities::{TerminalInfo, VGA_PALETTE};
 use navkit::glyphs::tier_named;
+use navkit::process::MARKER;
 use navkit::stylesheet::{Stylesheet, StylesheetError};
 use navkit::terminal::{Terminal, is_a_tty};
 use std::any::Any;
@@ -581,7 +582,26 @@ fn load_settings(path: Option<&Path>) -> Vec<String> {
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let arguments = match parse_arguments(&arguments) {
+    run(&arguments, inside_navigator())
+}
+
+/// Whether this process is a child of a running Navigator's console: every
+/// program the console starts carries [`MARKER`] (Python's
+/// `os.environ.get(MARKER)`, so an empty value does not count).
+fn inside_navigator() -> bool {
+    is_marked(std::env::var_os(MARKER).as_deref())
+}
+
+/// Whether [`MARKER`]'s value, if any, says Navigator is running: an empty
+/// one does not, so `NAVIGATOR= nav` still starts.
+fn is_marked(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
+/// What `nav` does with its command line; `inside` is [`inside_navigator`],
+/// a parameter so a test need not set the process's environment.
+fn run(arguments: &[String], inside: bool) -> ExitCode {
+    let arguments = match parse_arguments(arguments) {
         Ok(arguments) => arguments,
         Err(message) => return usage_error(&message),
     };
@@ -597,6 +617,18 @@ fn main() -> ExitCode {
     if arguments.list_themes {
         println!("{}", theme_names().join("\n"));
         return ExitCode::SUCCESS;
+    }
+    // Every program the console starts carries MARKER, so finding it means
+    // this is a command typed inside a running Navigator; another terminal
+    // never has it, which keeps this per session rather than a lock.  A
+    // departure: DN's loader numbered nested copies (DNNumber) and let them
+    // run, but here one would only draw itself inside the other's console.
+    // `NAVIGATOR= nav` still forces it.
+    if inside {
+        eprintln!(
+            "nav: Navigator is already running in this terminal; press Ctrl+O to return to it"
+        );
+        return ExitCode::FAILURE;
     }
     for complaint in load_settings(arguments.config.as_deref()) {
         eprintln!("nav: {complaint}");

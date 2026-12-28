@@ -1322,6 +1322,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   ignored, as a choice is matched -- so an older `navigator.ini`'s `sort_by = group` and `left_panel = drive` load
   as `type` and `files` without a warning and are written back new. Not shown in `FieldInfo`, as Python's comment
   does not list them. The pty driver's `aliases` mode starts from such a file and saves New Manager defaults.
+- Already running (Python's `f500f2031`): `nav` refuses to start under navkit's `process::MARKER` (`NAVIGATOR`,
+  which the console sets on every child), after `--version`, `--help` and `--list-themes` and before the settings
+  are loaded: *Navigator is already running in this terminal; press Ctrl+O to return to it*, exit 1. An empty
+  value does not count (`is_marked`), so `NAVIGATOR= nav` forces it. `main` now only reads the process and calls
+  **`run(arguments, inside)`**, so the test passes `inside` rather than setting the environment, and shows nothing
+  started by the settings file not being written; Python's conftest fixture that clears the marker has no
+  counterpart, since no Rust test reads it. One test beyond Python's: the empty marker. A mutant that drops the
+  refusal hangs the test (Navigator starts with no terminal), so kill its test process to count it caught.
+  Checked on the real binaries: both print the same line and exit 1, and both list eleven themes.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1333,7 +1342,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `6ef09beb1` "navigator.ini loads without a warning.". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `f500f2031` "nav already running check". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1344,7 +1353,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `f500f2031` "nav already running check".
+Next: `301ea04a8` "SQLite database integration, model, query and history".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

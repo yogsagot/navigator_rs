@@ -294,6 +294,34 @@ fn check_boxes_map_to_fields_in_the_dialogs_order() {
 
 // -- the command line over the file ---------------------------------------------
 
+/// Python's test replaces `Navigator` with a refusal; here what shows that
+/// nothing was started is the settings file, which a start writes when it is
+/// missing.
+#[test]
+fn nav_refuses_to_start_inside_navigator() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let directory = temporary.path().display().to_string();
+    assert_eq!(
+        crate::run(&[directory], true),
+        std::process::ExitCode::FAILURE
+    );
+    assert!(!config_path().exists());
+    assert_eq!(
+        crate::run(&["--list-themes".to_string()], true),
+        std::process::ExitCode::SUCCESS
+    );
+}
+
+/// Beyond Python's: an empty marker is no marker, so `NAVIGATOR= nav`
+/// still starts.
+#[test]
+fn an_empty_marker_does_not_count() {
+    assert!(crate::is_marked(Some(OsStr::new("1"))));
+    assert!(!crate::is_marked(Some(OsStr::new(""))));
+    assert!(!crate::is_marked(None));
+}
+
 #[test]
 fn a_flag_wins_over_the_file_and_is_not_written_back() {
     let temporary = TempDir::new().unwrap();
