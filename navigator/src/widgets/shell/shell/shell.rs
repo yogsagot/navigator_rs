@@ -26,19 +26,30 @@ use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
 use crate::scheme::default_scheme;
+use crate::settings::Changes;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::editor::edit_window::FileSaved;
 use crate::widgets::manager::commands::ToggleMark;
 use crate::widgets::manager::commands::{HideLeft, HideRight};
 use crate::widgets::manager::manager::Manager;
-use crate::widgets::manager::manager::manager::Side;
+use crate::widgets::manager::manager::manager::{RunExternal, Side};
+use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::manager::panel::{DirEntry, ExecuteFile, Panel};
+use crate::widgets::setup::confirmations_dialog::ConfirmationsDialog;
+use crate::widgets::setup::editor_defaults_dialog::EditorDefaultsDialog;
+use crate::widgets::setup::fm_defaults_dialog::FMDefaultsDialog;
+use crate::widgets::setup::fm_setup_dialog::FMSetupDialog;
+use crate::widgets::setup::interface_dialog::InterfaceDialog;
+use crate::widgets::setup::startup_dialog::StartupDialog;
+use crate::widgets::setup::system_setup_dialog::SystemSetupDialog;
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::command_line::command_line::HISTORY_ID;
 use crate::widgets::shell::commands::{
-    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, InsertName,
-    InsertPath, NewManager, OpenTreeWindow, ToggleMarkBySpace,
+    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, EditorDefaults,
+    ExecuteCommandLine, FileManagerDefaults, FileManagerSetup, InsertName, InsertPath,
+    InterfaceSetup, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup,
+    ToggleMarkBySpace,
 };
 use crate::widgets::shell::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::shell::console::Console;
@@ -185,6 +196,16 @@ impl Shell {
                 (shell.command_prompt(tree), shell.command_prompt_cells(tree))
             });
             let caret = line_widget.caret();
+            // Options > Configuration > Interface: `ouiClock` and
+            // `ouiHideStatus`.  Bound here rather than in the markup, as
+            // Python's are: the lines read only the settings.
+            let interface = crate::settings::shared().interface;
+            tree.geometry(markup.clock)
+                .visible
+                .bind(move || interface.clock.get());
+            tree.geometry(markup.keybar)
+                .visible
+                .bind(move || !interface.hide_status_line.get());
             let busy = tree.get::<Console>(console).expect("a Console").busy;
             Shell {
                 line: tree.geometry(line),
@@ -848,6 +869,50 @@ impl Shell {
 
 /// Ctrl+O's flip, on the cells it needs rather than on the shell, which may
 /// be lifted out of the tree while its own handler calls it.
+/// Run a setup dialog, then apply what it accepted and save it.
+///
+/// DN's `ExecResource` and `cmUpdateConfig` in one: the values are assigned
+/// to [`crate::settings::shared`], whose bindings repaint whatever shows
+/// them, and each section is written back to `navigator.ini` -- that section
+/// alone, over whatever the file holds now.  A file that cannot be written is
+/// said so, and the values stay applied for this session.
+async fn setup_dialog(waker: navkit::application::Waker, make: fn(&mut Tree, Frame) -> WidgetId) {
+    let Ok(answer) = Dialog::execute(&waker, move |tree| make(tree, Frame::default())).await else {
+        return;
+    };
+    let Some(changes) = answer.get::<Changes>().cloned() else {
+        return;
+    };
+    let names: Vec<&'static str> = changes.iter().map(|(name, _)| *name).collect();
+    let applied = waker
+        .ask(move |_| {
+            let settings = crate::settings::shared();
+            for (name, values) in &changes {
+                settings.section(name).update(values);
+            }
+        })
+        .await;
+    if applied.is_none() {
+        return;
+    }
+    let settings = crate::settings::shared();
+    let saved = names
+        .iter()
+        .try_for_each(|name| settings.save(None, Some(name)).map(|_| ()));
+    if let Err(error) = saved {
+        let prompt = format!("Cannot save the settings: {}", error_text(&error));
+        let _ = Dialog::execute(&waker, move |tree| {
+            let id = Dialog::insert(tree, Frame::default());
+            let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+            dialog.modal().title.set("Error".to_string());
+            dialog.prompt.set(prompt);
+            dialog.buttons.set("ok".to_string());
+            id
+        })
+        .await;
+    }
+}
+
 fn toggle(tree: &mut Tree, console: WidgetId, desktop: WidgetId, console_visible: Reactive<bool>) {
     let Some(active_window) = tree.get::<Desktop>(desktop).map(|on| on.active_window) else {
         return;
@@ -1100,6 +1165,13 @@ impl Widget for Shell {
             EventType::of::<HideLeft>(),
             EventType::of::<HideRight>(),
             EventType::of::<About>(),
+            EventType::of::<SystemSetup>(),
+            EventType::of::<StartupSetup>(),
+            EventType::of::<InterfaceSetup>(),
+            EventType::of::<SetupConfirmation>(),
+            EventType::of::<EditorDefaults>(),
+            EventType::of::<FileManagerSetup>(),
+            EventType::of::<FileManagerDefaults>(),
             EventType::of::<ExecuteCommandLine>(),
             EventType::of::<CommandLineHome>(),
             EventType::of::<CommandLineEnd>(),
@@ -1219,6 +1291,31 @@ impl Widget for Shell {
             self.open_tree_window(tree);
             return handled(true);
         }
+        // Options: each setup dialog over its section of `navigator.ini`.
+        let setup: Option<fn(&mut Tree, Frame) -> WidgetId> = if event.is::<SystemSetup>() {
+            Some(SystemSetupDialog::insert)
+        } else if event.is::<StartupSetup>() {
+            Some(StartupDialog::insert)
+        } else if event.is::<InterfaceSetup>() {
+            Some(InterfaceDialog::insert)
+        } else if event.is::<SetupConfirmation>() {
+            Some(ConfirmationsDialog::insert)
+        } else if event.is::<EditorDefaults>() {
+            Some(EditorDefaultsDialog::insert)
+        } else if event.is::<FileManagerSetup>() {
+            Some(FMSetupDialog::insert)
+        } else if event.is::<FileManagerDefaults>() {
+            Some(FMDefaultsDialog::insert)
+        } else {
+            None
+        };
+        if let Some(make) = setup {
+            // Started, not awaited: a handler never waits on a dialog.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(setup_dialog(waker, make));
+            }
+            return handled(true);
+        }
         if event.downcast_ref::<About>().is_some() {
             // Started, not awaited: a handler never waits on a dialog.
             if let Some(waker) = tree.waker() {
@@ -1269,6 +1366,10 @@ impl Widget for Shell {
         }
         if let Some(execute) = event.downcast_ref::<ExecuteFile>() {
             self.execute_file(tree, execute);
+            return handled(true);
+        }
+        if let Some(external) = event.downcast_ref::<RunExternal>() {
+            self.run_command(tree, &external.command);
             return handled(true);
         }
         if let Some(saved) = event.downcast_ref::<FileSaved>() {

@@ -1,0 +1,19 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+
+#: Options > Configuration > Interface: DOS Navigator's `dlgInterfaceSetup`.
+#:
+#: The resource's twelve boxes in its two columns of six, at its width; Help
+#: is left out, having nothing to show yet.
+InterfaceDialog(Dialog):
+    modal_width: 60
+    modal_height: 12
+    title: "Interface Setup"
+
+    CheckBoxes:
+        id: options
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 6
+        items: vec!["~C~lock".to_string(), "Hide ~m~enu bar".to_string(), "Hide ~s~tatus line".to_string(), "ESC for ~u~ser screen".to_string(), "Hide Command ~L~ine".to_string(), "~A~uto hide Command Line".to_string(), "~B~lock Insert Cursor".to_string(), "Store edi~t~or position".to_string(), "Store vie~w~er position".to_string(), "Track ~e~diting history".to_string(), "Track ~v~iewing history".to_string(), "Track ~d~irectories".to_string()]

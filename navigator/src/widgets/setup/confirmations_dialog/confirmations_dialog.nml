@@ -1,0 +1,20 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+
+#: Options > Configuration > Confirmations: DOS Navigator's `dlgConfirmations`.
+#:
+#: The resource's one column of boxes, less *Close CD player*, which has no
+#: drive to close here.  Four columns wider than DN's 36, for this library's
+#: eleven-column buttons; Help is left out, having nothing to show yet.
+ConfirmationsDialog(Dialog):
+    modal_width: 40
+    modal_height: 13
+    title: "Confirmations"
+
+    CheckBoxes:
+        id: options
+        x: 3
+        y: 1
+        width: (parent.width - 6).max(0)
+        height: 7
+        items: vec!["Erase ~s~ingle file".to_string(), "Erase ~m~ultiple files".to_string(), "Erase ~n~on-empty sub-dir".to_string(), "Erase ~r~ead-only files".to_string(), "~C~reate non-existing dir".to_string(), "Drag~-~and~-~drop operations".to_string(), "E~x~it confirmation".to_string()]

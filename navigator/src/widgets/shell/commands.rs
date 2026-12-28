@@ -2,8 +2,8 @@
 //!
 //! Python's `navigator/widgets/shell/commands.py`.  The command line's own --
 //! run, complete, Home and End, the name typed onto it -- and the screen-wide
-//! ones: About, a new file manager, the tree window, and Space's tag, which
-//! is the command line's rule.  See [`crate::commands`] for where the rest
+//! ones: About, a new file manager, the tree window, Space's tag, which is
+//! the command line's rule, and the Options setup dialogs.  See [`crate::commands`] for where the rest
 //! live.
 
 use crate::commands::commands;
@@ -66,4 +66,34 @@ commands! {
     /// because that condition is the command line's, and `Shell` -- which
     /// owns the line -- is what handles it.
     ToggleMarkBySpace => "";
+}
+
+// -- Options > Configuration and Options > File Manager ------------------------
+//
+// Each opens one setup dialog over a section of `navigator.ini`
+// (`crate::settings`) and saves that section when it is accepted.
+
+commands! {
+    /// Options > Configuration > System Setup: DOS Navigator's
+    /// `cmSystemSetup`.
+    SystemSetup => "System Setup";
+    /// Options > Configuration > Startup: DOS Navigator's `cmStartup`.
+    StartupSetup => "Startup";
+    /// Options > Configuration > Interface: DOS Navigator's
+    /// `cmInterfaceSetup`.
+    InterfaceSetup => "Interface";
+    /// Options > Configuration > Confirmations: DOS Navigator's
+    /// `cmSetupConfirmation`.
+    SetupConfirmation => "Confirmations";
+    /// Options > Configuration > Editor/Viewer: DOS Navigator's
+    /// `cmEditorDefaults`.
+    EditorDefaults => "Editor/Viewer";
+    /// Options > File Manager > Setup: DOS Navigator's `cmFMSetup`.
+    ///
+    /// Spelled out, as Python's is, whose handler name `FMSetup` would turn
+    /// into `on_f_m_setup`.
+    FileManagerSetup => "File Manager Setup";
+    /// Options > File Manager > New Manager defaults: DOS Navigator's
+    /// `cmFMDefaults`.
+    FileManagerDefaults => "Panel Defaults";
 }

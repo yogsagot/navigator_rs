@@ -1,0 +1,65 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::label::Label;
+use navml::widgets::dialog::radio_buttons::RadioButtons;
+
+#: Options > File Manager > New Manager defaults: DOS Navigator's `dlgFMDefaults`.
+#:
+#: The resource whole: *Sort by* in three columns of two, *Display* in two
+#: of four, and what the left panel of a new file manager is.  Four columns
+#: wider than DN's 48; Help is left out, having nothing to show yet.
+FMDefaultsDialog(Dialog):
+    modal_width: 52
+    modal_height: 18
+    title: "Panel Defaults"
+
+    Label:
+        id: sort_caption
+        x: 2
+        y: 1
+        width: 12
+        height: 1
+        text: "Sort by"
+        link: Some(sort_by)
+
+    RadioButtons:
+        id: sort_by
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 2
+        items: vec!["~N~ame".to_string(), "~E~xtension".to_string(), "~S~ize".to_string(), "~T~ime".to_string(), "~G~roup".to_string(), "~U~nsorted".to_string()]
+
+    Label:
+        id: display_caption
+        x: 2
+        y: 5
+        width: 12
+        height: 1
+        text: "Display"
+        link: Some(display)
+
+    CheckBoxes:
+        id: display
+        x: 2
+        y: 6
+        width: (parent.width - 4).max(0)
+        height: 4
+        items: vec!["Director~y~ length".to_string(), "~C~urrent file".to_string(), "Se~l~ected files".to_string(), "T~o~tals".to_string(), "~F~ree space".to_string(), "Files ~h~ighlight".to_string(), "E~x~ecutable first".to_string(), "~A~rchives first".to_string()]
+
+    Label:
+        id: left_caption
+        x: 2
+        y: 11
+        width: 40
+        height: 1
+        text: "Left panel in new Manager will be..."
+        link: Some(left_panel)
+
+    RadioButtons:
+        id: left_panel
+        x: 2
+        y: 12
+        width: (parent.width - 4).max(0)
+        height: 1
+        items: vec!["~D~rive".to_string(), "~I~nfo".to_string(), "T~r~ee".to_string(), "A~b~sent".to_string()]

@@ -812,7 +812,11 @@ impl Panel {
             title_margin: Reactive::new(0).named("Panel.title_margin"),
             name_width,
             view_mode,
-            show_hidden: Reactive::new(true).named("Panel.show_hidden"),
+            // Seeded, not bound: Ctrl+H toggles it per panel.
+            show_hidden: Reactive::new(
+                crate::settings::shared().system.show_hidden.get_untracked(),
+            )
+            .named("Panel.show_hidden"),
             gutter_width,
             detail_columns: detail,
             list_columns: listed,

@@ -1,0 +1,51 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+
+#: Options > Configuration > System Setup: DOS Navigator's `dlgSystemSetup`.
+#:
+#: The resource's *Options* and *Temporary directory*, less what only meant
+#: something on DOS -- *Disable XMS/EMS usage*, *OS-dependent Disk Access*,
+#: *Clear read-only from CD*, the two video modes and the per-drive list --
+#: so it is eight rows shorter.  Help is left out, having nothing to show yet.
+SystemSetupDialog(Dialog):
+    modal_width: 60
+    modal_height: 14
+    title: "System Setup"
+
+    Label:
+        id: options_caption
+        x: 3
+        y: 1
+        width: 12
+        height: 1
+        text: "~O~ptions"
+        link: Some(options)
+
+    CheckBoxes:
+        id: options
+        x: 3
+        y: 2
+        width: (parent.width - 6).max(0)
+        height: 4
+        items: vec!["Internal ~e~ditor".to_string(), "Internal ~v~iewer".to_string(), "~U~se system clipboard".to_string(), "~S~how hidden files".to_string(), "\"~F~ast\" command execution".to_string(), "Advanced copy".to_string(), "Flush disk buffers".to_string()]
+
+    #: Linked to the field's line by the hand-written half, which can reach
+    #: the field's own child.
+    Label:
+        id: temp_caption
+        x: 3
+        y: 7
+        width: 24
+        height: 1
+        text: "~T~emporary directory"
+
+    Field:
+        id: temp_dir
+        x: 3
+        y: 8
+        width: (parent.width - 6).max(0)
+        height: 1
+        label_text: ""
+        label_width: 0

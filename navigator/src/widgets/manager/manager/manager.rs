@@ -32,6 +32,8 @@ use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Rep
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
 use crate::filelink::{self, LinkRequest};
 use crate::job::Job;
+use crate::settings;
+use crate::subshell::shell_quote;
 use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
 use crate::widgets::file_ops::copy_dialog::CopyDialog;
@@ -82,6 +84,18 @@ pub use manager_nml::{ManagerEvents, ManagerMarkup};
 
 /// A panel's `path` and `selected`, as `Copy` handles.
 type PanelCells = (Reactive<PathBuf>, Computed<Option<Item>>);
+
+/// Run a command line as though it had been typed: F3 and F4 with the
+/// internal viewer or editor turned off.
+///
+/// Raised by the manager, which knows the file and not the shell, and taken
+/// by whoever runs commands -- `Shell`, in Navigator -- as `ExecuteFile` is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunExternal {
+    pub command: String,
+}
+
+impl CustomEvent for RunExternal {}
 
 /// One of the file manager's two sides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,14 +455,31 @@ impl Manager {
             self.toggle_quick_view(tree);
         } else if event.downcast_ref::<HideInactive>().is_some() {
             self.toggle_inactive_side(tree);
-        } else if event.downcast_ref::<View>().is_some()
-            || event.downcast_ref::<ViewAsText>().is_some()
-        {
+        } else if event.downcast_ref::<View>().is_some() {
+            // F3: or `$PAGER` on the console, with *Internal viewer* off in
+            // System Setup; and in hex from the start with the viewer's *Hex
+            // mode* on.
+            let settings = settings::shared();
+            if !settings.system.internal_viewer.get_untracked() {
+                self.run_external(id, tree, "PAGER", "less");
+            } else if settings.viewer.hex_mode.get_untracked() {
+                self.view(id, tree, ViewMode::Hex);
+            } else {
+                self.view(id, tree, ViewMode::Text);
+            }
+        } else if event.downcast_ref::<ViewAsText>().is_some() {
             self.view(id, tree, ViewMode::Text);
         } else if event.downcast_ref::<ViewAsHex>().is_some() {
             self.view(id, tree, ViewMode::Hex);
         } else if event.downcast_ref::<Edit>().is_some() {
-            self.edit(id, tree);
+            // F4: or `$EDITOR` on the console, with *Internal editor* off in
+            // System Setup -- where DN ran the editor its Options > Editors
+            // named.
+            if settings::shared().system.internal_editor.get_untracked() {
+                self.edit(id, tree);
+            } else {
+                self.run_external(id, tree, "EDITOR", "vi");
+            }
         } else if event.downcast_ref::<ChangeDirectory>().is_some() {
             // Started, not awaited, for the reason `MakeDirectory` gives.
             if let Some(waker) = tree.waker() {
@@ -955,6 +986,26 @@ impl Manager {
     /// A directory and `..` are passed over, as DN's `cmEditFile` passed
     /// them; a file that will not open is said so.  Started, not awaited, for
     /// that dialog's sake.
+    /// Run the program `$variable` names (or `fallback`) on the selected
+    /// file, as though it had been typed on the command line: on the console
+    /// with the keyboard, and the panels look again when it is done.
+    fn run_external(&self, id: WidgetId, tree: &mut Tree, variable: &str, fallback: &str) {
+        let Some((directory, entry)) = self.active_entry() else {
+            return;
+        };
+        if entry.is_dir {
+            return;
+        }
+        let program = std::env::var(variable).unwrap_or_default();
+        let program = match program.trim() {
+            "" => fallback.to_string(),
+            program => program.to_string(),
+        };
+        let path = directory.join(&entry.name);
+        let command = format!("{program} {}", shell_quote(&path.to_string_lossy()));
+        tree.emit_soon(id, RunExternal { command });
+    }
+
     fn edit(&self, id: WidgetId, tree: &mut Tree) {
         let Some((directory, entry)) = self.active_entry() else {
             return;
@@ -1480,8 +1531,12 @@ async fn answer_copy_question(waker: &Waker, question: &Question) -> Reply {
                 None => Reply::Stop,
             }
         }
-        // DN's `dlQueryCreateDir`.
+        // DN's `dlQueryCreateDir`, asked only with *Create non-existing
+        // dir* ticked in Confirmations (`cfCreateSubdir`).
         Question::CreateDirectory { path } => {
+            if !settings::shared().confirmations.create_dir.get_untracked() {
+                return yes(true);
+            }
             let prompt = format!(
                 "Would you like to create directory {}?",
                 escape_caption(&path.display().to_string())
@@ -1546,15 +1601,33 @@ pub async fn delete_files(waker: Waker, delete: DeleteFiles) {
         entries,
         here,
     } = delete;
-    let Ok(answer) = Dialog::execute(&waker, move |tree| {
-        DeleteDialog::insert_for(tree, Frame::default(), &entries, &here)
-    })
-    .await
-    else {
-        return;
+    // *Erase single file* and *Erase multiple files* in Confirmations
+    // (`cfSingleErase`, `cfMultiErase`): unticked, there is no dialog, and so
+    // no *Recursive delete* either -- a non-empty directory is then asked
+    // about below, if that is ticked.
+    let confirms = settings::shared().confirmations;
+    let asks = if entries.len() == 1 {
+        confirms.erase_single.get_untracked()
+    } else {
+        confirms.erase_multiple.get_untracked()
     };
-    let Some(request) = answer.get::<EraseRequest>().cloned() else {
-        return;
+    let request = if asks {
+        let Ok(answer) = Dialog::execute(&waker, move |tree| {
+            DeleteDialog::insert_for(tree, Frame::default(), &entries, &here)
+        })
+        .await
+        else {
+            return;
+        };
+        let Some(request) = answer.get::<EraseRequest>().cloned() else {
+            return;
+        };
+        request
+    } else {
+        EraseRequest {
+            sources: entries.iter().map(|entry| here.join(&entry.name)).collect(),
+            recursive: false,
+        }
     };
     let job = EraseJob::new();
     let _stop = StopOnDrop((*job).clone());
@@ -1577,6 +1650,19 @@ pub async fn delete_files(waker: Waker, delete: DeleteFiles) {
 
 /// Put one of the eraser's questions to the user, and answer as it expects.
 async fn answer_erase_question(waker: &Waker, question: &EraseQuestion) -> EraseReply {
+    // *Erase non-empty sub-dir* and *Erase read-only files* in Confirmations
+    // (`cfEraseSubdir`, `cfEraseReadonly`): unticked, the answer is Yes
+    // without asking.
+    let confirms = settings::shared().confirmations;
+    match question {
+        EraseQuestion::NotEmpty { .. } if !confirms.erase_non_empty_dir.get_untracked() => {
+            return EraseReply::Yes;
+        }
+        EraseQuestion::ReadOnly { .. } if !confirms.erase_read_only.get_untracked() => {
+            return EraseReply::Yes;
+        }
+        _ => {}
+    }
     match question {
         EraseQuestion::Failure { message, .. } => {
             if ask_skip(waker, message).await {
@@ -1730,7 +1816,9 @@ async fn link_each(
             "Would you like to create directory {}?",
             escape_caption(&destination.directory.display().to_string())
         );
-        if !ask_yes_no(waker, prompt, "Confirm").await {
+        if settings::shared().confirmations.create_dir.get_untracked()
+            && !ask_yes_no(waker, prompt, "Confirm").await
+        {
             return linked;
         }
         if let Err(error) = std::fs::create_dir_all(&destination.directory) {

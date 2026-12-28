@@ -88,6 +88,9 @@ impl FileWindow {
         // Seeded, never bound: the viewer navigates both.
         viewer.show(source);
         viewer.mode.set(mode);
+        viewer
+            .wrap
+            .set(crate::settings::shared().viewer.wrap_lines.get_untracked());
         if mode == ViewMode::Hex {
             viewer.cursor.set(0);
         }

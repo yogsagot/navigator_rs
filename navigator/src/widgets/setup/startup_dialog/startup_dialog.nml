@@ -1,0 +1,64 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::label::Label;
+
+#: Options > Configuration > Startup: DOS Navigator's `dlgStartupSetup`.
+#:
+#: The resource's three groups, less what only meant something on DOS --
+#: *Restore screen mode*, the two overlay boxes, *Force* and *Restore VGA
+#: palette*, *DOS Idle (Int28)* and the overlay buffer's size.
+StartupDialog(Dialog):
+    modal_width: 60
+    modal_height: 15
+    title: "Startup"
+
+    Label:
+        id: startup_caption
+        x: 2
+        y: 1
+        width: 20
+        height: 1
+        text: "Startup options"
+        link: Some(startup)
+
+    CheckBoxes:
+        id: startup
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        items: vec!["Auto run ~U~ser Menu".to_string(), "Clear ~H~istory".to_string()]
+
+    Label:
+        id: shutdown_caption
+        x: 2
+        y: 4
+        width: 20
+        height: 1
+        text: "Shutdown options"
+        link: Some(shutdown)
+
+    CheckBoxes:
+        id: shutdown
+        x: 2
+        y: 5
+        width: (parent.width - 4).max(0)
+        height: 2
+        items: vec!["~I~nactivity hour exit".to_string(), "Autosave ~D~esktop".to_string(), "Enable ~b~linking".to_string(), "~P~reserve directory".to_string()]
+
+    Label:
+        id: timeslicing_caption
+        x: 2
+        y: 8
+        width: 20
+        height: 1
+        text: "Timeslicing options"
+        link: Some(timeslicing)
+
+    CheckBoxes:
+        id: timeslicing
+        x: 2
+        y: 9
+        width: (parent.width - 4).max(0)
+        height: 1
+        items: vec!["~S~leep when inactive".to_string()]

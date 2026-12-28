@@ -109,7 +109,11 @@ impl FileEditor {
         let line = Reactive::new(0).named("FileEditor.line");
         let col = Reactive::new(0).named("FileEditor.col");
         let overwrite = Reactive::new(false).named("FileEditor.overwrite");
-        let vertical_blocks = Reactive::new(false).named("FileEditor.vertical_blocks");
+        // Seeded from Options > Configuration > Editor/Viewer, as DN's
+        // editor took `EditorDefaults` when it opened.
+        let settings = crate::settings::shared();
+        let vertical_blocks = Reactive::new(settings.editor.vertical_blocks.get_untracked())
+            .named("FileEditor.vertical_blocks");
         geometry.add_state("overwrite", overwrite);
         let modified = {
             let buffer = buffer.clone();
@@ -127,7 +131,11 @@ impl FileEditor {
             })
             .named("FileEditor.line_count")
         };
-        let tab_size = columns::TAB;
+        // A tab of nought columns would never stop, which only a hand-edited
+        // file can say: the dialog refuses it.
+        let tab_size = usize::try_from(settings.editor.tab_size.get_untracked())
+            .unwrap_or(columns::TAB)
+            .max(1);
         let info_text = {
             let buffer = buffer.clone();
             Computed::new(move || {

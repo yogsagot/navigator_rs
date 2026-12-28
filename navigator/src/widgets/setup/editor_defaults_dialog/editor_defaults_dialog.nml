@@ -1,0 +1,107 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::label::Label;
+use navml::widgets::dialog::masked_field::MaskedField;
+use navml::widgets::dialog::radio_buttons::RadioButtons;
+
+#: Options > Configuration > Editor/Viewer: DOS Navigator's `dlgEditorDefaults`.
+#:
+#: The resource's two clusters, four numbers and the line divisor, less *Use
+#: EMS memory* and *Use XMS memory*.  The numbers are three-digit masked lines
+#: rather than DN's free input lines, so nothing but a number goes in.  Four
+#: columns wider than DN's 52; Help is left out, having nothing to show yet.
+EditorDefaultsDialog(Dialog):
+    modal_width: 56
+    modal_height: 21
+    title: "Editor/Viewer Defaults"
+
+    Label:
+        id: editor_caption
+        x: 2
+        y: 1
+        width: 16
+        height: 1
+        text: "Editor options"
+        link: Some(editor)
+
+    CheckBoxes:
+        id: editor
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 7
+        items: vec!["~C~reate backup files".to_string(), "~B~ackspace unindents".to_string(), "Au~t~oBrackets".to_string(), "~A~uto indent".to_string(), "A~u~towrap".to_string(), "~J~ustify on wrap".to_string(), "~V~ertical blocks".to_string(), "Opti~m~al fill".to_string(), "~H~ighlight line".to_string(), "H~i~ghlight column".to_string(), "~P~ersistent blocks".to_string(), "~O~verwrite blocks".to_string(), "Lock ~f~ile".to_string()]
+
+    Label:
+        id: viewer_caption
+        x: 2
+        y: 10
+        width: 16
+        height: 1
+        text: "Viewer options"
+        link: Some(viewer)
+
+    CheckBoxes:
+        id: viewer
+        x: 2
+        y: 11
+        width: 20
+        height: 2
+        items: vec!["He~x~ mode".to_string(), "~W~rap lines".to_string()]
+
+    MaskedField:
+        id: left_margin
+        x: 30
+        y: 10
+        width: 20
+        height: 1
+        label_text: "~L~eft margin"
+        label_width: 15
+        mask: "999"
+
+    MaskedField:
+        id: right_margin
+        x: 30
+        y: 11
+        width: 20
+        height: 1
+        label_text: "~R~ight margin"
+        label_width: 15
+        mask: "999"
+
+    MaskedField:
+        id: paragraph
+        x: 30
+        y: 12
+        width: 20
+        height: 1
+        label_text: "Para~g~raph"
+        label_width: 15
+        mask: "999"
+
+    MaskedField:
+        id: tab_size
+        x: 30
+        y: 14
+        width: 20
+        height: 1
+        label_text: "Tab si~z~e"
+        label_width: 15
+        mask: "999"
+
+    Label:
+        id: divisor_caption
+        x: 2
+        y: 14
+        width: 24
+        height: 1
+        text: "Line ~d~ivisor (editor)"
+        link: Some(line_divisor)
+
+    RadioButtons:
+        id: line_divisor
+        x: 2
+        y: 15
+        width: 26
+        height: 1
+        items: vec!["CR+LF".to_string(), "CR".to_string(), "LF".to_string()]

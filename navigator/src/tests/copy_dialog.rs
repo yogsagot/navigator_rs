@@ -578,9 +578,12 @@ fn f5_asks_before_overwriting() {
     assert_eq!(fs::read_to_string(b.join("two.txt")).unwrap(), "two");
 }
 
+/// With *Create non-existing dir* ticked in Confirmations -- not DN's
+/// default.  (The tick is Python's `c37485512`, taken with the setting.)
 #[test]
 fn f5_to_a_missing_directory_asks_yes_or_no_to_create_it() {
     let (_directory, a, b) = two();
+    crate::settings::shared().confirmations.create_dir.set(true);
     let mut app = navigator_on(&a, &b);
     let asked = Arc::new(Mutex::new(Vec::new()));
     let after = Arc::new(Mutex::new(Vec::new()));
@@ -616,6 +619,35 @@ fn f5_to_a_missing_directory_asks_yes_or_no_to_create_it() {
     let (prompt, buttons) = asked[0].clone().unwrap();
     assert!(prompt.starts_with("Would you like to create directory"));
     assert_eq!(buttons, ["~Y~es", "~N~o"]);
+    assert_eq!(*after.lock().unwrap(), [true]);
+    assert_eq!(fs::read_to_string(b.join("new/one.txt")).unwrap(), "one");
+}
+
+/// DN's default `Confirms` leaves `cfCreateSubdir` out.  Python's
+/// `c37485512`, taken with the setting.
+#[test]
+fn f5_to_a_missing_directory_creates_it_unasked_by_default() {
+    let (_directory, a, b) = two();
+    let mut app = navigator_on(&a, &b);
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let target = format!("{}/", b.join("new").display());
+    let actions = vec![
+        cursor_on("one.txt"),
+        KeyEvent::new("f5").into(),
+        Action::call(|_| {}),
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let id = tree.modal().unwrap();
+            let field = tree.get::<CopyDialog>(id).unwrap().target;
+            tree.get::<Field>(field).unwrap().value.set(target);
+        }),
+        KeyEvent::new("enter").into(),
+        Action::call(|_| {}),
+        Action::call(|_| {}),
+        Action::call(|_| {}),
+        record(&after, |context| context.tree.modal().is_none()),
+    ];
+    run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*after.lock().unwrap(), [true]);
     assert_eq!(fs::read_to_string(b.join("new/one.txt")).unwrap(), "one");
 }

@@ -23,7 +23,9 @@ use navkit::{AppContext, Application, Hooks, MouseButton, MouseClickEvent, Tree,
 
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
+use crate::settings::{Settings, config_path};
 use crate::widgets::manager::commands::{HideLeft, HideRight};
+use crate::widgets::manager::manager::manager::ask_yes_no;
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::commands::{
     CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
@@ -96,6 +98,12 @@ impl Navigator {
 /// Ask every window on `desktop` that must, front to back, and leave once
 /// none has said no.
 async fn quit_asking(waker: Waker, desktop: WidgetId) {
+    // `dlQueryExit`, while *Exit confirmation* is ticked (`cfExitConfirm`).
+    if settings::shared().confirmations.exit.get_untracked()
+        && !ask_yes_no(&waker, "Do you wish to quit Navigator?".to_string(), "Exit").await
+    {
+        return;
+    }
     let Some(windows) = waker
         .ask(move |context| Desktop::windows(&context.tree, desktop))
         .await
@@ -221,14 +229,17 @@ impl Hooks for Navigator {
             return true;
         }
         if event.downcast_ref::<Quit>().is_some() {
-            // `cmQuit` went through every window's `Valid` as `cmClose` did,
-            // so one Cancel keeps Navigator running.  Asked from a task, for
-            // the reason every dialog is.
+            // `cmQuit` asked `dlQueryExit` first while *Exit confirmation*
+            // was ticked in Confirmations (`cfExitConfirm`), then went
+            // through every window's `Valid` as `cmClose` did, so one No or
+            // Cancel keeps Navigator running.  Asked from a task, for the
+            // reason every dialog is.
             let desktop = self.shell(&context.tree).desktop;
             let tree = &context.tree;
-            if Desktop::windows(tree, desktop)
-                .into_iter()
-                .any(|window| Window::must_ask(tree, window))
+            if settings::shared().confirmations.exit.get_untracked()
+                || Desktop::windows(tree, desktop)
+                    .into_iter()
+                    .any(|window| Window::must_ask(tree, window))
             {
                 let _ = context.spawn(quit_asking(context.waker(), desktop));
                 return true;
@@ -324,6 +335,7 @@ const USAGE: &str = "\
 usage: nav [-h] [--version] [--theme NAME] [--list-themes]
            [--palette {dos,terminal}] [--glyphs {auto,ascii,unicode,nerd}]
            [--reprogram-palette] [--dim-modal | --no-dim-modal]
+           [--config PATH]
            [left] [right]";
 
 const HELP: &str = "\
@@ -336,23 +348,29 @@ positional arguments:
 options:
   -h, --help     show this help message and exit
   --version      print the version, and which copy of Navigator is running
-  --theme NAME   a colour scheme from navigator/styles/themes (default: default)
+  --theme NAME   a colour scheme from navigator/styles/themes (default: the
+                 settings file's, else default)
   --list-themes  print the theme names and exit
   --palette {dos,terminal}
                  what a colour name in a theme means: the VGA register
                  value DOS Navigator asked for (default), or whatever the
-                 terminal's own scheme paints for it
+                 terminal's own scheme paints for it (default: the settings
+                 file's)
   --glyphs {auto,ascii,unicode,nerd}
                  which characters the terminal's font can draw: `ascii' for
                  plain +-| frames, `unicode' for box drawing, `nerd' to add a
-                 Nerd Font icon beside each name (default: detect)
+                 Nerd Font icon beside each name (default: the settings
+                 file's, else detect)
   --reprogram-palette
                  rewrite the terminal's sixteen colour registers to the DOS
                  palette for as long as Navigator runs -- the only thing
                  that helps on a terminal that names no other colours
   --dim-modal, --no-dim-modal
                  paint what lies behind a dialog faint while the dialog
-                 is open (default: on; experimental)";
+                 is open (default: the settings file's, else on;
+                 experimental)
+  --config PATH  the settings file to read and save (default:
+                 {config})";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -366,8 +384,10 @@ struct Arguments {
     /// `--glyphs`: a `GLYPHS_*` tier, or `None` for `auto`.
     glyphs: Option<u8>,
     reprogram_palette: bool,
-    /// `--dim-modal` / `--no-dim-modal`, or `None` for the default, on.
+    /// `--dim-modal` / `--no-dim-modal`, or `None` for the settings file's.
     is_dim_modal: Option<bool>,
+    /// `--config PATH`: the settings file, or `None` for [`config_path`].
+    config: Option<PathBuf>,
     help: bool,
     version: bool,
 }
@@ -412,6 +432,13 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
             },
             option if option.starts_with("--glyphs=") => {
                 parsed.glyphs = glyphs_choice(&option["--glyphs=".len()..])?;
+            }
+            "--config" => match rest.next() {
+                Some(path) => parsed.config = Some(PathBuf::from(path)),
+                None => return Err("argument --config: expected one argument".to_string()),
+            },
+            option if option.starts_with("--config=") => {
+                parsed.config = Some(PathBuf::from(&option["--config=".len()..]));
             }
             "--theme" => match rest.next() {
                 Some(theme) => parsed.theme = Some(theme.clone()),
@@ -491,6 +518,51 @@ fn version_banner() -> String {
     format!("nav {} from {here}", env!("CARGO_PKG_VERSION"))
 }
 
+/// Whether to dim behind a dialog: the flag, else the settings file's.
+fn dim_modal(arguments: &Arguments, settings: &Settings) -> bool {
+    arguments
+        .is_dim_modal
+        .unwrap_or_else(|| settings.appearance.dim_modal.get())
+}
+
+/// Whether the settings file pins the VGA palette (`palette = dos`); the
+/// environment and the flag are weighed after.
+fn is_dos_palette(settings: &Settings) -> bool {
+    settings.appearance.palette.get() == "dos"
+}
+
+/// Read the settings file into [`settings::shared`], writing the defaults
+/// first if it is missing; what to complain of, a line each.
+///
+/// Here rather than in [`Navigator`], so an application built by a test never
+/// touches the disk.  `main` prints every complaint to stderr before the
+/// screen is taken, and none of them stops Navigator starting: a setting it
+/// cannot read keeps its default, and a file it cannot write is simply not
+/// written.
+fn load_settings(path: Option<&Path>) -> Vec<String> {
+    let settings = settings::shared();
+    let path = path.map_or_else(config_path, Path::to_path_buf);
+    let loaded = (|| -> Result<Vec<String>, String> {
+        if !path.exists() {
+            settings
+                .save(Some(&path), None)
+                .map_err(|error| error.to_string())?;
+        }
+        settings.load(&path).map_err(|error| error.to_string())
+    })();
+    match loaded {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            settings.reset();
+            settings.set_path(Some(path.clone()));
+            vec![format!(
+                "{}: {error}; using the default settings",
+                path.display()
+            )]
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments = match parse_arguments(&arguments) {
@@ -502,16 +574,37 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if arguments.help {
-        println!("{USAGE}\n\n{HELP}");
+        let config = config_path().display().to_string();
+        println!("{USAGE}\n\n{}", HELP.replace("{config}", &config));
         return ExitCode::SUCCESS;
     }
     if arguments.list_themes {
         println!("{}", theme_names().join("\n"));
         return ExitCode::SUCCESS;
     }
-    let scheme = match load_scheme(arguments.theme.as_deref().unwrap_or(DEFAULT_THEME), &[]) {
-        Ok(scheme) => scheme,
-        Err(message) => return usage_error(&message),
+    for complaint in load_settings(arguments.config.as_deref()) {
+        eprintln!("nav: {complaint}");
+    }
+    let settings = settings::shared();
+    // A flag is this session's alone: it wins over the settings file and is
+    // never written back to it.
+    let appearance = settings.appearance;
+    let scheme = match &arguments.theme {
+        Some(theme) => match load_scheme(theme, &[]) {
+            Ok(scheme) => scheme,
+            Err(message) => return usage_error(&message),
+        },
+        None => match load_scheme(&appearance.theme.get(), &[]) {
+            Ok(scheme) => scheme,
+            Err(message) => {
+                let path = settings.path().unwrap_or_default();
+                eprintln!("nav: {}: {message}; using {DEFAULT_THEME}", path.display());
+                match load_scheme(DEFAULT_THEME, &[]) {
+                    Ok(scheme) => scheme,
+                    Err(message) => return usage_error(&message),
+                }
+            }
+        },
     };
 
     let left = match &arguments.left {
@@ -527,9 +620,14 @@ fn main() -> ExitCode {
     // VGA registers alone, so `blue` means the value that adapter held and
     // not whatever this terminal calls blue -- which is why Navigator pins by
     // default where navkit, knowing nothing of DOS, does not.  Precedence runs
-    // flag, then NAVKIT_PALETTE, then that default; `detect` handles the last
-    // two, and an explicit flag is applied over its answer.
-    let mut info = TerminalInfo::detect(is_a_tty(), Some(VGA_PALETTE), None);
+    // flag, then NAVKIT_PALETTE, then the settings file, then that default;
+    // `detect` weighs the environment against the file's answer, and an
+    // explicit flag is applied over what it decides.
+    let mut info = TerminalInfo::detect(
+        is_a_tty(),
+        is_dos_palette(&settings).then_some(VGA_PALETTE),
+        tier_named(&appearance.glyphs.get()),
+    );
     if let Some(is_dos) = arguments.is_dos_palette {
         info.palette = is_dos.then_some(VGA_PALETTE);
     }
@@ -546,7 +644,7 @@ fn main() -> ExitCode {
         .map(|application| {
             application
                 .with_terminal(terminal)
-                .with_dim_modal(arguments.is_dim_modal.unwrap_or(true))
+                .with_dim_modal(dim_modal(&arguments, &settings))
         })
         .map_err(|error| error.to_string())
         .and_then(|mut application| application.run().map_err(|error| error.to_string()));
@@ -570,6 +668,7 @@ mod filetypes;
 mod icons;
 mod job;
 mod scheme;
+mod settings;
 mod subshell;
 #[cfg(test)]
 mod tests;

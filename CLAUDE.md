@@ -1209,6 +1209,46 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   is open (`Shell::show_manager_side`: `show_only`, the console hidden inline, the manager activated). navml's
   `Window` gained `bounds()` (public) and `refit()`. Tests beyond Python's (mutations showed them uncaught): Tab is
   refused, not only going nowhere; the left side grows back leftwards; Ctrl+F1 from a viewer leaves it in front.
+- Settings (Python's `eeea03437`): **`navigator.ini`**, a departure from DN's binary `DN.CFG`, at
+  `$XDG_CONFIG_HOME/navigator/` (else `~/.config/navigator/`; a relative XDG ignored), or `--config PATH`. nav's
+  **`crate::settings`**: a `section!` macro declares each section (DN's setup records: `appearance`, `system`,
+  `startup`, `interface`, `confirmations`, `editor`, `viewer`, `file_manager`, `panel_defaults`) as a `Copy` struct of
+  `Reactive` fields plus its `Section` implementation (`fields` -> `FieldInfo` with doc, choices, `honoured`;
+  `get`/`set`/`parse_into` over a `Value`; `to_bits`/`from_bits` map a cluster's bit *i* to name *i* of the
+  section's `OPTIONS`-like lists, in the dialog's order). `SettingType` (bool, i32, String) parses and formats as
+  Python's `Setting` does, warnings in Python's words. `Settings` (every section, unknown keys and sections kept as
+  extras, `path`) with `load` (a bad value keeps its default and warns; a non-ini file is `LoadError::Format`),
+  `render` (comment above each key; Python's `navml.coder.Coder`, never ported, only joins lines) and `save(path,
+  section)` (one section re-reads the file first; a temporary renamed over it, `editor::save::temporary_in`).
+  **The ini reader is by hand**, as `configparser` reads it; its `[DEFAULT]` section is an ordinary one here.
+  Python's process-wide `SETTINGS` is **`settings::shared()`**, the thread's `Rc<Settings>`, as `history::shared`
+  is, so each test starts from defaults; tests point **`settings::hooks::CONFIG_DIR`** at a directory of their own
+  (Python's conftest sets `XDG_CONFIG_HOME`; the environment is the process's), and under `cfg(test)`
+  `config_dir` panics without it rather than touch `~/.config`. `main`'s `load_settings(path)` writes the defaults
+  if the file is missing and returns its complaints for `main` to print; `--theme`/`--palette`/`--glyphs`/
+  `--dim-modal` now default to the file's and still win over it, never written back (`dim_modal(arguments,
+  settings)`). What reads them: *Exit confirmation* (on by default) asks *Do you wish to quit Navigator?* first in
+  `quit_asking`; Confirmations' erase single/multiple skip `DeleteDialog`, non-empty/read-only answer Yes unasked,
+  *Create non-existing dir* (off by default) gates Copy's and Link's question; F3/F4 with the internal viewer or
+  editor off raise nav's **`RunExternal { command }`** (`$PAGER`/`less`, `$EDITOR`/`vi`, `shell_quote`d), which the
+  `Shell` runs as typed -- the manager is out of the tree while its command runs; the viewer's hex mode and wrap,
+  the editor's tab size (at least 1, which only a hand-edited file can break) and vertical blocks, a new panel's
+  `show_hidden`; the clock's and key bar's `visible` are bound in `Shell::screen`. Seven `widgets/shell/commands.rs`
+  commands (Options > Configuration and Options > File Manager) open the markup+Rust dialogs of the new
+  **`widgets/setup/`** group (`SystemSetupDialog`, `StartupDialog`, `InterfaceDialog`, `ConfirmationsDialog`,
+  `EditorDefaultsDialog`, `FMSetupDialog`, `FMDefaultsDialog`): each seeds from its section in `build` and OK
+  answers `settings::Changes` (section name and values; Editor/Viewer two sections); a label linked to a field's
+  line is linked by the hand-written half; their identical `Widget` delegation is the group's `setup_dialog!`
+  macro, `choice_index` the radio lookup. The `Shell`'s `setup_dialog` task applies the changes through
+  `Waker::ask`, saves each section, and says *Cannot save the settings: ...* when it cannot. Taken early: the test
+  half of Python's `c37485512` (the create-directory copy test ticks the box, and a test that it is created unasked
+  by default), since Python's suite fails at `eeea03437`. Python's two Alt+X quit tests pass only because its
+  `run_app` exits anyway; ours check the key did it, so they untick *Exit confirmation*. `main`'s palette choice is `is_dos_palette(settings)`,
+  so it can be tested. Tests beyond Python's (mutations showed every one uncaught): the ini reader's case folding,
+  `:` separator, continuation lines and repeated section; *Erase multiple files* deciding for tagged files; the
+  non-empty and read-only auto-Yes; F3/F4 running `$PAGER`/`$EDITOR` with the internal viewer or editor off; the
+  viewer's hex mode and wrap; the editor's tab size and vertical blocks; Editor/Viewer's blank-as-nought and floor
+  of 1; an empty tag sign keeping the old one; the palette setting.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1220,7 +1260,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d14232d52` " Ctrl+F1/Ctrl+F2 to show/hide left and right panel, Ctrl+P to show/hide inactive". (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
+Last ported Python commit: `eeea03437` "Settings in navigator.ini file". (`6ac687f2b` "Skills" only moves
+Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
 from the repository root, and `cargo test` always runs a package's tests from that package's directory. `38c3e0b85` and
@@ -1230,7 +1271,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `6ac687f2b` "Skills".
+Next: `c37485512` "Settings ini comments fix" (its test half already taken).
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

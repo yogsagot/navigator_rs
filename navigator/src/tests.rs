@@ -62,6 +62,8 @@ mod filecopy;
 mod fileerase;
 /// Python's `tests/test_link_dialog.py`.
 mod link_dialog;
+/// Python's `tests/test_settings.py`.
+mod settings;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::{Help, Quit, ToggleConsole};
@@ -4256,7 +4258,7 @@ fn the_console_swallows_keys_it_has_no_child_for() {
     assert_eq!(left(&app).cursor.get(), 0);
 }
 
-fn alt_x() -> KeyEvent {
+pub(super) fn alt_x() -> KeyEvent {
     KeyEvent {
         char: Some('x'),
         alt: true,
@@ -4267,6 +4269,8 @@ fn alt_x() -> KeyEvent {
 #[test]
 fn alt_x_quits_from_the_panels() {
     let (_directory, root) = fixture();
+    // About the key, not the question *Exit confirmation* asks.
+    crate::settings::shared().confirmations.exit.set(false);
     let mut app = navigator(&root);
     let alive = Arc::new(Mutex::new(Vec::new()));
     let seen = alive.clone();
@@ -4287,6 +4291,7 @@ fn alt_x_quits_from_the_panels() {
 #[test]
 fn alt_x_quits_once_the_file_manager_is_closed() {
     let (_directory, root) = fixture();
+    crate::settings::shared().confirmations.exit.set(false);
     let mut app = quiet_navigator(&root);
     let ctrl_f4 = ctrl("f4");
     let alive = Arc::new(Mutex::new(Vec::new()));

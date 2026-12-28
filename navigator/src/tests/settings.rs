@@ -1,0 +1,797 @@
+//! `navigator.ini`: where it lives, how it reads and writes, and the setup
+//! dialogs over it.  Python's `tests/test_settings.py`.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use navkit::KeyEvent;
+use navkit::application::{AppContext, Application};
+use navkit::commands::Command;
+use navkit::testing::{Action, FakeTerminal, run_app, run_app_settling};
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::masked_field::MaskedField;
+use tempfile::TempDir;
+
+use super::copy_dialog::cursor_on;
+use crate::Navigator;
+use crate::scheme::default_scheme;
+use crate::settings::{
+    self, ConfirmsData, FILE_NAME, InterfaceData, Section, Settings, Value, config_dir_from,
+    config_path, from_bits, hooks,
+};
+use crate::widgets::Shell;
+use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::editor::file_editor::FileEditor;
+use crate::widgets::manager::panel::Panel;
+use crate::widgets::setup::editor_defaults_dialog::EditorDefaultsDialog;
+use crate::widgets::setup::fm_setup_dialog::FMSetupDialog;
+use crate::widgets::setup::interface_dialog::InterfaceDialog;
+use crate::widgets::shell::commands::{
+    EditorDefaults, FileManagerSetup, InterfaceSetup, SetupConfirmation,
+};
+use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
+use crate::widgets::viewer::file_window::FileWindow;
+use crate::{dim_modal, is_dos_palette, load_settings, parse_arguments};
+use navkit::WidgetId;
+use navml::widgets::dialog::field::Field;
+
+/// Point [`settings::config_dir`] into `directory` until dropped, as
+/// Python's conftest points `XDG_CONFIG_HOME` into the test's own.
+fn config_in(directory: &Path) -> impl Drop {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            hooks::CONFIG_DIR.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    let directory = directory.join("config").join("navigator");
+    hooks::CONFIG_DIR.with(|cell| *cell.borrow_mut() = Some(directory));
+    Restore
+}
+
+fn navigator_in(path: &Path) -> Application<Navigator> {
+    let app = Navigator::application(path.to_path_buf(), path.to_path_buf(), default_scheme())
+        .unwrap()
+        .with_terminal(FakeTerminal::new(80, 24));
+    let tree = &app.context.tree;
+    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+    tree.get::<crate::widgets::shell::console::Console>(shell.console)
+        .unwrap()
+        .is_quiet
+        .set(true);
+    app
+}
+
+/// Run `command` from wherever a key would, as Python spawns `run_command`.
+fn run_command(command: impl Command + Clone + Send + 'static) -> Action {
+    Action::call(move |context| {
+        let tree = &mut context.tree;
+        let origin = tree.origin().unwrap();
+        tree.emit_soon(origin, command.clone());
+    })
+}
+
+fn modal_id(context: &AppContext) -> navkit::WidgetId {
+    context.tree.modal().expect("a dialog")
+}
+
+// -- the file -------------------------------------------------------------------
+
+#[test]
+fn the_file_lives_under_xdg_config_home() {
+    let base = Path::new("/somewhere");
+    let directory = config_dir_from(Some(OsStr::new("/somewhere")), Path::new("/home/me"));
+    assert_eq!(
+        directory.join(FILE_NAME),
+        base.join("navigator/navigator.ini")
+    );
+}
+
+#[test]
+fn without_xdg_config_home_it_is_dot_config() {
+    let home = Path::new("/home/me");
+    assert_eq!(
+        config_dir_from(None, home).join(FILE_NAME),
+        home.join(".config/navigator/navigator.ini")
+    );
+}
+
+#[test]
+fn a_relative_xdg_config_home_is_ignored() {
+    let home = Path::new("/home/me");
+    assert_eq!(
+        config_dir_from(Some(OsStr::new("relative")), home),
+        home.join(".config/navigator")
+    );
+}
+
+#[test]
+fn a_missing_file_is_written_with_every_default() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let path = config_path();
+    assert!(!path.exists());
+    assert!(load_settings(None).is_empty());
+    let text = fs::read_to_string(&path).unwrap();
+    let settings = settings::shared();
+    for section in settings.sections() {
+        assert!(text.contains(&format!("[{}]", section.name())));
+        for field in section.fields() {
+            assert!(
+                text.contains(&format!("\n{} = ", field.key)),
+                "{}",
+                field.key
+            );
+        }
+    }
+    assert!(text.contains("# Show the clock at the menu bar's right end\nclock = yes"));
+    assert_eq!(settings.path(), Some(path));
+}
+
+#[test]
+fn what_is_written_reads_back_the_same() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    let settings = settings::shared();
+    settings.interface.clock.set(false);
+    settings.editor.tab_size.set(4);
+    settings.panel_defaults.sort_by.set("size".to_string());
+    settings.save(Some(&path), None).unwrap();
+    let other = Settings::new();
+    assert!(other.load(&path).unwrap().is_empty());
+    for (mine, theirs) in settings.sections().iter().zip(other.sections()) {
+        assert_eq!(mine.values(), theirs.values());
+    }
+}
+
+#[test]
+fn a_value_edited_by_hand_is_read() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(&path, "[interface]\nclock = off\n[editor]\ntab_size = 2\n").unwrap();
+    let settings = settings::shared();
+    assert!(settings.load(&path).unwrap().is_empty());
+    assert!(!settings.interface.clock.get());
+    assert_eq!(settings.editor.tab_size.get(), 2);
+    // Keys the file left out keep their defaults.
+    assert!(settings.confirmations.erase_single.get());
+}
+
+#[test]
+fn a_bad_value_keeps_its_default_and_says_so() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(
+        &path,
+        "[interface]\nclock = maybe\n[editor]\ntab_size = wide\n[panel_defaults]\nsort_by = colour\n",
+    )
+    .unwrap();
+    let settings = settings::shared();
+    let warnings = settings.load(&path).unwrap();
+    assert_eq!(warnings.len(), 3);
+    assert!(warnings[0].contains("clock") && warnings[0].contains("yes or no"));
+    assert!(settings.interface.clock.get());
+    assert_eq!(settings.editor.tab_size.get(), 8);
+    assert_eq!(settings.panel_defaults.sort_by.get(), "name");
+}
+
+#[test]
+fn unknown_keys_and_sections_survive_a_save() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(
+        &path,
+        "[interface]\nclock = no\nfuture = 1\n[mine]\nx = y\n",
+    )
+    .unwrap();
+    let settings = settings::shared();
+    settings.load(&path).unwrap();
+    settings.save(Some(&path), None).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("future = 1"));
+    assert!(text.contains("[mine]\nx = y"));
+    assert!(text.contains("clock = no"));
+}
+
+#[test]
+fn saving_one_section_keeps_an_edit_made_to_another() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    let settings = settings::shared();
+    settings.save(Some(&path), None).unwrap();
+    // Edited by hand while Navigator runs ...
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("tab_size = 8", "tab_size = 3")).unwrap();
+    // ... and then a dialog's OK saves another section.
+    settings.interface.clock.set(false);
+    settings.save(Some(&path), Some("interface")).unwrap();
+    let other = Settings::new();
+    other.load(&path).unwrap();
+    assert_eq!(other.editor.tab_size.get(), 3);
+    assert!(!other.interface.clock.get());
+}
+
+#[test]
+fn an_unreadable_file_leaves_the_defaults() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(&path, "not an ini file\n").unwrap();
+    let settings = settings::shared();
+    settings.interface.clock.set(false);
+    let complaints = load_settings(Some(&path));
+    assert!(settings.interface.clock.get());
+    assert_eq!(complaints.len(), 1);
+    assert!(complaints[0].contains("using the default settings"));
+}
+
+#[test]
+fn check_boxes_map_to_fields_in_the_dialogs_order() {
+    let section = InterfaceData::new();
+    section.reset();
+    // Clock (bit 0) on by default, Hide status line (bit 2) set here.
+    section.hide_status_line.set(true);
+    assert_eq!(section.to_bits(InterfaceData::OPTIONS), 0b101);
+    let values = from_bits(InterfaceData::OPTIONS, 0b10);
+    assert_eq!(values[0], ("clock", Value::Bool(false)));
+    assert_eq!(values[1], ("hide_menu_bar", Value::Bool(true)));
+    let keys: Vec<&str> = values.iter().map(|(key, _)| *key).collect();
+    assert_eq!(keys, InterfaceData::OPTIONS);
+}
+
+// -- the command line over the file ---------------------------------------------
+
+#[test]
+fn a_flag_wins_over_the_file_and_is_not_written_back() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(&path, "[appearance]\ndim_modal = no\n").unwrap();
+    let directory = temporary.path().display().to_string();
+    let config = path.display().to_string();
+    let run = |extra: &[&str]| {
+        let mut words: Vec<String> = vec!["--config".into(), config.clone()];
+        words.extend(extra.iter().map(|word| word.to_string()));
+        words.push(directory.clone());
+        let arguments = parse_arguments(&words).unwrap();
+        assert!(load_settings(arguments.config.as_deref()).is_empty());
+        dim_modal(&arguments, &settings::shared())
+    };
+    assert!(!run(&[]));
+    assert!(run(&["--dim-modal"]));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("dim_modal = no")
+    );
+}
+
+// -- the dialogs ------------------------------------------------------------------
+
+#[test]
+fn interface_ok_applies_and_saves() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let mut app = navigator_in(temporary.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (dialog, clock) = (seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            run_command(InterfaceSetup),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let id = modal_id(context);
+                let found = tree.get::<InterfaceDialog>(id);
+                dialog.lock().unwrap().push(found.is_some());
+                let options = tree
+                    .find::<CheckBoxes>(found.unwrap().options)
+                    .unwrap()
+                    .value;
+                options.set(options.get() & !1);
+            }),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                clock
+                    .lock()
+                    .unwrap()
+                    .push(tree.geometry(shell.clock).visible.get());
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true, false]);
+    assert!(!settings::shared().interface.clock.get());
+    assert!(
+        fs::read_to_string(config_path())
+            .unwrap()
+            .contains("clock = no")
+    );
+}
+
+#[test]
+fn cancel_changes_nothing() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let mut app = navigator_in(temporary.path());
+    run_app(
+        &mut app,
+        vec![
+            run_command(SetupConfirmation),
+            Action::call(|_| {}),
+            Action::call(|context| {
+                let tree = &context.tree;
+                let id = modal_id(context);
+                let dialog = tree
+                    .get::<crate::widgets::setup::confirmations_dialog::ConfirmationsDialog>(id);
+                tree.find::<CheckBoxes>(dialog.unwrap().options)
+                    .unwrap()
+                    .value
+                    .set(0);
+            }),
+            KeyEvent::new("escape").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let confirmations = settings::shared().confirmations;
+    assert_ne!(confirmations.to_bits(ConfirmsData::OPTIONS), 0);
+    assert!(!config_path().exists());
+}
+
+#[test]
+fn editor_viewer_saves_both_its_sections() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let mut app = navigator_in(temporary.path());
+    run_app(
+        &mut app,
+        vec![
+            run_command(EditorDefaults),
+            Action::call(|_| {}),
+            Action::call(|context| {
+                let tree = &context.tree;
+                let id = modal_id(context);
+                let dialog = tree.get::<EditorDefaultsDialog>(id).unwrap();
+                tree.get::<MaskedField>(dialog.tab_size)
+                    .unwrap()
+                    .value
+                    .set("004".to_string());
+                // Wrap lines.
+                tree.find::<CheckBoxes>(dialog.viewer)
+                    .unwrap()
+                    .value
+                    .set(0b10);
+            }),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let settings = settings::shared();
+    assert_eq!(settings.editor.tab_size.get(), 4);
+    assert!(settings.viewer.wrap_lines.get());
+    let text = fs::read_to_string(config_path()).unwrap();
+    assert!(text.contains("tab_size = 4") && text.contains("wrap_lines = yes"));
+}
+
+#[test]
+fn hiding_the_status_line_hides_the_key_bar() {
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<bool>>>| {
+        let seen = seen.clone();
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            seen.lock()
+                .unwrap()
+                .push(tree.geometry(shell.keybar).visible.get());
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            look(&seen),
+            Action::call(|_| settings::shared().interface.hide_status_line.set(true)),
+            Action::call(|_| {}),
+            look(&seen),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true, false]);
+}
+
+// -- what the settings change -----------------------------------------------------
+
+#[test]
+fn a_new_panel_takes_show_hidden_from_the_settings() {
+    settings::shared().system.show_hidden.set(false);
+    let mut tree = navkit::Tree::new();
+    let panel = Panel::insert(&mut tree, navkit::Frame::default());
+    assert!(!tree.get::<Panel>(panel).unwrap().show_hidden.get());
+}
+
+/// The top dialog's title, if any, and whether the loop still runs.
+type Seen = (Option<String>, bool);
+
+#[test]
+fn exit_confirmation_asks_and_no_keeps_running() {
+    let temporary = TempDir::new().unwrap();
+    assert!(settings::shared().confirmations.exit.get());
+    let mut app = navigator_in(temporary.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<Seen>>>| {
+        let seen = seen.clone();
+        Action::call(move |context| {
+            let title = context
+                .tree
+                .modal()
+                .map(|id| context.tree.find::<Dialog>(id).unwrap().modal().title.get());
+            seen.lock().unwrap().push((title, context.is_running()));
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            super::alt_x().into(),
+            Action::call(|_| {}),
+            look(&seen),
+            KeyEvent {
+                char: Some('n'),
+                alt: true,
+                ..KeyEvent::new("n")
+            }
+            .into(),
+            Action::call(|_| {}),
+            look(&seen),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(Some("Exit".to_string()), true), (None, true)]
+    );
+}
+
+#[test]
+fn without_erase_confirmation_f8_deletes_without_asking() {
+    let temporary = TempDir::new().unwrap();
+    settings::shared().confirmations.erase_single.set(false);
+    fs::write(temporary.path().join("one.txt"), "x").unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = seen.clone();
+    run_app_settling(
+        &mut app,
+        vec![
+            cursor_on("one.txt"),
+            KeyEvent::new("f8").into(),
+            Action::call(move |context| look.lock().unwrap().push(context.tree.modal())),
+            Action::call(|_| {}),
+        ],
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [None]);
+    assert!(!temporary.path().join("one.txt").exists());
+}
+
+// -- beyond Python's tests: what mutations showed nothing checked -----------------
+
+fn loaded(text: &str) -> Result<Vec<String>, crate::settings::LoadError> {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(&path, text).unwrap();
+    settings::shared().load(&path)
+}
+
+#[test]
+fn keys_are_read_case_folded_and_after_a_colon_too() {
+    assert!(
+        loaded("[interface]\nClock: no\n[editor]\nTAB_SIZE = 3\n")
+            .unwrap()
+            .is_empty()
+    );
+    let settings = settings::shared();
+    assert!(!settings.interface.clock.get());
+    assert_eq!(settings.editor.tab_size.get(), 3);
+}
+
+#[test]
+fn a_continued_value_keeps_its_lines() {
+    loaded("[mine]\nx = first\n  second\n").unwrap();
+    let text = settings::shared().render();
+    assert!(text.contains("first") && text.contains("second"), "{text}");
+}
+
+#[test]
+fn a_section_given_twice_is_refused() {
+    assert!(loaded("[interface]\n[interface]\n").is_err());
+}
+
+#[test]
+fn the_palette_setting_says_whether_to_pin_the_vga_one() {
+    let settings = settings::shared();
+    assert!(is_dos_palette(&settings));
+    settings.appearance.palette.set("terminal".to_string());
+    assert!(!is_dos_palette(&settings));
+}
+
+/// Run `actions` on a navigator over `directory`, settling for file work.
+fn run_in(directory: &Path, actions: Vec<Action>) -> Application<Navigator> {
+    let mut app = navigator_in(directory);
+    run_app_settling(&mut app, actions, Duration::from_millis(300)).unwrap();
+    app
+}
+
+fn modal_seen(seen: &Arc<Mutex<Vec<bool>>>) -> Action {
+    let seen = seen.clone();
+    Action::call(move |context| seen.lock().unwrap().push(context.tree.modal().is_some()))
+}
+
+#[test]
+fn erase_multiple_decides_for_tagged_files_not_erase_single() {
+    let temporary = TempDir::new().unwrap();
+    settings::shared().confirmations.erase_multiple.set(false);
+    for name in ["a.txt", "b.txt"] {
+        fs::write(temporary.path().join(name), "x").unwrap();
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_in(
+        temporary.path(),
+        vec![
+            cursor_on("a.txt"),
+            KeyEvent::new("insert").into(),
+            KeyEvent::new("insert").into(),
+            KeyEvent::new("f8").into(),
+            modal_seen(&seen),
+            Action::call(|_| {}),
+        ],
+    );
+    assert_eq!(*seen.lock().unwrap(), [false]);
+    assert!(!temporary.path().join("a.txt").exists());
+    assert!(!temporary.path().join("b.txt").exists());
+}
+
+#[test]
+fn without_its_confirmation_a_non_empty_directory_goes_unasked() {
+    let temporary = TempDir::new().unwrap();
+    let confirmations = settings::shared().confirmations;
+    confirmations.erase_single.set(false);
+    confirmations.erase_non_empty_dir.set(false);
+    fs::create_dir(temporary.path().join("full")).unwrap();
+    fs::write(temporary.path().join("full/x"), "x").unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_in(
+        temporary.path(),
+        vec![
+            cursor_on("full"),
+            KeyEvent::new("f8").into(),
+            Action::call(|_| {}),
+            modal_seen(&seen),
+        ],
+    );
+    assert_eq!(*seen.lock().unwrap(), [false]);
+    assert!(!temporary.path().join("full").exists());
+}
+
+#[test]
+fn without_its_confirmation_a_read_only_file_goes_unasked() {
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = TempDir::new().unwrap();
+    let confirmations = settings::shared().confirmations;
+    confirmations.erase_single.set(false);
+    confirmations.erase_read_only.set(false);
+    let file = temporary.path().join("locked.txt");
+    fs::write(&file, "x").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_in(
+        temporary.path(),
+        vec![
+            cursor_on("locked.txt"),
+            KeyEvent::new("f8").into(),
+            Action::call(|_| {}),
+            modal_seen(&seen),
+        ],
+    );
+    assert_eq!(*seen.lock().unwrap(), [false]);
+    assert!(!file.exists());
+}
+
+/// What the quiet console was asked to run after `key` on `one.txt`, and
+/// whether a window opened over the file manager.
+fn external_after(key: &'static str, configure: fn(&Settings)) -> (Vec<String>, bool) {
+    use crate::widgets::shell::console::Console;
+    let temporary = TempDir::new().unwrap();
+    configure(&settings::shared());
+    fs::write(temporary.path().join("one.txt"), "one").unwrap();
+    let mut app = navigator_in(temporary.path());
+    fn console(context: &AppContext) -> &Console {
+        let tree = &context.tree;
+        let id = tree.get::<Shell>(tree.root().unwrap()).unwrap().console;
+        tree.get::<Console>(id).unwrap()
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let look = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| *console(context).ran.borrow_mut() = Some(Vec::new())),
+            cursor_on("one.txt"),
+            KeyEvent::new(key).into(),
+            Action::call(|_| {}),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let windows = navml::widgets::desktop::Desktop::windows(tree, shell.desktop);
+                let ran: Vec<String> = console(context)
+                    .ran
+                    .borrow()
+                    .clone()
+                    .unwrap()
+                    .into_iter()
+                    .map(|(command, _)| command)
+                    .collect();
+                *look.lock().unwrap() = Some((ran, windows.len() > 1));
+            }),
+        ],
+    )
+    .unwrap();
+    seen.lock().unwrap().take().unwrap()
+}
+
+#[test]
+fn without_the_internal_viewer_f3_runs_the_pager() {
+    let (ran, opened) = external_after("f3", |settings| settings.system.internal_viewer.set(false));
+    assert!(!opened);
+    assert_eq!(ran.len(), 1);
+    assert!(ran[0].ends_with("/one.txt"), "{ran:?}");
+}
+
+#[test]
+fn without_the_internal_editor_f4_runs_the_editor() {
+    let (ran, opened) = external_after("f4", |settings| settings.system.internal_editor.set(false));
+    assert!(!opened);
+    assert_eq!(ran.len(), 1);
+    assert!(ran[0].ends_with("/one.txt"), "{ran:?}");
+}
+
+/// The active window's own widget of type `W`, read with `read`.
+fn in_window<T: Send + 'static>(key: &'static str, read: fn(&navkit::Tree, WidgetId) -> T) -> T {
+    let temporary = TempDir::new().unwrap();
+    fs::write(temporary.path().join("one.txt"), "one\ttab\n").unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = seen.clone();
+    let mut app = navigator_in(temporary.path());
+    run_app(
+        &mut app,
+        vec![
+            cursor_on("one.txt"),
+            KeyEvent::new(key).into(),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let desktop = tree
+                    .get::<navml::widgets::desktop::Desktop>(shell.desktop)
+                    .unwrap();
+                let window = desktop.active_window.get_untracked().unwrap();
+                look.lock().unwrap().push(read(tree, window));
+            }),
+        ],
+    )
+    .unwrap();
+    seen.lock().unwrap().pop().unwrap()
+}
+
+fn viewer_of(tree: &navkit::Tree, window: WidgetId) -> &FileViewer {
+    let viewer = tree.get::<FileWindow>(window).unwrap().viewer;
+    tree.get::<FileViewer>(viewer).unwrap()
+}
+
+fn editor_of(tree: &navkit::Tree, window: WidgetId) -> &FileEditor {
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    tree.get::<FileEditor>(editor).unwrap()
+}
+
+#[test]
+fn the_viewer_opens_in_hex_with_hex_mode_on() {
+    settings::shared().viewer.hex_mode.set(true);
+    let mode = in_window("f3", |tree, window| viewer_of(tree, window).mode.get());
+    assert_eq!(mode, ViewMode::Hex);
+}
+
+#[test]
+fn the_viewer_wraps_with_wrap_lines_on() {
+    settings::shared().viewer.wrap_lines.set(true);
+    assert!(in_window("f3", |tree, window| viewer_of(tree, window)
+        .wrap
+        .get()));
+}
+
+#[test]
+fn the_editor_takes_its_tab_size_and_blocks_from_the_settings() {
+    let editor = settings::shared().editor;
+    editor.tab_size.set(4);
+    editor.vertical_blocks.set(true);
+    let (tab_size, vertical) = in_window("f4", |tree, window| {
+        let editor = editor_of(tree, window);
+        (editor.tab_size, editor.vertical_blocks.get())
+    });
+    assert_eq!((tab_size, vertical), (4, true));
+}
+
+/// Editor/Viewer's tab size typed as `typed`, then OK: what is kept.
+fn tab_size_after_typing(typed: &'static str) -> i32 {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let mut app = navigator_in(temporary.path());
+    run_app(
+        &mut app,
+        vec![
+            run_command(EditorDefaults),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let dialog = tree.get::<EditorDefaultsDialog>(modal_id(context)).unwrap();
+                tree.get::<MaskedField>(dialog.tab_size)
+                    .unwrap()
+                    .value
+                    .set(typed.to_string());
+            }),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    settings::shared().editor.tab_size.get()
+}
+
+#[test]
+fn a_tab_size_with_blanks_reads_them_as_noughts() {
+    assert_eq!(tab_size_after_typing("  4"), 4);
+}
+
+#[test]
+fn a_tab_size_of_nought_becomes_one() {
+    assert_eq!(tab_size_after_typing("000"), 1);
+}
+
+#[test]
+fn an_empty_tag_sign_keeps_the_old_one() {
+    let temporary = TempDir::new().unwrap();
+    let _config = config_in(temporary.path());
+    let before = settings::shared().file_manager.tag_sign.get();
+    let mut app = navigator_in(temporary.path());
+    run_app(
+        &mut app,
+        vec![
+            run_command(FileManagerSetup),
+            Action::call(|_| {}),
+            Action::call(|context| {
+                let tree = &context.tree;
+                let dialog = tree.get::<FMSetupDialog>(modal_id(context)).unwrap();
+                tree.get::<Field>(dialog.tag_sign)
+                    .unwrap()
+                    .value
+                    .set(String::new());
+            }),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert!(!before.is_empty());
+    assert_eq!(settings::shared().file_manager.tag_sign.get(), before);
+    assert!(config_path().exists());
+}

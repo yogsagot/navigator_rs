@@ -45,7 +45,7 @@ fn umask() -> u32 {
 
 /// A file in `directory` named `.<name>.<random>`, made new for writing:
 /// Python's `tempfile.mkstemp(prefix=f".{name}.")`.
-fn temporary_in(directory: &Path, name: &str) -> io::Result<(File, PathBuf)> {
+pub(crate) fn temporary_in(directory: &Path, name: &str) -> io::Result<(File, PathBuf)> {
     let mut seed = [0u8; 8];
     for attempt in 0..100u64 {
         if let Ok(mut random) = File::open("/dev/urandom") {

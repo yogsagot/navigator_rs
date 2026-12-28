@@ -474,10 +474,12 @@ fn cancel_on_a_link_in_the_way_stops_the_rest() {
 }
 
 /// Rust only: a directory on the line that is not there yet is offered, as
-/// Copy offers it, and the link is made inside it.
+/// Copy offers it -- with *Create non-existing dir* ticked -- and the link is
+/// made inside it.
 #[test]
 fn a_new_directory_is_offered_and_linked_into() {
     let (_directory, a, b) = two();
+    crate::settings::shared().confirmations.create_dir.set(true);
     let mut app = navigator_on(&a, &b);
     let new = b.join("new");
     let typed = format!("{}/", new.display());
