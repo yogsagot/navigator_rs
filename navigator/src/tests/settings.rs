@@ -2189,3 +2189,32 @@ fn without_column_titles_no_heading_is_painted() {
     assert!(!seen[1].contains("Size"), "{}", seen[1]);
     assert!(seen[1].contains('│'), "{}", seen[1]);
 }
+
+#[test]
+fn use_system_clipboard_switches_the_applications() {
+    let directory = TempDir::new().unwrap();
+    let mut app = navigator_in(directory.path());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (before, after) = (seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| {
+                before
+                    .lock()
+                    .unwrap()
+                    .push(context.tree.system_clipboard().get_untracked())
+            }),
+            Action::call(|_| settings::shared().system.system_clipboard.set(false)),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                after
+                    .lock()
+                    .unwrap()
+                    .push(context.tree.system_clipboard().get_untracked())
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true, false]);
+}

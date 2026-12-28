@@ -1393,6 +1393,13 @@ impl Widget for Shell {
             navml::history::shared().borrow_mut().limit = history_limit(size.get());
         })
         .named("Shell.size_histories");
+        // System Setup's *Use system clipboard*: the desktop's, or
+        // Navigator's own.  navkit knows nothing of Navigator's settings
+        // either.
+        let system_clipboard = crate::settings::shared().system.system_clipboard;
+        let chosen = tree.system_clipboard();
+        tree.effect(id, move || chosen.set(system_clipboard.get()))
+            .named("Shell.choose_clipboard");
     }
 
     fn children_changed(&mut self, id: WidgetId, tree: &mut Tree) {

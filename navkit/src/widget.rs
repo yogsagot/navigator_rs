@@ -1540,6 +1540,8 @@ pub struct Tree {
     is_terminal_released: Cell<bool>,
     /// Whether the application draws on a real terminal; see [`Tree::is_tty`].
     is_tty: Cell<bool>,
+    /// See [`Tree::system_clipboard`].
+    system_clipboard: Reactive<bool>,
     /// Whether what lies beneath the top modal is painted faint; see
     /// [`Tree::set_dim_modal`].
     is_dim_modal: bool,
@@ -1579,6 +1581,7 @@ impl Default for Tree {
             terminal_requests: RefCell::new(Vec::new()),
             is_terminal_released: Cell::new(false),
             is_tty: Cell::new(false),
+            system_clipboard: Reactive::new(true).named("Tree.system_clipboard"),
             is_dim_modal: false,
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
@@ -2018,6 +2021,15 @@ impl Tree {
         self.clipboard_requests
             .borrow_mut()
             .push(ClipboardRequest::Paste { primary });
+    }
+
+    /// Whether a copy reaches the desktop's clipboard and a paste reads it
+    /// -- Python's `Application.system_clipboard`.  Off, the clipboard is a
+    /// private one inside the application, as Turbo Vision's was
+    /// ([`crate::Application::copy_to_clipboard`]).  The tree's, since a
+    /// widget reaches only the tree; a handle, so an effect can switch it.
+    pub fn system_clipboard(&self) -> Reactive<bool> {
+        self.system_clipboard
     }
 
     /// What the two above asked since the last time this was asked.

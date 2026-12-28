@@ -468,6 +468,10 @@ pub struct Application<H: Hooks> {
     modal_changes: u64,
     /// What the click clock counts from.
     started: Instant,
+    /// The private clipboard and primary selection, indexed by `primary`.
+    /// Kept whichever way [`Tree::system_clipboard`] is, so turning it off
+    /// still has the last copy to paste.
+    private_clipboard: [String; 2],
     /// Whether the input decoder reads 0x08 as Ctrl+H: the terminal said its
     /// Backspace is 0x7F.  Set by [`Application::run_async`].
     ctrl_h: bool,
@@ -514,6 +518,7 @@ impl<H: Hooks> Application<H> {
             clicks: ClickTracker::default(),
             modal_changes: 0,
             started: Instant::now(),
+            private_clipboard: Default::default(),
             ctrl_h: false,
             borrower: None,
             raw_input: Arc::default(),
@@ -650,9 +655,15 @@ impl<H: Hooks> Application<H> {
     /// which reaches a clipboard over ssh, and the desktop's own tool beside
     /// it, which reaches one whatever the terminal thinks of OSC 52.  The
     /// tool runs on a thread of its own and is not waited for.  A widget
-    /// asks with [`Tree::copy_to_clipboard`].
+    /// asks with [`Tree::copy_to_clipboard`].  With
+    /// [`Tree::system_clipboard`] off the text is only kept, in a clipboard
+    /// private to the application.
     pub fn copy_to_clipboard(&mut self, text: &str, primary: bool) {
         if text.is_empty() {
+            return;
+        }
+        self.private_clipboard[usize::from(primary)] = text.to_string();
+        if !self.context.tree.system_clipboard().get_untracked() {
             return;
         }
         self.terminal.set_clipboard(text, primary);
@@ -669,9 +680,22 @@ impl<H: Hooks> Application<H> {
     /// asked first, since it answers without a prompt; the terminal only if
     /// there is none, and a terminal that refuses sends nothing.  Nothing
     /// while no loop runs to hear the answer.  A widget asks with
-    /// [`Tree::request_clipboard`].
+    /// [`Tree::request_clipboard`].  With [`Tree::system_clipboard`] off the
+    /// private clipboard's text comes back as the paste.
     pub fn request_clipboard(&mut self, primary: bool) {
         if !self.context.running {
+            return;
+        }
+        if !self.context.tree.system_clipboard().get_untracked() {
+            // A paste the terminal makes itself (its own Ctrl+Shift+V) is
+            // still the desktop's: that never asks the application.
+            let text = self.private_clipboard[usize::from(primary)].clone();
+            if !text.is_empty() {
+                let _ = self
+                    .context
+                    .sender
+                    .send(Message::Event(Event::Paste(PasteEvent { text })));
+            }
             return;
         }
         if !self.terminal.is_tty() {

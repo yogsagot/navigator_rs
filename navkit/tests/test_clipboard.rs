@@ -295,3 +295,90 @@ fn a_paste_reaches_the_focused_widget_when_the_application_declines_it() {
     let taker = app.context.tree.get::<Taker>(field).unwrap();
     assert_eq!(taker.pasted, ["pasted"]);
 }
+
+// -- the private clipboard -------------------------------------------------------
+
+/// An application whose focused `Taker` hears the pastes; its id.
+fn taking(terminal: &FakeTerminal) -> (Application<NoHooks>, WidgetId) {
+    let mut app = application(terminal);
+    let tree = &mut app.context.tree;
+    let root = tree.root().unwrap();
+    let field = tree.insert(Taker::default(), Frame::default());
+    tree.geometry(field).can_focus.set(true);
+    tree.add(root, field);
+    tree.focus(field);
+    (app, field)
+}
+
+fn pasted(app: &Application<NoHooks>, field: WidgetId) -> Vec<String> {
+    app.context.tree.get::<Taker>(field).unwrap().pasted.clone()
+}
+
+#[test]
+fn a_private_clipboard_keeps_a_copy_from_the_terminal_and_pastes_it_back() {
+    let terminal = FakeTerminal::default();
+    let (mut app, field) = taking(&terminal);
+    app.context.tree.system_clipboard().set(false);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| context.tree.copy_to_clipboard("kept", false)),
+            Action::call(|context| context.tree.request_clipboard(false)),
+        ],
+    )
+    .unwrap();
+    assert!(terminal.state().clipboard.is_empty());
+    assert!(terminal.state().clipboard_queries.is_empty());
+    assert_eq!(pasted(&app, field), ["kept"]);
+}
+
+#[test]
+fn the_private_primary_selection_is_its_own() {
+    let terminal = FakeTerminal::default();
+    let (mut app, field) = taking(&terminal);
+    app.context.tree.system_clipboard().set(false);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| context.tree.copy_to_clipboard("clip", false)),
+            Action::call(|context| context.tree.copy_to_clipboard("sel", true)),
+            Action::call(|context| context.tree.request_clipboard(true)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(pasted(&app, field), ["sel"]);
+}
+
+#[test]
+fn a_copy_made_with_the_system_clipboard_is_there_once_it_is_off() {
+    let terminal = FakeTerminal::default();
+    let (mut app, field) = taking(&terminal);
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| context.tree.copy_to_clipboard("before", false)),
+            Action::call(|context| context.tree.system_clipboard().set(false)),
+            Action::call(|context| context.tree.request_clipboard(false)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(terminal.state().clipboard, [("before".to_string(), false)]);
+    assert_eq!(pasted(&app, field), ["before"]);
+}
+
+// Beyond Python's: an empty private clipboard pastes nothing.
+#[test]
+fn an_empty_private_clipboard_pastes_nothing() {
+    let terminal = FakeTerminal::default();
+    let (mut app, field) = taking(&terminal);
+    app.context.tree.system_clipboard().set(false);
+    run_app(
+        &mut app,
+        vec![Action::call(|context| {
+            context.tree.request_clipboard(false)
+        })],
+    )
+    .unwrap();
+    assert!(pasted(&app, field).is_empty());
+    assert!(terminal.state().clipboard_queries.is_empty());
+}

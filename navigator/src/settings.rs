@@ -541,7 +541,10 @@ section! {
     pub struct SystemData("system", "Options > Configuration > System Setup (DN's dlgSystemSetup)") {
         internal_editor: bool = true, "F4 opens the internal editor; off runs $EDITOR";
         internal_viewer: bool = true, "F3 opens the internal viewer; off runs $PAGER";
-        system_clipboard: bool = false, "Use the system clipboard", honoured = false;
+        /// DN's default was off, its own clipboard; Navigator has always used
+        /// the desktop's, so on.
+        system_clipboard: bool = true,
+            "Copy to and paste from the desktop's clipboard; off, Navigator's own";
         /// DN's default was off; Navigator's panels have always shown them.
         show_hidden: bool = true, "A new panel shows hidden files (Ctrl+H toggles one)";
         /// DN flushed DOS's disk caches; on POSIX that is an fsync of what was written.
