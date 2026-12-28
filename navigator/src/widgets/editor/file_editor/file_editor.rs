@@ -47,15 +47,17 @@ use crate::editor::document::{
     string_of, text, with_breaks,
 };
 use crate::editor::save::write_file;
+use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
     CapitalizeBlock, ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock,
     DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GoBlockEnd,
-    GoBlockStart, HideBlock, IndentBlock, InsertLine, LineEnd, LineStart, LowercaseBlock,
-    MarkBlockEnd, MarkBlockStart, MarkLine, MarkWord, MoveBlock, MoveDown, MoveLeft, MoveRight,
-    MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert,
-    TabKey, TextEnd, TextStart, Undo, UnindentBlock, UppercaseBlock, VerticalBlocks, WordLeft,
-    WordRight, movement_extend,
+    GoBlockStart, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart,
+    LowercaseBlock, MarkBlockEnd, MarkBlockStart, MarkLine, MarkWord, MoveBlock, MoveDown,
+    MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown,
+    ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UppercaseBlock,
+    VerticalBlocks, WordLeft, WordRight, movement_extend,
 };
+use navml::datetime;
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
 /// Ctrl+Right and the word deletes, less DOS's end-of-file mark `^Z`.
@@ -1146,6 +1148,20 @@ impl FileEditor {
         self.end();
     }
 
+    /// ^Q D and ^Q T: the date or time, in DN's `Date (D-M-Y)` and `Time
+    /// (H:M:S)` forms -- the attributes dialog's -- inserted at the cursor,
+    /// never typed over what is there even in overwrite; with *Persistent
+    /// blocks* off it replaces the block.  The clock is navml's
+    /// [`datetime::today`] and [`datetime::now`], which a test pins.
+    fn insert_now(&self, stamp: &str) {
+        self.moved();
+        self.begin_replacing(None);
+        let at = self.pad();
+        let end = self.insert_at(at, &text(stamp));
+        self.go(end);
+        self.end();
+    }
+
     /// The ^K and ^Q commands that need no tree; false for any other.
     fn block_command(&self, command: &dyn Any) -> bool {
         if command.is::<MarkBlockStart>() {
@@ -1177,6 +1193,10 @@ impl FileEditor {
             self.recase(&|text| text.to_lowercase());
         } else if command.is::<CapitalizeBlock>() {
             self.recase(&capitalized);
+        } else if command.is::<InsertDate>() {
+            self.insert_now(&datetime::format_date(DATE_FORMAT, datetime::today()));
+        } else if command.is::<InsertTime>() {
+            self.insert_now(&datetime::format_time(TIME_FORMAT, datetime::now()));
         } else {
             return false;
         }
@@ -1888,6 +1908,8 @@ impl Widget for FileEditor {
             "k" => GoBlockEnd,
             "y" => DeleteToEnd,
             "l" => Undo,
+            "d" => InsertDate,
+            "t" => InsertTime,
         }));
         keys
     }
@@ -1940,6 +1962,8 @@ impl Widget for FileEditor {
             EventType::of::<MarkLine>(),
             EventType::of::<GoBlockStart>(),
             EventType::of::<GoBlockEnd>(),
+            EventType::of::<InsertDate>(),
+            EventType::of::<InsertTime>(),
         ]
     }
 

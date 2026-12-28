@@ -2439,3 +2439,68 @@ fn ctrl_k_t_on_no_word_unmarks() {
     );
     assert_eq!(seen.block, None);
 }
+
+// -- ^Q D and ^Q T ----------------------------------------------------------------
+
+/// The clock ^Q D and ^Q T read, pinned: Python's monkeypatched `_now`.
+fn pinned_clock(hour: u32, minute: u32, second: u32) {
+    use navml::datetime::{Date, TimeOfDay, set_clock};
+    set_clock(Some((
+        Date::new(2026, 10, 4).unwrap(),
+        TimeOfDay::new(hour, minute, second).unwrap(),
+    )));
+}
+
+#[test]
+fn ctrl_q_d_and_t_insert_the_date_and_the_time() {
+    pinned_clock(9, 5, 7);
+    let seen = text_editor(
+        b"ab\n",
+        then(vec![
+            vec![press("right"), ctrl("q")],
+            typed("d"),
+            typed(" "),
+            vec![ctrl("q"), ctrl("t")],
+        ]),
+    );
+    assert_eq!(seen.text, b"a04-10-2026 09:05:07b\n");
+    assert_eq!(seen.cursor.1, 20);
+}
+
+#[test]
+fn the_date_is_inserted_even_in_overwrite() {
+    pinned_clock(0, 0, 0);
+    let seen = text_editor(
+        b"ab\n",
+        then(vec![vec![press("insert"), ctrl("q")], typed("d")]),
+    );
+    assert_eq!(seen.text, b"04-10-2026ab\n");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn without_persistent_blocks_the_date_replaces_the_block() {
+    pinned_clock(0, 0, 0);
+    without_persistent_blocks();
+    let seen = text_editor(
+        b"abcd\n",
+        then(vec![shifted_times("right", 2), vec![ctrl("q")], typed("d")]),
+    );
+    assert_eq!(seen.text, b"04-10-2026cd\n");
+}
+
+#[test]
+fn one_undo_takes_the_date_alone_back() {
+    pinned_clock(0, 0, 0);
+    let seen = text_editor(
+        b"\n",
+        then(vec![
+            typed("x"),
+            vec![ctrl("q")],
+            typed("d"),
+            vec![chord("backspace", false, false, true)],
+        ]),
+    );
+    assert_eq!(seen.text, b"x\n");
+}

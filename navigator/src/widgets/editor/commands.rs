@@ -154,6 +154,10 @@ commands! {
     GoBlockStart => "Block start";
     /// ^Q K: the cursor to the block's end.
     GoBlockEnd => "Block end";
+    /// ^Q D, Editor > Misc > *Insert date*: today's date at the cursor.
+    InsertDate => "Insert date";
+    /// ^Q T, Editor > Misc > *Insert time*: the time now at the cursor.
+    InsertTime => "Insert time";
     /// Editor > Options > *Vertical blocks*: column blocks, or stream ones
     /// (DN's `VertBlock`).
     VerticalBlocks => "Vertical blocks";

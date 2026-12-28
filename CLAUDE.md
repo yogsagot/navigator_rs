@@ -1615,6 +1615,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   copy goes in at the cursor), `block_lines`' `end.line > start.line` (a block on one line cannot end at index 0)
   and `recase`'s restoring the rectangle (an edit within a line moves no column block). The pty driver's `chords`
   mode marks, upper-cases, copies and goes to a block with ^K and ^Q in `one.txt`, then abandons it.
+- Insert date/time (Python's `1477fe281`): ^Q D and ^Q T (nav's `InsertDate`, `InsertTime`; Editor > Misc > Insert
+  date/time) insert `fileattr::DATE_FORMAT`/`TIME_FORMAT` at the cursor (`FileEditor::insert_now`: inserted even in
+  overwrite, replacing the block with *Persistent blocks* off). The clock is navml's `datetime::today`/`now`, which a
+  test pins with `set_clock` where Python monkeypatches `_now`. Tests beyond Python's (mutations showed them
+  uncaught): the date replacing the block, one undo taking the date alone back. Equivalent mutant left: the seal
+  before inserting (a group begun with no merge never joins the typing before it). The pty driver's `insertdate`
+  mode inserts the date twice and undoes once (not the time, whose seconds differ between the runs).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1626,7 +1633,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `649362acf` "Column blocks". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `1477fe281` "Insert date/time". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1637,7 +1644,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `1477fe281` "Insert date/time". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `65e967209` "Read block/write block". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
