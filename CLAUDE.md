@@ -1476,6 +1476,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   opened, the text at its top. The Track pair's comments now say *modes restored*. Tests beyond Python's (mutations
   showed them uncaught): the window stays zoomed, not the record's rectangle scaled (the record unzoomed, since its
   `zoomed` defaults true), for the viewer and the editor. The pty driver's `nostore` mode is `filehist` with both off.
+- Wiring inactive settings (Python's `69d1ea639`): seven more settings are honoured. Editor's *Auto indent* (`FileEditor`'s
+  `new_line`); File Manager Setup's *Space toggles* (`Shell::enables` of `ToggleMarkBySpace`), *BS upper dir* and *Del
+  erases* (`Manager::enables` of the `by_key` `GoParent`/`Delete`: Shift+Backspace, Ctrl+PgUp and F8 unaffected),
+  *Column titles* (a free `follow_column_titles(view_mode, header)`, an effect from `Panel::mounted` and called by
+  `cycle_view_mode`; the dividers stay), *Tag character*/*Tag sign* (**`Panel::tag_char` is now `Option<char>`**, None
+  off -- Python's `""` --, the sign's first character, `√` for empty, `+` on the ASCII tier for a non-ASCII sign); New
+  Manager defaults' *Files highlight* (`row_style`), *Current file* and *Selected files* (`footer_text`), read live by
+  every panel. *Info divider* stays unhonoured. The settings tests' `config_in` is `impl Drop + use<>`, so a fixture
+  can return it beside the directory. Tests beyond Python's (mutations showed them uncaught): Shift+Backspace still
+  goes up, an empty sign and the ASCII tier, the heading not painted. Equivalent mutant left: the heading's
+  `header > 0` guard (the first row paints over it). The pty driver's `wired` mode presets six of them.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1487,7 +1498,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1f3a701ec` "Setting to store view/edit position". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `69d1ea639` "Wiring inactive settings". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1498,7 +1509,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `69d1ea639` "Wiring inactive settings". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `81ab3c4b1` "Copy flush buffer". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

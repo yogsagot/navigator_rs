@@ -671,7 +671,7 @@ section! {
         create_backup: bool = false, "Create backup files", honoured = false;
         backspace_unindents: bool = true, "Backspace unindents", honoured = false;
         auto_brackets: bool = false, "Close brackets as they are typed", honoured = false;
-        auto_indent: bool = true, "Auto indent", honoured = false;
+        auto_indent: bool = true, "Enter indents the new line as the one above";
         autowrap: bool = false, "Wrap at the right margin", honoured = false;
         justify_on_wrap: bool = false, "Justify on wrap", honoured = false;
         vertical_blocks: bool = false, "Column blocks rather than stream ones";
@@ -735,15 +735,17 @@ section! {
         drag_drop_columns: bool = false, "Drag-and-drop from columns", honoured = false;
         beep_after_copy: bool = false, "Ring the terminal's bell after a copy", honoured = false;
         enter_opens_archive: bool = true, "Enter opens an archive", honoured = false;
-        space_toggles_selection: bool = true, "Space toggles selection", honoured = false;
-        del_erases: bool = true, "Del erases files", honoured = false;
+        space_toggles_selection: bool = true,
+            "Space tags the cursor's file while the command line is empty";
+        del_erases: bool = true, "Del erases files while the command line is empty";
         use_arrows: bool = true, "Use the arrow keys", honoured = false;
         /// DN's default was off; Navigator's Backspace has always gone up.
-        bs_upper_dir: bool = true, "Backspace goes to the parent directory", honoured = false;
-        column_titles: bool = true, "Column titles", honoured = false;
+        bs_upper_dir: bool = true,
+            "Backspace goes to the parent directory while the command line is empty";
+        column_titles: bool = true, "Column titles in the detailed and list modes";
         info_divider: bool = true, "Info divider", honoured = false;
-        tag_character: bool = true, "Tag character", honoured = false;
-        tag_sign: String = "√", "Tag sign", honoured = false;
+        tag_character: bool = true, "Mark a tagged file with the tag sign";
+        tag_sign: String = "√", "Tag sign; empty means √";
     }
 }
 
@@ -771,11 +773,11 @@ section! {
         sort_by: String = "name", "Sort by", choices = PanelDefaultsData::SORT_BY,
             aliases = &[("group", "type")], honoured = false;
         directory_length: bool = false, "Directory length", honoured = false;
-        current_file: bool = true, "Current file", honoured = false;
-        selected_files: bool = true, "Selected files", honoured = false;
+        current_file: bool = true, "The info line names the current file";
+        selected_files: bool = true, "The info line totals the selected files";
         totals: bool = false, "Totals", honoured = false;
         free_space: bool = true, "Free space", honoured = false;
-        files_highlight: bool = true, "Files highlight", honoured = false;
+        files_highlight: bool = true, "Colour files by type";
         executables_first: bool = true, "Executables first", honoured = false;
         archives_first: bool = true, "Archives first", honoured = false;
         left_panel: String = "files", "Left panel in a new Manager",

@@ -499,6 +499,8 @@ impl FileEditor {
     }
 
     /// `MakeEnter`: split the line, and indent the new one as this one is.
+    ///
+    /// The indent only under the Editor setup's *Auto indent*.
     fn new_line(&self) {
         self.begin(None);
         let (index, _) = self.index();
@@ -510,7 +512,8 @@ impl FileEditor {
         let tail_blank = tail
             .iter()
             .all(|code| code.char().is_some_and(char::is_whitespace));
-        if at.index <= indent.len() {
+        let auto_indent = crate::settings::shared().editor.auto_indent.get_untracked();
+        if at.index <= indent.len() || !auto_indent {
             indent.clear();
         }
         let mut inserted = self.buffer.borrow().document.newline.text();

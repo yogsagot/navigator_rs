@@ -43,7 +43,7 @@ use navml::widgets::dialog::field::Field;
 
 /// Point [`settings::config_dir`] into `directory` until dropped, as
 /// Python's conftest points `XDG_CONFIG_HOME` into the test's own.
-fn config_in(directory: &Path) -> impl Drop {
+fn config_in(directory: &Path) -> impl Drop + use<> {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -1829,4 +1829,361 @@ fn an_inserted_name_after_a_backslash_is_a_word_of_its_own() {
     line.set_text("echo a\\");
     line.insert_name("b");
     assert_eq!(line.value(), "echo a\\ b ");
+}
+
+// -- File Manager Setup, New Manager defaults, the editor's Auto indent -----------
+
+/// `alpha/`, `pack.zip` and `plain` (one indented line), with the
+/// settings file in a directory of the test's own.
+fn listing() -> (TempDir, std::path::PathBuf, impl Drop + use<>) {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let config = config_in(&root);
+    let root = root.join("listing");
+    fs::create_dir_all(root.join("alpha")).unwrap();
+    fs::write(root.join("pack.zip"), "x").unwrap();
+    fs::write(root.join("plain"), "    indented\n").unwrap();
+    (directory, root, config)
+}
+
+fn left_panel(context: &AppContext) -> &Panel {
+    super::copy_dialog::left_of(&context.tree)
+}
+
+fn manager_in(context: &AppContext) -> (WidgetId, &Manager) {
+    let tree = &context.tree;
+    let id = tree.get::<Shell>(tree.root().unwrap()).unwrap().manager;
+    (id, tree.get::<Manager>(id).unwrap())
+}
+
+fn press(name: &str) -> Action {
+    KeyEvent::new(name).into()
+}
+
+fn character(char: char) -> Action {
+    KeyEvent {
+        char: Some(char),
+        ..KeyEvent::new(char.to_string())
+    }
+    .into()
+}
+
+#[test]
+fn without_space_toggles_space_types() {
+    let (_directory, root, _config) = listing();
+    settings::shared()
+        .file_manager
+        .space_toggles_selection
+        .set(false);
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            press("down"),
+            character(' '),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let line = tree.get::<CommandLine>(shell.command_line).unwrap().value();
+                note.lock()
+                    .unwrap()
+                    .push((left_panel(context).marked.get().len(), line));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, " ".to_string())]);
+}
+
+#[test]
+fn without_bs_upper_dir_backspace_stays() {
+    let (_directory, root, _config) = listing();
+    settings::shared().file_manager.bs_upper_dir.set(false);
+    let mut app = navigator_in(&root);
+    let alpha = root.join("alpha");
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| left_panel(context).path.set(alpha)),
+            press("backspace"),
+        ],
+    )
+    .unwrap();
+    let left = super::copy_dialog::left_of(&app.context.tree);
+    assert_eq!(left.path.get(), root.join("alpha"));
+}
+
+/// Beyond Python's: Shift+Backspace still goes up with the box unticked.
+#[test]
+fn without_bs_upper_dir_shift_backspace_still_goes_up() {
+    let (_directory, root, _config) = listing();
+    settings::shared().file_manager.bs_upper_dir.set(false);
+    let mut app = navigator_in(&root);
+    let alpha = root.join("alpha");
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| left_panel(context).path.set(alpha)),
+            Action::from(KeyEvent {
+                shift: true,
+                ..KeyEvent::new("backspace")
+            }),
+        ],
+    )
+    .unwrap();
+    let left = super::copy_dialog::left_of(&app.context.tree);
+    assert_eq!(left.path.get(), root);
+}
+
+#[test]
+fn without_del_erases_del_is_disabled_and_f8_is_not() {
+    use crate::widgets::manager::commands::Delete;
+    use navkit::Widget as _;
+
+    let (_directory, root, _config) = listing();
+    settings::shared().file_manager.del_erases.set(false);
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                left_panel(context).cursor.set(2);
+                let (id, manager) = manager_in(context);
+                let tree = &context.tree;
+                note.lock().unwrap().push((
+                    manager.enables(id, tree, &Delete { by_key: true }),
+                    manager.enables(id, tree, &Delete::default()),
+                ));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(false, true)]);
+}
+
+#[test]
+fn column_titles_come_and_go_with_the_setting() {
+    let (_directory, root, _config) = listing();
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (first, second) = (seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| left_panel(context).cycle_view_mode()),
+            Action::call(move |context| {
+                first.lock().unwrap().push(left_panel(context).header.get())
+            }),
+            Action::call(|_| settings::shared().file_manager.column_titles.set(false)),
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                second
+                    .lock()
+                    .unwrap()
+                    .push(left_panel(context).header.get())
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [1, 0]);
+}
+
+#[test]
+fn the_tag_sign_is_the_settings_and_can_be_switched_off() {
+    let (_directory, root, _config) = listing();
+    settings::shared()
+        .file_manager
+        .tag_sign
+        .set("*".to_string());
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (first, second) = (seen.clone(), seen.clone());
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |context| first.lock().unwrap().push(left_panel(context).tag_char())),
+            Action::call(|_| settings::shared().file_manager.tag_character.set(false)),
+            Action::call(move |context| {
+                second.lock().unwrap().push(left_panel(context).tag_char())
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some('*'), None]);
+}
+
+/// Beyond Python's: an empty sign is `√`, and a sign the ASCII tier cannot
+/// draw is `+` there, while an ASCII one stays.
+#[test]
+fn an_empty_tag_sign_is_the_check_and_ascii_keeps_only_ascii() {
+    use navkit::capabilities::FULL;
+    use navkit::glyphs::GLYPHS_ASCII;
+
+    let (_directory, root, _config) = listing();
+    let ascii = |root: &Path| {
+        Navigator::application(root.to_path_buf(), root.to_path_buf(), default_scheme())
+            .unwrap()
+            .with_terminal(FakeTerminal::with_info(
+                80,
+                24,
+                navkit::TerminalInfo {
+                    glyphs: GLYPHS_ASCII,
+                    ..FULL
+                },
+            ))
+    };
+    let setup = settings::shared().file_manager;
+    setup.tag_sign.set(String::new());
+    let app = navigator_in(&root);
+    assert_eq!(
+        super::copy_dialog::left_of(&app.context.tree).tag_char(),
+        Some('√')
+    );
+    let app = ascii(&root);
+    assert_eq!(
+        super::copy_dialog::left_of(&app.context.tree).tag_char(),
+        Some('+')
+    );
+    setup.tag_sign.set("#x".to_string());
+    assert_eq!(
+        super::copy_dialog::left_of(&app.context.tree).tag_char(),
+        Some('#')
+    );
+}
+
+#[test]
+fn without_files_highlight_every_file_is_plain() {
+    use navml::widgets::dialog::list_viewer::ListPainter;
+
+    let (_directory, root, _config) = listing();
+    settings::shared().panel_defaults.files_highlight.set(false);
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|_| {}),
+            Action::call(move |context| {
+                let panel = left_panel(context);
+                let index = panel
+                    .entries()
+                    .iter()
+                    .position(|entry| entry.name == "pack.zip")
+                    .unwrap();
+                let item = panel.items.get()[index].clone();
+                let style = ListPainter::row_style(panel, panel, index, &item);
+                note.lock()
+                    .unwrap()
+                    .push(style == panel.geometry.part_style("row", &[], &[]));
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+#[test]
+fn the_info_line_shows_only_what_the_defaults_ask_for() {
+    let (_directory, root, _config) = listing();
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<String>>>| {
+        let seen = seen.clone();
+        Action::call(move |context| seen.lock().unwrap().push(left_panel(context).footer_text()))
+    };
+    run_app(
+        &mut app,
+        vec![
+            cursor_on("plain"),
+            Action::call(|context| {
+                left_panel(context)
+                    .marked
+                    .set(["pack.zip".to_string()].into_iter().collect())
+            }),
+            Action::call(|_| {}),
+            look(&seen),
+            Action::call(|_| settings::shared().panel_defaults.selected_files.set(false)),
+            look(&seen),
+            Action::call(|_| settings::shared().panel_defaults.current_file.set(false)),
+            look(&seen),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains("selected files"), "{}", seen[0]);
+    assert_eq!(seen[1..], [" plain ".to_string(), String::new()]);
+}
+
+#[test]
+fn without_auto_indent_enter_starts_the_new_line_at_the_margin() {
+    let (_directory, root, _config) = listing();
+    settings::shared().editor.auto_indent.set(false);
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let note = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            cursor_on("plain"),
+            press("f4"),
+            Action::call(|_| {}),
+            press("end"),
+            press("enter"),
+            character('x'),
+            Action::call(move |context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+                let desktop = tree
+                    .get::<navml::widgets::desktop::Desktop>(shell.desktop)
+                    .unwrap();
+                let window = tree
+                    .get::<EditWindow>(desktop.active_window.get().unwrap())
+                    .unwrap();
+                let editor = tree.get::<FileEditor>(window.editor).unwrap();
+                note.lock().unwrap().push(editor.encode());
+            }),
+        ],
+    )
+    .unwrap();
+    assert_eq!(seen.lock().unwrap()[0], b"    indented\nx\n");
+}
+
+/// Beyond Python's: with *Column titles* off the heading row is not drawn,
+/// though the dividers still are.
+#[test]
+fn without_column_titles_no_heading_is_painted() {
+    use super::copy_dialog::screen_text;
+
+    let (_directory, root, _config) = listing();
+    let mut app = navigator_in(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<String>>>| {
+        let seen = seen.clone();
+        Action::call(move |context| {
+            let screen = screen_text(context);
+            seen.lock().unwrap().push(screen.lines().nth(2).unwrap().to_string());
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            Action::call(|context| left_panel(context).cycle_view_mode()),
+            Action::call(|_| {}),
+            look(&seen),
+            Action::call(|_| settings::shared().file_manager.column_titles.set(false)),
+            Action::call(|_| {}),
+            look(&seen),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].contains("Size"), "{}", seen[0]);
+    assert!(!seen[1].contains("Size"), "{}", seen[1]);
+    assert!(seen[1].contains('│'), "{}", seen[1]);
 }

@@ -1086,13 +1086,25 @@ impl Panel {
             .collect()
     }
 
-    /// The tag's glyph on this terminal.
-    pub fn tag_char(&self) -> char {
-        if self.geometry.glyphs() > GLYPHS_ASCII {
-            Panel::TAG_CHAR
-        } else {
-            Panel::TAG_CHAR_ASCII
+    /// The tag sign on this terminal, or none with File Manager Setup's
+    /// *Tag character* off: the colour alone.
+    ///
+    /// The sign is *Tag sign*'s first character, [`Panel::TAG_CHAR`] where it
+    /// is empty; [`Panel::TAG_CHAR_ASCII`] where the terminal draws ASCII only
+    /// and the sign is not ASCII.  Python answers `""` for none.
+    pub fn tag_char(&self) -> Option<char> {
+        let setup = crate::settings::shared().file_manager;
+        if !setup.tag_character.get() {
+            return None;
         }
+        let sign = setup
+            .tag_sign
+            .with(|sign| sign.chars().next())
+            .unwrap_or(Panel::TAG_CHAR);
+        if self.geometry.glyphs() <= GLYPHS_ASCII && !sign.is_ascii() {
+            return Some(Panel::TAG_CHAR_ASCII);
+        }
+        Some(sign)
     }
 
     // -- painting -----------------------------------------------------------
@@ -1128,8 +1140,7 @@ impl Panel {
     pub fn cycle_view_mode(&self) {
         let mode = self.view_mode.get_untracked().next();
         self.view_mode.set(mode);
-        self.header
-            .set(if mode == ShowMode::Simple { 0 } else { 1 });
+        follow_column_titles(self.view_mode, self.base.header);
         self.name_scroll.set(0);
     }
 
@@ -1317,8 +1328,9 @@ impl Panel {
     ) {
         let gutter = self.gutter().min(width);
         if gutter > 0 {
-            let mark = if self.is_marked(entry) {
-                self.tag_char().to_string()
+            let tag = self.tag_char().filter(|_| self.is_marked(entry));
+            let mark = if let Some(tag) = tag {
+                tag.to_string()
             } else if show_icons_of(&self.geometry) {
                 let bookmarked = self.is_bookmarked(entry);
                 icons::icon_for(&entry.name, entry.is_dir, entry.type_mark(), bookmarked)
@@ -1382,7 +1394,16 @@ impl Panel {
         if let Some(text) = self.quick_search.get() {
             return format!("{}{text} ", Panel::SEARCH_LABEL);
         }
-        let marked = self.marked_entries();
+        // New Manager defaults' *Selected files* and *Current file* say which
+        // of the two the line may show; with neither it is empty.  Read live
+        // rather than copied into each new manager as DN's were, so the boxes
+        // apply to the panels already open.
+        let shown = crate::settings::shared().panel_defaults;
+        let marked = if shown.selected_files.get() {
+            self.marked_entries()
+        } else {
+            Vec::new()
+        };
         let summary = if !marked.is_empty() {
             // DN's info line: `dlBytesIn` and `dlSelectedFiles`.
             let size: u64 = marked.iter().map(|entry| entry.size).sum();
@@ -1391,6 +1412,8 @@ impl Panel {
                 grouped(size),
                 marked.len()
             )
+        } else if !shown.current_file.get() {
+            return String::new();
         } else {
             match self.selected_entry() {
                 Some(DirEntry {
@@ -1440,6 +1463,15 @@ impl Panel {
     }
 }
 
+/// The heading row: the detailed and list modes', under File Manager Setup's
+/// *Column titles*; also an effect, so unticking it takes the row away at
+/// once.  The dividers stay either way.
+fn follow_column_titles(view_mode: Reactive<ShowMode>, header: Reactive<i32>) {
+    let titled = view_mode.get() != ShowMode::Simple
+        && crate::settings::shared().file_manager.column_titles.get();
+    header.set(if titled { 1 } else { 0 });
+}
+
 impl ListPainter for Panel {
     fn title_text(&self, _list: &ListViewer) -> String {
         Panel::title_text(self)
@@ -1455,7 +1487,14 @@ impl ListPainter for Panel {
         if entry.is_some_and(|entry| entry.is_dir) {
             classes.push("directory");
         }
+        // New Manager defaults' *Files highlight*: off, every file is
+        // coloured alike (read live, as the info line's boxes are).
+        let highlight = crate::settings::shared()
+            .panel_defaults
+            .files_highlight
+            .get();
         if let Some(category) = entry
+            .filter(|_| highlight)
             .and_then(|entry| filetypes::category_of(&entry.name, entry.is_dir, entry.type_mark()))
         {
             classes.push(category);
@@ -1559,7 +1598,8 @@ impl ListPainter for Panel {
     /// The column titles, and the dividers from them down to the last row.
     ///
     /// Drawn before the rows, so the cursor bar covers a divider it crosses
-    /// -- DN's did.  Nothing in the simple mode, and nothing over an error.
+    /// -- DN's did.  Nothing in the simple mode, and nothing over an error;
+    /// the dividers alone with *Column titles* off.
     /// A divider meets the frame in a tee at each end, `┬`/`┴` or `╤`/`╧` as
     /// the frame is single or double, except where the title or the footer
     /// already stands on that cell.
@@ -1581,15 +1621,17 @@ impl ListPainter for Panel {
             if shown <= 0 {
                 break;
             }
-            let text: String = text.chars().take(shown as usize).collect();
-            let length = text.chars().count() as i32;
-            surface.draw_text(
-                x + (shown - length).div_euclid(2),
-                top,
-                &text,
-                heading,
-                Some(shown),
-            );
+            if list.header.get() > 0 {
+                let text: String = text.chars().take(shown as usize).collect();
+                let length = text.chars().count() as i32;
+                surface.draw_text(
+                    x + (shown - length).div_euclid(2),
+                    top,
+                    &text,
+                    heading,
+                    Some(shown),
+                );
+            }
             // Dividers go between columns: none after the last one.
             let edge = x + width;
             if index + 1 < spans.len() && edge < right {
@@ -1644,6 +1686,9 @@ impl Widget for Panel {
             }
         })
         .named("Panel.end_search_unfocused");
+        let (view_mode, header) = (self.view_mode, self.base.header);
+        tree.effect(id, move || follow_column_titles(view_mode, header))
+            .named("Panel.follow_column_titles");
     }
 
     fn edits_text_now(&self) -> Option<Computed<bool>> {

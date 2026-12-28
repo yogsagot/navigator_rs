@@ -2267,6 +2267,17 @@ impl Widget for Manager {
             // Disabled, so Del deletes a character and Shift+Del cuts.
             return false;
         }
+        if command
+            .downcast_ref::<Delete>()
+            .is_some_and(|delete| delete.by_key)
+            && !crate::settings::shared()
+                .file_manager
+                .del_erases
+                .get_untracked()
+        {
+            // File Manager Setup's *Del erases* off: F8 still does.
+            return false;
+        }
         if command.is::<DeleteSingle>() {
             return !(tree.geometry(self.directory_tree).focus_within.get()
                 || tree.geometry(self.quick).focus_within.get())
@@ -2305,6 +2316,16 @@ impl Widget for Manager {
         } else if let Some(invert) = command.downcast_ref::<InvertSelection>() {
             invert.by_key
         } else if let Some(go) = command.downcast_ref::<GoParent>() {
+            if go.by_key
+                && !crate::settings::shared()
+                    .file_manager
+                    .bs_upper_dir
+                    .get_untracked()
+            {
+                // File Manager Setup's *BS upper dir* off: Shift+Backspace
+                // and Ctrl+PgUp still go up.
+                return false;
+            }
             // Disabled with text on the line, Backspace edits it.
             go.by_key
         } else if command.is::<ToggleMark>() || command.is::<QuickSearch>() {

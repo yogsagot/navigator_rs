@@ -1484,8 +1484,13 @@ impl Widget for Shell {
         if command.is::<ToggleMarkBySpace>() {
             // `CmdLine.Str <> ''`: once anything is on the line -- a blank
             // included -- Space types.  Otherwise it is Insert, wherever the
-            // file manager would take Insert.
-            return self.command_line(tree).value().is_empty()
+            // file manager would take Insert.  File Manager Setup's *Space
+            // toggles* off, it always types.
+            return crate::settings::shared()
+                .file_manager
+                .space_toggles_selection
+                .get_untracked()
+                && self.command_line(tree).value().is_empty()
                 && self.active_manager(tree).is_some_and(|manager| {
                     tree.get::<Manager>(manager)
                         .is_some_and(|found| found.enables(manager, tree, &ToggleMark))
