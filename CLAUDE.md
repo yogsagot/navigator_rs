@@ -1256,6 +1256,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   ` ;`. A line that was only a comment does not end a continued value; a blank one still does. Its test half came
   with the previous step. Tests beyond Python's (mutations showed them uncaught): a `#` not after whitespace stays in
   the value, a comment line inside a continued value, and a long option's two spaces.
+- Interface settings honoured (Python's `031da6381` "Settings"): *Hide menu bar* (the bar's `inline_style` bound
+  in `Shell::screen` to `dock: none` or `dock: top; basis: 1`, `Declarations` parsed once; `visible` while unticked
+  or a menu is open, `MenuBar::current >= 0`; `shell.nml` now lists the console and desktop *before* the bar, which
+  has `width: parent.width`, `height: 1`, so it floats over the desktop's top row), *ESC for user screen* (Esc the
+  command line declined -- an empty line -- toggles the console from `Shell::on_key`), *Hide command line* (its
+  `visible`, no keys from `on_key`, and the line's commands disabled in `Shell::enables`), *Auto hide command line*
+  (shown only while the line holds text) and *Block insert cursor* (a `Shell` `:block_insert` state, a `Reactive`
+  bound to the setting since a state must be one, and the sheet's `Shell:block_insert { caret: block }`, as the
+  `Shell` answers the caret). One test beyond Python's (a mutation showed it uncaught): a hidden line takes no
+  Ctrl+Enter name. The pty driver's `hiding` mode ticks three of them in the dialog and uses them.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1267,7 +1277,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `c37485512` "Settings ini comments fix". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `031da6381` "Settings". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1278,7 +1288,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `031da6381` "Settings".
+Next: `0665f8373` "Settings use internal terminal".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

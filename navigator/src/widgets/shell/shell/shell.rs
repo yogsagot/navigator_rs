@@ -13,7 +13,7 @@ use navml::widgets::dialog::tree_view::ChosenEvent;
 use navkit::commands::Command;
 use navkit::events::{CustomEvent, EventType, KeyEvent};
 use navkit::reactive::Reactive;
-use navkit::stylesheet::Stylesheet;
+use navkit::stylesheet::{Declarations, Stylesheet};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::desktop::{Desktop, EmptiedEvent, OpenedEvent};
@@ -196,9 +196,9 @@ impl Shell {
                 (shell.command_prompt(tree), shell.command_prompt_cells(tree))
             });
             let caret = line_widget.caret();
-            // Options > Configuration > Interface: `ouiClock` and
-            // `ouiHideStatus`.  Bound here rather than in the markup, as
-            // Python's are: the lines read only the settings.
+            // Options > Configuration > Interface: `ouiClock`, `ouiHideStatus`,
+            // `ouiHideMenu` and `ouiHideCmdline`.  Bound here rather than in
+            // the markup, as Python's are: the lines read only the settings.
             let interface = crate::settings::shared().interface;
             tree.geometry(markup.clock)
                 .visible
@@ -206,6 +206,43 @@ impl Shell {
             tree.geometry(markup.keybar)
                 .visible
                 .bind(move || !interface.hide_status_line.get());
+            // *Auto hide Command Line*: DN 1.51 declared the box and never
+            // read it, so this is the behaviour its `CheckSize` and
+            // `ToggleCmdLine` gave a hidden line -- shown once it holds text,
+            // its row back to the desktop once it is empty again.
+            let typed = tree.get::<CommandLine>(line).expect("a CommandLine").value;
+            tree.geometry(line).visible.bind(move || {
+                !interface.hide_command_line.get()
+                    && (!interface.auto_hide_command_line.get() || !typed.get().is_empty())
+            });
+            // A hidden bar gives the desktop its row and floats over it while
+            // a menu is open -- `current` is -1 only while none is.
+            let docked = Declarations::parse("dock: top; basis: 1").expect("a dock");
+            let floating = Declarations::parse("dock: none").expect("a dock");
+            let menu = tree.geometry(markup.menu);
+            menu.inline_style.bind(move || {
+                if interface.hide_menu_bar.get() {
+                    floating.clone()
+                } else {
+                    docked.clone()
+                }
+            });
+            let current = tree
+                .find::<MenuBar>(markup.menu)
+                .expect("a MenuBar")
+                .current;
+            menu.visible
+                .bind(move || !interface.hide_menu_bar.get() || current.get() >= 0);
+            // The `:block_insert` state: Interface's *Block Insert Cursor*.
+            // `ouiBlockInsertCursor` swapped `TCommandLine`'s two cursors, so
+            // inserting showed DN's block.  The line only inserts, so the
+            // state is the setting.  It is this screen's rather than the
+            // line's because the caret is answered from here
+            // (`cursor_position`), and the application takes its shape from
+            // whoever answers.
+            let block_insert = Reactive::new(false).named("Shell.block_insert");
+            block_insert.bind(move || interface.block_insert_cursor.get());
+            geometry.add_state("block_insert", block_insert);
             let busy = tree.get::<Console>(console).expect("a Console").busy;
             Shell {
                 line: tree.geometry(line),
@@ -1201,7 +1238,16 @@ impl Widget for Shell {
             || command.is::<CompleteCommandLine>()
             || command.is::<InsertName>()
             || command.is::<InsertPath>();
-        if line_keys && Shell::editor_has_keys(tree) {
+        // A hidden command line runs and takes nothing: DN's
+        // `cmExecCommandLine` and `cmInsertName` did nothing under
+        // `ouiHideCmdline`, and the keys fall through to the panel.
+        if line_keys
+            && (Shell::editor_has_keys(tree)
+                || crate::settings::shared()
+                    .interface
+                    .hide_command_line
+                    .get_untracked())
+        {
             return false;
         }
         if command.is::<InsertName>() || command.is::<InsertPath>() {
@@ -1439,10 +1485,29 @@ impl Widget for Shell {
         {
             return handled(true);
         }
+        let interface = crate::settings::shared().interface;
+        // `ouiHideCmdline`: a hidden line takes no keys at all, as
+        // `TCommandLine.HandleEvent` took none.
+        if interface.hide_command_line.get_untracked() {
+            return handled(false);
+        }
         if self.console_is_the_terminal(tree) && self.terminal_key(tree, event) {
             return handled(true);
         }
-        Box::pin(async move { self.type_on_line(tree, event).await })
+        Box::pin(async move {
+            if self.type_on_line(tree, event).await {
+                return true;
+            }
+            // *ESC for user screen* (`ouiEsc`): Esc with nothing on the line
+            // sends `cmShowUserScreen` -- here Ctrl+O's console, which Esc
+            // puts away again as any key closed DN's user screen.  A line
+            // with text was cleared by the Esc above instead.
+            if event.matches(&["escape"]) && interface.esc_user_screen.get_untracked() {
+                toggle(tree, self.console, self.desktop, self.console_visible);
+                return true;
+            }
+            false
+        })
     }
 }
 

@@ -536,13 +536,12 @@ section! {
     ) {
         clock: bool = true, "Show the clock at the menu bar's right end";
         /// DN's default hid it; Navigator has always shown it.
-        hide_menu_bar: bool = false, "Hide the menu bar until F10", honoured = false;
+        hide_menu_bar: bool = false, "Hide the menu bar until F10";
         hide_status_line: bool = false, "Hide the key bar";
-        esc_user_screen: bool = false, "Esc shows the console", honoured = false;
-        hide_command_line: bool = false, "Hide the command line", honoured = false;
-        auto_hide_command_line: bool = false,
-            "Hide the command line while it is empty", honoured = false;
-        block_insert_cursor: bool = false, "Block cursor for insert mode", honoured = false;
+        esc_user_screen: bool = false, "Esc on an empty command line toggles the console";
+        hide_command_line: bool = false, "Hide the command line, and type nothing on it";
+        auto_hide_command_line: bool = false, "Hide the command line while it is empty";
+        block_insert_cursor: bool = false, "Block cursor on the command line";
         store_editor_position: bool = false, "Store the editor's position", honoured = false;
         store_viewer_position: bool = false, "Store the viewer's position", honoured = false;
         track_editing: bool = false, "Track editing history", honoured = false;

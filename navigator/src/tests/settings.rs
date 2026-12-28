@@ -30,6 +30,7 @@ use crate::widgets::manager::panel::Panel;
 use crate::widgets::setup::editor_defaults_dialog::EditorDefaultsDialog;
 use crate::widgets::setup::fm_setup_dialog::FMSetupDialog;
 use crate::widgets::setup::interface_dialog::InterfaceDialog;
+use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::commands::{
     EditorDefaults, FileManagerSetup, InterfaceSetup, SetupConfirmation,
 };
@@ -830,4 +831,245 @@ fn a_long_option_pushes_its_comment_two_spaces_on() {
         text.contains(&format!("description_files = {long}  # ")),
         "{text}"
     );
+}
+
+// -- Interface: the menu bar, the command line, Esc and the caret -----------------
+
+/// The screen's root widget.
+fn shell_of(context: &AppContext) -> &Shell {
+    let tree = &context.tree;
+    tree.get::<Shell>(tree.root().unwrap()).unwrap()
+}
+
+/// Run `actions`, each `look` pushing what it reads into the answer.
+fn looks<T: Send + 'static>(
+    app: &mut Application<Navigator>,
+    look: fn(&AppContext) -> T,
+    steps: Vec<Option<Action>>,
+) -> Vec<T> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let actions = steps
+        .into_iter()
+        .map(|step| {
+            step.unwrap_or_else(|| {
+                let seen = seen.clone();
+                Action::call(move |context| seen.lock().unwrap().push(look(context)))
+            })
+        })
+        .collect();
+    run_app(app, actions).unwrap();
+    std::mem::take(&mut *seen.lock().unwrap())
+}
+
+fn x_key() -> Action {
+    KeyEvent {
+        char: Some('x'),
+        ..KeyEvent::new("x")
+    }
+    .into()
+}
+
+fn idle() -> Option<Action> {
+    Some(Action::call(|_| {}))
+}
+
+#[test]
+fn a_hidden_menu_bar_gives_its_row_and_shows_only_while_open() {
+    settings::shared().interface.hide_menu_bar.set(true);
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| {
+            let shell = shell_of(context);
+            let tree = &context.tree;
+            (
+                tree.geometry(shell.menu).visible.get(),
+                tree.frame(shell.desktop).y,
+            )
+        },
+        vec![
+            None,
+            Some(KeyEvent::new("f10").into()),
+            idle(),
+            None,
+            Some(KeyEvent::new("escape").into()),
+            idle(),
+            None,
+        ],
+    );
+    // The desktop keeps the top row throughout: the open bar floats over it.
+    assert_eq!(seen, [(false, 0), (true, 0), (false, 0)]);
+}
+
+#[test]
+fn a_shown_menu_bar_is_docked_above_the_desktop() {
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| {
+            let shell = shell_of(context);
+            let tree = &context.tree;
+            (
+                tree.geometry(shell.menu).visible.get(),
+                tree.frame(shell.menu).y,
+                tree.frame(shell.desktop).y,
+            )
+        },
+        vec![None],
+    );
+    assert_eq!(seen, [(true, 0, 1)]);
+}
+
+/// The command line's visibility, the desktop's height and the line's text.
+fn line_and_desktop(context: &AppContext) -> (bool, i32, String) {
+    let shell = shell_of(context);
+    let tree = &context.tree;
+    (
+        tree.geometry(shell.command_line).visible.get(),
+        tree.frame(shell.desktop).height,
+        tree.get::<CommandLine>(shell.command_line).unwrap().value(),
+    )
+}
+
+#[test]
+fn a_hidden_command_line_gives_its_row_and_takes_no_keys() {
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = looks(
+        &mut app,
+        line_and_desktop,
+        vec![
+            None,
+            Some(Action::call(|_| {
+                settings::shared().interface.hide_command_line.set(true)
+            })),
+            idle(),
+            Some(x_key()),
+            idle(),
+            None,
+        ],
+    );
+    let [(shown, height, _), (hidden, hidden_height, typed)] = &seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert!(*shown && !*hidden);
+    assert_eq!(*hidden_height, height + 1);
+    assert_eq!(typed, "");
+}
+
+#[test]
+fn an_auto_hidden_command_line_shows_only_while_it_has_text() {
+    settings::shared()
+        .interface
+        .auto_hide_command_line
+        .set(true);
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = looks(
+        &mut app,
+        line_and_desktop,
+        vec![
+            None,
+            Some(x_key()),
+            idle(),
+            None,
+            Some(KeyEvent::new("escape").into()),
+            idle(),
+            None,
+        ],
+    );
+    let visible: Vec<bool> = seen.iter().map(|(visible, _, _)| *visible).collect();
+    assert_eq!(visible, [false, true, false]);
+    assert_eq!(seen[1].1, seen[0].1 - 1);
+    assert_eq!(seen[2].1, seen[0].1);
+}
+
+fn esc_twice(ticked: bool) -> Vec<bool> {
+    settings::shared().interface.esc_user_screen.set(ticked);
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    looks(
+        &mut app,
+        |context| shell_of(context).console_visible.get(),
+        vec![
+            Some(KeyEvent::new("escape").into()),
+            idle(),
+            None,
+            Some(KeyEvent::new("escape").into()),
+            idle(),
+            None,
+        ],
+    )
+}
+
+#[test]
+fn esc_on_an_empty_line_shows_the_user_screen_when_ticked() {
+    assert_eq!(esc_twice(true), [true, false]);
+}
+
+#[test]
+fn esc_on_an_empty_line_does_nothing_unticked() {
+    assert_eq!(esc_twice(false), [false, false]);
+}
+
+#[test]
+fn esc_on_a_line_with_text_clears_it_instead() {
+    settings::shared().interface.esc_user_screen.set(true);
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| {
+            let (_, _, value) = line_and_desktop(context);
+            (value, shell_of(context).console_visible.get())
+        },
+        vec![
+            Some(x_key()),
+            Some(KeyEvent::new("escape").into()),
+            idle(),
+            None,
+        ],
+    );
+    assert_eq!(seen, [(String::new(), false)]);
+}
+
+#[test]
+fn block_insert_cursor_makes_the_command_lines_caret_a_block() {
+    let temporary = TempDir::new().unwrap();
+    let mut app = navigator_in(temporary.path());
+    run_app(&mut app, vec![x_key(), Action::call(|_| {})]).unwrap();
+    let before = app.cursor().unwrap().2;
+    settings::shared().interface.block_insert_cursor.set(true);
+    run_app(&mut app, vec![Action::call(|_| {})]).unwrap();
+    let after = app.cursor().unwrap().2;
+    assert_eq!((before.as_str(), after.as_str()), ("default", "block"));
+}
+
+/// Beyond Python's tests: a hidden line's commands are off too, so Ctrl+Enter
+/// puts no name on it.
+#[test]
+fn a_hidden_command_line_takes_no_inserted_name() {
+    settings::shared().interface.hide_command_line.set(true);
+    let temporary = TempDir::new().unwrap();
+    fs::write(temporary.path().join("one.txt"), "one").unwrap();
+    let mut app = navigator_in(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| line_and_desktop(context).2,
+        vec![
+            Some(cursor_on("one.txt")),
+            Some(
+                KeyEvent {
+                    ctrl: true,
+                    ..KeyEvent::new("enter")
+                }
+                .into(),
+            ),
+            idle(),
+            None,
+        ],
+    );
+    assert_eq!(seen, [String::new()]);
 }
