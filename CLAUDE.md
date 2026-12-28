@@ -1249,6 +1249,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   non-empty and read-only auto-Yes; F3/F4 running `$PAGER`/`$EDITOR` with the internal viewer or editor off; the
   viewer's hex mode and wrap; the editor's tab size and vertical blocks; Editor/Viewer's blank-as-nought and floor
   of 1; an empty tag sign keeping the old one; the palette setting.
+- Settings ini comments (Python's `c37485512`): each option's comment is on its own line at
+  `settings::COMMENT_COLUMN` (44, characters as Python's `len`; a longer line two spaces after the value), each
+  section's title under its header, and the reader cuts an inline comment (`INLINE_COMMENT_PREFIXES`, `#` or `;` at
+  a line's start or after whitespace: `configparser`'s `inline_comment_prefixes`), so a value cannot hold ` #` or
+  ` ;`. A line that was only a comment does not end a continued value; a blank one still does. Its test half came
+  with the previous step. Tests beyond Python's (mutations showed them uncaught): a `#` not after whitespace stays in
+  the value, a comment line inside a continued value, and a long option's two spaces.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1260,7 +1267,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `eeea03437` "Settings in navigator.ini file". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `c37485512` "Settings ini comments fix". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1271,7 +1278,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `c37485512` "Settings ini comments fix" (its test half already taken).
+Next: `031da6381` "Settings".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

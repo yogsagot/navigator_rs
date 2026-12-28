@@ -128,7 +128,12 @@ fn a_missing_file_is_written_with_every_default() {
             );
         }
     }
-    assert!(text.contains("# Show the clock at the menu bar's right end\nclock = yes"));
+    // The option's comment on its line at a fixed column; the section's under its header.
+    assert!(text.contains(&format!(
+        "\nclock = yes{}# Show the clock at the menu bar's right end\n",
+        " ".repeat(33)
+    )));
+    assert!(text.contains("[interface]\n# Options > Configuration > Interface"));
     assert_eq!(settings.path(), Some(path));
 }
 
@@ -152,7 +157,11 @@ fn what_is_written_reads_back_the_same() {
 fn a_value_edited_by_hand_is_read() {
     let temporary = TempDir::new().unwrap();
     let path = temporary.path().join("n.ini");
-    fs::write(&path, "[interface]\nclock = off\n[editor]\ntab_size = 2\n").unwrap();
+    fs::write(
+        &path,
+        "[interface]\nclock = off   # mine\n[editor]\ntab_size = 2 ; also mine\n",
+    )
+    .unwrap();
     let settings = settings::shared();
     assert!(settings.load(&path).unwrap().is_empty());
     assert!(!settings.interface.clock.get());
@@ -794,4 +803,31 @@ fn an_empty_tag_sign_keeps_the_old_one() {
     assert!(!before.is_empty());
     assert_eq!(settings::shared().file_manager.tag_sign.get(), before);
     assert!(config_path().exists());
+}
+
+#[test]
+fn a_hash_not_after_whitespace_is_part_of_the_value() {
+    loaded("[mine]\nx = a#b;c  # comment\n").unwrap();
+    let text = settings::shared().render();
+    assert!(text.contains("x = a#b;c\n"), "{text}");
+}
+
+#[test]
+fn a_comment_line_does_not_end_a_continued_value() {
+    loaded("[mine]\nx = first\n  # a note\n  second\n").unwrap();
+    let text = settings::shared().render();
+    assert!(text.contains("second"), "{text}");
+    assert!(!text.contains("a note"), "{text}");
+}
+
+#[test]
+fn a_long_option_pushes_its_comment_two_spaces_on() {
+    let settings = settings::shared();
+    let long = "x".repeat(50);
+    settings.file_manager.description_files.set(long.clone());
+    let text = settings.render();
+    assert!(
+        text.contains(&format!("description_files = {long}  # ")),
+        "{text}"
+    );
 }

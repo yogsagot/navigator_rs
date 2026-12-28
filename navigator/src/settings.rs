@@ -24,7 +24,8 @@
 //!   once.  That replaces DN's `cmUpdateConfig` broadcast.
 //! * The schema is the `section!` invocation: the field's name is the ini
 //!   key, its type is how the value is read, and its doc string is the comment
-//!   written above it.
+//!   written on its line, at [`COMMENT_COLUMN`]; a section's title sits right
+//!   under its header.
 //! * [`Settings::save`] writes to a temporary file renamed over the old one.
 //!   Saving one section re-reads the file first and replaces only that
 //!   section, so an edit made by hand while Navigator runs survives a dialog's
@@ -32,8 +33,10 @@
 //!   written by hand are not: the generated ones replace them.
 //!
 //! The file is read by hand, as Python's `configparser` reads it: `[section]`
-//! headers, `key = value` or `key: value` (the key lower-cased), whole-line
-//! `#` and `;` comments, a value continued on more-indented lines, and a
+//! headers, `key = value` or `key: value` (the key lower-cased), `#` and `;`
+//! comments -- a whole line, or from a prefix at a line's start or after
+//! whitespace (`inline_comment_prefixes`) -- a value continued on more-indented
+//! lines, and a
 //! repeated section or key refused.  Python's `[DEFAULT]` section, whose keys
 //! `configparser` lends every other section, is a section like any other
 //! here.
@@ -49,6 +52,28 @@ use navkit::reactive::Reactive;
 
 /// The file's name, in the directory [`config_dir`] names.
 pub const FILE_NAME: &str = "navigator.ini";
+
+/// The column every option's comment starts at, after `key = value`.  A
+/// longer line pushes its comment along, two spaces after the value.
+pub const COMMENT_COLUMN: usize = 44;
+
+/// What starts a comment after a value -- so a value cannot hold ` #` or
+/// ` ;`, since everything from there on is read as the comment.
+pub const INLINE_COMMENT_PREFIXES: [char; 2] = ['#', ';'];
+
+/// Where `line`'s comment starts: the first prefix at the line's start or
+/// after whitespace, as `configparser` looks for an inline one.
+fn comment_start(line: &str) -> Option<usize> {
+    let mut previous: Option<char> = None;
+    for (at, character) in line.char_indices() {
+        if INLINE_COMMENT_PREFIXES.contains(&character) && previous.is_none_or(char::is_whitespace)
+        {
+            return Some(at);
+        }
+        previous = Some(character);
+    }
+    None
+}
 
 /// `$XDG_CONFIG_HOME/navigator`, or `<home>/.config/navigator` without one.
 ///
@@ -761,12 +786,15 @@ fn parse_ini(text: &str) -> Result<Ini, String> {
     let mut current: Option<usize> = None;
     for (index, raw) in text.lines().enumerate() {
         let number = index + 1;
+        // A comment, whole-line or inline, is cut off first; a line that was
+        // only a comment does not end a continued value, a blank one does.
+        let start = comment_start(raw);
+        let raw = &raw[..start.unwrap_or(raw.len())];
         let stripped = raw.trim();
         if stripped.is_empty() {
-            current = None;
-            continue;
-        }
-        if stripped.starts_with('#') || stripped.starts_with(';') {
+            if start.is_none() {
+                current = None;
+            }
             continue;
         }
         let indent = raw.len() - raw.trim_start().len();
@@ -958,12 +986,18 @@ impl Settings {
         let extras = self.extras.borrow();
         for section in self.sections() {
             lines.push(String::new());
-            lines.push(format!("# {}", section.title()));
             lines.push(format!("[{}]", section.name()));
+            lines.push(format!("# {}", section.title()));
             for field in section.fields() {
                 let value = section.get(field.key).expect("a declared key");
-                lines.push(format!("# {}", field.comment()));
-                lines.push(format!("{} = {}", field.key, section.format(&value)));
+                let option = format!("{} = {}", field.key, section.format(&value));
+                // Characters, as Python's `len` counts.
+                let padding = COMMENT_COLUMN.saturating_sub(option.chars().count()).max(2);
+                lines.push(format!(
+                    "{option}{}# {}",
+                    " ".repeat(padding),
+                    field.comment()
+                ));
             }
             if let Some((_, kept)) = extras.iter().find(|(name, _)| name == section.name()) {
                 for (key, text) in kept {
