@@ -288,6 +288,7 @@ fn the_shipped_components_build() {
     assert_eq!(
         written,
         [
+            "models/history_entry/history_entry_nml.rs",
             "widgets/dialog/button/button_nml.rs",
             "widgets/dialog/choice_field/choice_field_nml.rs",
             "widgets/dialog/date_field/date_field_nml.rs",

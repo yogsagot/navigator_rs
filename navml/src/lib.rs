@@ -64,6 +64,7 @@ pub mod commands;
 pub mod component;
 pub mod datetime;
 pub mod history;
+pub mod models;
 pub mod quick_search;
 pub mod widgets;
 

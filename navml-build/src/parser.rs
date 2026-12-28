@@ -39,7 +39,7 @@
 //! generated line -- and anything subtler is rustc's, at the line the
 //! generated code cites.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::discriminant;
 use std::path::Path;
 
@@ -57,6 +57,13 @@ pub const RESERVED: [&str; 4] = ["self", "root", "parent", "event"];
 /// the fourth directive and is not here, because it is the one line in the
 /// language that carries no colon at all.
 pub const DIRECTIVES: [&str; 3] = ["property", "style_property", "alias"];
+
+/// The directives of a *model* document, whose root extends
+/// `navkit::database::Model` and declares a table rather than a widget:
+/// `field text: String = ""`, `index by_list: list_id, seq` and `unique
+/// entry: list_id, text`.  Which kind of document it is, is the build's to
+/// decide; the parser only reads the lines.
+pub const MODEL_DIRECTIVES: [&str; 3] = ["field", "index", "unique"];
 
 /// The one block in a document that is not a widget.  Its body is a
 /// stylesheet fragment rather than Rust, so it is read by different rules.
@@ -160,6 +167,47 @@ pub struct EventDecl {
     pub doc: Vec<String>,
 }
 
+/// `field pinned: bool = false` -- one column of a model's table.
+///
+/// `type_name` is the type the line gives, inside its `Option<..>` if it has
+/// one, `null` whether it had one, and `default` the literal after `=` as
+/// source, or `None` when there was none and the type's own empty value is
+/// meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDecl {
+    pub name: String,
+    pub type_name: String,
+    pub null: bool,
+    pub default: Option<String>,
+    pub line: usize,
+    pub doc: Vec<String>,
+}
+
+/// `index by_list: list_id, seq` or `unique entry: list_id, text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexDecl {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub line: usize,
+    pub doc: Vec<String>,
+}
+
+/// A literal as a model's `field` line may give one for its default, since
+/// it becomes the column's SQL `DEFAULT` as well as the struct's: Python's
+/// `ast.literal_eval`, for the Rust literals a column can hold.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldLiteral {
+    None,
+    Bool(bool),
+    Integer(i64),
+    Float(f64),
+    Text(String),
+    Bytes(Vec<u8>),
+    /// `Some(..)` around one of the others.
+    Some(Box<FieldLiteral>),
+}
+
 /// Everything a root block may declare about the component itself.  Named
 /// for what the language calls these lines -- and apart from navkit's
 /// `Declarations`, which the code generator holds in the same breath and
@@ -171,6 +219,8 @@ pub enum Directive {
     StyleProperty(StylePropertyDecl),
     Alias(AliasDecl),
     Event(EventDecl),
+    Field(FieldDecl),
+    Index(IndexDecl),
 }
 
 impl Directive {
@@ -180,6 +230,8 @@ impl Directive {
             Directive::StyleProperty(declaration) => &declaration.name,
             Directive::Alias(declaration) => &declaration.name,
             Directive::Event(declaration) => &declaration.name,
+            Directive::Field(declaration) => &declaration.name,
+            Directive::Index(declaration) => &declaration.name,
         }
     }
 
@@ -189,6 +241,8 @@ impl Directive {
             Directive::StyleProperty(declaration) => declaration.line,
             Directive::Alias(declaration) => declaration.line,
             Directive::Event(declaration) => declaration.line,
+            Directive::Field(declaration) => declaration.line,
+            Directive::Index(declaration) => declaration.line,
         }
     }
 
@@ -198,6 +252,8 @@ impl Directive {
             Directive::StyleProperty(declaration) => &declaration.doc,
             Directive::Alias(declaration) => &declaration.doc,
             Directive::Event(declaration) => &declaration.doc,
+            Directive::Field(declaration) => &declaration.doc,
+            Directive::Index(declaration) => &declaration.doc,
         }
     }
 }
@@ -1122,7 +1178,10 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
                 doc: line.doc.clone(),
             })));
         }
-        if let Some(keyword) = words.first().filter(|word| DIRECTIVES.contains(word)) {
+        if let Some(keyword) = words
+            .first()
+            .filter(|word| DIRECTIVES.contains(word) || MODEL_DIRECTIVES.contains(word))
+        {
             let name = if words.len() > 1 {
                 words[1..].join(" ")
             } else {
@@ -1142,6 +1201,29 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
             at,
             filename,
         ));
+    }
+
+    if words.len() == 2 && MODEL_DIRECTIVES.contains(&words[0]) {
+        let (keyword, name) = (words[0], words[1]);
+        if !is_root {
+            return Err(root_only(keyword, line, filename));
+        }
+        let name = declared(name, &format!("a {keyword}"), at, filename)?;
+        if rest.is_empty() {
+            return Err(MarkupError::new(
+                format!("a value is required: '{keyword} {name}: <value>'"),
+                at,
+                filename,
+            ));
+        }
+        // The head is cut at the first colon, which a default may hold.
+        let rest = text.split_once(':').map_or("", |(_, rest)| rest).trim();
+        let declaration = if keyword == "field" {
+            Directive::Field(field(name, rest, line, filename)?)
+        } else {
+            Directive::Index(index(name, rest, keyword == "unique", line, filename)?)
+        };
+        return Ok(Leaf::Directive(declaration));
     }
 
     if words.len() == 2 && DIRECTIVES.contains(&words[0]) {
@@ -1276,6 +1358,231 @@ fn leaf(line: &Line, filename: &str, is_root: bool) -> Result<Leaf, MarkupError>
         line: at,
         doc: line.doc.clone(),
     }))
+}
+
+/// `TYPE [= DEFAULT]`, read as the typed `let` it looks like.
+///
+/// `TYPE` is a name (`Vec<u8>` counting as one), or one inside `Option<..>`
+/// for a column that may be empty; `DEFAULT` is a literal, because it
+/// becomes the column's SQL `DEFAULT` as well as the field's, and the build
+/// has to be able to write both.
+fn field(
+    name: String,
+    source: &str,
+    line: &Line,
+    filename: &str,
+) -> Result<FieldDecl, MarkupError> {
+    let at = line.line;
+    let (type_source, default) = match top_level_equals(source) {
+        Some(index) => (source[..index].trim(), Some(source[index + 1..].trim())),
+        None => (source.trim(), None),
+    };
+    if type_source.is_empty() || default.is_some_and(str::is_empty) {
+        return Err(MarkupError::new(
+            format!(
+                "cannot read '{source}' as a field: 'field {name}: Type' or 'field {name}: Type = \
+                 default'"
+            ),
+            at,
+            filename,
+        ));
+    }
+    let (inner, null) = match type_source
+        .strip_prefix("Option<")
+        .and_then(|inner| inner.strip_suffix('>'))
+    {
+        Some(inner) => (inner.trim(), true),
+        None => (type_source, false),
+    };
+    if !is_type_name(inner) {
+        return Err(MarkupError::new(
+            format!(
+                "a field's type is one imported or builtin name, optionally inside Option<..>: \
+                 not '{type_source}'"
+            ),
+            at,
+            filename,
+        ));
+    }
+    if let Some(default) = default
+        && read_literal(default).is_none()
+    {
+        return Err(MarkupError::new(
+            format!(
+                "a field's default is a literal, not '{default}': it becomes the column's SQL \
+                 DEFAULT too"
+            ),
+            at,
+            filename,
+        ));
+    }
+    Ok(FieldDecl {
+        name,
+        type_name: inner.to_string(),
+        null,
+        default: default.map(str::to_string),
+        line: at,
+        doc: line.doc.clone(),
+    })
+}
+
+/// Where the `=` between a field's type and its default is, outside any
+/// string or brackets.
+fn top_level_equals(source: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, char) in source.char_indices() {
+        if quoted {
+            match char {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match char {
+            '"' => quoted = true,
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' | ')' | ']' | '}' => depth -= 1,
+            '=' if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `Name` or `Name<Name>`: what a field's type may be spelled as.
+fn is_type_name(text: &str) -> bool {
+    match text.split_once('<') {
+        Some((outer, rest)) => {
+            is_identifier(outer) && rest.strip_suffix('>').is_some_and(is_identifier)
+        }
+        None => is_identifier(text),
+    }
+}
+
+/// `column, column` -- the fields an index covers, in order.
+fn index(
+    name: String,
+    source: &str,
+    unique: bool,
+    line: &Line,
+    filename: &str,
+) -> Result<IndexDecl, MarkupError> {
+    let at = line.line;
+    let columns: Vec<String> = source
+        .split(',')
+        .map(|part| part.trim().to_string())
+        .collect();
+    for column in &columns {
+        identifier(column, "an indexed field", at, filename)?;
+    }
+    let distinct: BTreeSet<&String> = columns.iter().collect();
+    if distinct.len() != columns.len() {
+        return Err(MarkupError::new(
+            format!("'{source}' names one field twice"),
+            at,
+            filename,
+        ));
+    }
+    Ok(IndexDecl {
+        name,
+        columns,
+        unique,
+        line: at,
+        doc: line.doc.clone(),
+    })
+}
+
+/// `source` as a [`FieldLiteral`], or `None` when it is not one.
+pub fn read_literal(source: &str) -> Option<FieldLiteral> {
+    let source = source.trim();
+    match source {
+        "None" => return Some(FieldLiteral::None),
+        "true" => return Some(FieldLiteral::Bool(true)),
+        "false" => return Some(FieldLiteral::Bool(false)),
+        _ => {}
+    }
+    if let Some(inner) = source
+        .strip_prefix("Some(")
+        .and_then(|inner| inner.strip_suffix(')'))
+    {
+        return match read_literal(inner)? {
+            FieldLiteral::None | FieldLiteral::Some(_) => None,
+            literal => Some(FieldLiteral::Some(Box::new(literal))),
+        };
+    }
+    if let Some(body) = source.strip_prefix("b\"") {
+        let bytes = unescape(body.strip_suffix('"')?, true)?;
+        return Some(FieldLiteral::Bytes(bytes));
+    }
+    if let Some(body) = source.strip_prefix('"') {
+        let bytes = unescape(body.strip_suffix('"')?, false)?;
+        return String::from_utf8(bytes).ok().map(FieldLiteral::Text);
+    }
+    let digits: String = source.chars().filter(|char| *char != '_').collect();
+    let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
+    if !unsigned.starts_with(|char: char| char.is_ascii_digit()) {
+        return None;
+    }
+    if unsigned.bytes().all(|byte| byte.is_ascii_digit()) {
+        return digits.parse().ok().map(FieldLiteral::Integer);
+    }
+    if unsigned
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        return digits.parse().ok().map(FieldLiteral::Float);
+    }
+    None
+}
+
+/// The body of a string literal, its escapes undone; `bytes` for a byte
+/// string, whose `\x` may pass 0x7F and which takes no `\u`.
+fn unescape(body: &str, bytes: bool) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut chars = body.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '"' => return None,
+            '\\' => {
+                let escaped = match chars.next()? {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    '0' => '\0',
+                    '\\' => '\\',
+                    '"' => '"',
+                    '\'' => '\'',
+                    'x' => {
+                        let hex: String = [chars.next()?, chars.next()?].iter().collect();
+                        let value = u8::from_str_radix(&hex, 16).ok()?;
+                        if !bytes && value > 0x7F {
+                            return None;
+                        }
+                        out.push(value);
+                        continue;
+                    }
+                    'u' if !bytes => {
+                        let rest: String = chars.by_ref().take_while(|char| *char != '}').collect();
+                        let code = u32::from_str_radix(rest.strip_prefix('{')?, 16).ok()?;
+                        char::from_u32(code)?
+                    }
+                    _ => return None,
+                };
+                let mut buffer = [0; 4];
+                out.extend_from_slice(escaped.encode_utf8(&mut buffer).as_bytes());
+            }
+            _ if bytes && !char.is_ascii() => return None,
+            _ => {
+                let mut buffer = [0; 4];
+                out.extend_from_slice(char.encode_utf8(&mut buffer).as_bytes());
+            }
+        }
+    }
+    Some(out)
 }
 
 fn is_style_name(name: &str) -> bool {
@@ -1571,9 +1878,21 @@ fn check_document(document: &Document) -> Result<(), MarkupError> {
         taken.insert(name.to_string(), line);
         Ok(())
     };
+    let mut indexes: BTreeMap<&str, usize> = BTreeMap::new();
     for declaration in &root.declarations {
-        if !matches!(declaration, Directive::Event(_)) {
-            claim(declaration.name(), declaration.line(), "a declaration")?;
+        match declaration {
+            Directive::Event(_) => {}
+            // An index is named in the database, never on the struct.
+            Directive::Index(index) => {
+                if let Some(first) = indexes.insert(&index.name, index.line) {
+                    return Err(MarkupError::new(
+                        format!("index '{}' is already declared on line {first}", index.name),
+                        index.line,
+                        filename,
+                    ));
+                }
+            }
+            _ => claim(declaration.name(), declaration.line(), "a declaration")?,
         }
     }
     for block in root.walk() {

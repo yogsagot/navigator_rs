@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 use crate::checks::check;
 use crate::errors::MarkupError;
 use crate::generator::{MARKER, generate};
+use crate::model::{generate_model, is_model, resolve_model};
 use crate::parser::{imports_of, parse_file};
 use crate::resolve::{Resolver, Root};
 
@@ -122,9 +123,12 @@ fn file_name(path: &Path) -> String {
 }
 
 /// The Rust the document at `path` becomes: parsed, resolved, checked and
-/// generated.
+/// generated -- or, for a model, checked by [`crate::model`] and written.
 pub fn compile_document(path: &Path, resolver: &Resolver) -> Result<String, MarkupError> {
     let document = parse_file(path)?;
+    if is_model(&document) {
+        return Ok(generate_model(&resolve_model(&document)?));
+    }
     let resolved = resolver.resolve(&document, path)?;
     let live = resolver.live();
     check(&resolved, &live)?;

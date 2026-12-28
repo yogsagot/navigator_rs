@@ -26,3 +26,6 @@ slotmap = "1"
 compact_str = "0.9"
 vt100 = "0.18"
 libc = "0.2"
+# navkit::database: SQLite compiled in (`bundled`), so a package needs no system
+# library; `trace` is what lets a test watch the statements a migration runs.
+rusqlite = { version = "0.44", features = ["bundled", "trace"] }

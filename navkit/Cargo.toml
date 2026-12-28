@@ -20,12 +20,19 @@ compact_str.workspace = true
 # navkit::process needs, which std does not offer.
 vt100.workspace = true
 libc.workspace = true
+# navkit::database's connection; optional, so the build tool -- which only
+# computes a model's DDL -- does not compile SQLite.
+rusqlite = { workspace = true, optional = true }
 
 [features]
 # navkit::testing: the fake terminal and the run_app driver, for tests here
 # and in the crates built on navkit.
 testing = []
+# navkit::database's `Database`, `Query` and `Model`: opt-in, since only a
+# crate that keeps tables needs SQLite.  The schema half (fields, DDL,
+# fingerprint) is always there.
+database = ["dep:rusqlite"]
 
 [dev-dependencies]
-navkit = { path = ".", features = ["testing"] }
+navkit = { path = ".", features = ["testing", "database"] }
 tempfile = "3"

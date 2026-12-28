@@ -112,6 +112,42 @@ pub fn config_path() -> PathBuf {
     config_dir().join(FILE_NAME)
 }
 
+/// The database's file name, in [`state_dir`].
+pub const DATABASE_NAME: &str = "navigator.db";
+
+/// `$XDG_STATE_HOME/navigator`, or `<home>/.local/state/navigator` without
+/// one.
+///
+/// Where XDG puts what a program remembers rather than what it is told --
+/// histories, recently used -- which is what the database holds.  The same
+/// rule as [`config_dir_from`] for an unset or relative variable.
+pub fn state_dir_from(xdg_state_home: Option<&OsStr>, home: &Path) -> PathBuf {
+    let root = match xdg_state_home.map(Path::new) {
+        Some(base) if base.is_absolute() => base.to_path_buf(),
+        _ => home.join(".local").join("state"),
+    };
+    root.join("navigator")
+}
+
+/// [`state_dir_from`] over the environment; a test points it elsewhere with
+/// [`hooks::STATE_DIR`], and panics rather than touch `~/.local/state`
+/// without.
+pub fn state_dir() -> PathBuf {
+    if let Some(directory) = hooks::STATE_DIR.with(|cell| cell.borrow().clone()) {
+        return directory;
+    }
+    if cfg!(test) {
+        panic!("a test must not touch ~/.local/state: set settings::hooks::STATE_DIR");
+    }
+    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    state_dir_from(std::env::var_os("XDG_STATE_HOME").as_deref(), &home)
+}
+
+/// Where the database lives unless `--database` says otherwise.
+pub fn database_path() -> PathBuf {
+    state_dir().join(DATABASE_NAME)
+}
+
 /// What tests replace, where Python's monkeypatch the environment.
 pub(crate) mod hooks {
     use std::cell::RefCell;
@@ -121,6 +157,9 @@ pub(crate) mod hooks {
         /// The directory [`super::config_dir`] answers in place of the
         /// environment's.
         pub static CONFIG_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        /// The directory [`super::state_dir`] answers in place of the
+        /// environment's.
+        pub static STATE_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     }
 }
 

@@ -53,12 +53,12 @@ struct Line {
 
 /// Python's `Coder`: lines, logical indents, and the trailing comment.
 #[derive(Debug, Default)]
-struct Coder {
+pub(crate) struct Coder {
     lines: Vec<Line>,
 }
 
 impl Coder {
-    fn add(&mut self, indent: usize, code: impl Into<String>) {
+    pub(crate) fn add(&mut self, indent: usize, code: impl Into<String>) {
         self.lines.push(Line {
             indent,
             code: code.into(),
@@ -66,7 +66,7 @@ impl Coder {
         });
     }
 
-    fn cited(&mut self, indent: usize, code: impl Into<String>, source: usize) {
+    pub(crate) fn cited(&mut self, indent: usize, code: impl Into<String>, source: usize) {
         self.lines.push(Line {
             indent,
             code: code.into(),
@@ -74,7 +74,7 @@ impl Coder {
         });
     }
 
-    fn blank(&mut self) {
+    pub(crate) fn blank(&mut self) {
         if self.lines.last().is_some_and(|line| !line.code.is_empty()) {
             self.add(0, "");
         }
@@ -89,7 +89,7 @@ impl Coder {
         }
     }
 
-    fn render(&self, filename: &str) -> String {
+    pub(crate) fn render(&self, filename: &str) -> String {
         let mut text = String::new();
         for line in &self.lines {
             if line.code.is_empty() {
@@ -552,6 +552,9 @@ impl<'a> Build<'a> {
                         declaration.doc.clone(),
                     ));
                 }
+                // A model's lines: a document holding one is a model, which
+                // `build::compile_document` hands to `model` instead.
+                Directive::Field(_) | Directive::Index(_) => {}
             }
         }
 

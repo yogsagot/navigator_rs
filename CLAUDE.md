@@ -12,7 +12,8 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 - Keep the same layering: `navkit` (terminal core) ← `navml` (markup and widgets) ← `navigator` (the `nav` binary).
   Dependencies point one way only. The `navml` crate is added at the first Python commit that puts code in `navml/`.
 - Allowed crates where std falls short: crossterm (raw mode, size, input decoding), tokio (event loop), unicode-width,
-  slotmap, compact_str, vt100 (the console's VT emulator, as Python added pyte), libc (pty calls). Escape sequences
+  slotmap, compact_str, vt100 (the console's VT emulator, as Python added pyte), libc (pty calls), rusqlite (with
+  `bundled`, SQLite compiled in, as Python's `sqlite3`; only behind navkit's opt-in `database` feature). Escape sequences
   that are written out stay hand-written, as in Python.
 - Widget tree: an arena (`navkit::widget::Tree`) keyed by `WidgetId`. Shared state (geometry, style, visibility,
   parent) is reactive, in a `Copy` `Geometry` (`tree.geometry(id)`; `tree.frame(id)` is a plain snapshot); a widget's
@@ -1331,6 +1332,45 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   counterpart, since no Rust test reads it. One test beyond Python's: the empty marker. A mutant that drops the
   refusal hangs the test (Navigator starts with no terminal), so kill its test process to count it caught.
   Checked on the real binaries: both print the same line and exit 1, and both list eleven themes.
+- SQLite database (Python's `301ea04a8`): **`navkit::database`**, its schema half always compiled (navml-build
+  runs it) -- `Kind` and `KINDS` (`String`, `i64`, `f64`, `bool`, `Vec<u8>`, `SystemTime`, `PathBuf`: Python's
+  `CODECS` as Rust types), `Literal`, `Field`, `Index` (borrowed, so a model's are `const`), `ddl_for`,
+  `fingerprint` (a hand-written `navkit::sha256`, std having none; Python's to the bit, so the history table's is
+  `b1c0f09837ffbc20` on both sides), `float_repr` (Python's `repr`) -- and behind the opt-in **`database` feature**
+  (`rusqlite`): `Database` (`&self` throughout, the connection borrowed per statement, so a `transaction(|| ..)`
+  closure can use the models; a savepoint inside another; an `Err` or a panic rolls back and, at the top, forgets
+  the cached fingerprints; `ensure::<M>`, `schema_of`, `rows`, `execute`, `insert`, `trace` -- rusqlite's
+  `trace_v2`, Python's `set_trace_callback`), `migrate::<M>`, `Value` (a parameter or column, `From` the field
+  types), `Column` (encode/decode per type), `Row`, `Query<M>` and `Model`. Python's process-wide `DATABASE` is
+  **`database::shared()`, the thread's `Rc<Database>`**, as `history::shared` is, so each test starts with an empty
+  `:memory:` and the conftest fixture has no counterpart. Python's keyword queries become strings and slices:
+  `M::filter("title__gt", "b")`, `filter_in`, `filters(&[("text", v.into())])`, `order("-seq")`, and `get`/`count`/
+  `delete_where`/`upsert` take `&[(&str, Value)]`; a builder cannot fail, so the first unknown name or operator is
+  kept and the method that runs the query answers `DatabaseError::Model`. A `SystemTime` is stored as UTC
+  ISO-8601 with its offset (`iso_utc`, `parse_iso`; Python's naive `isoformat()`), and so is `_navml_schema.migrated`.
+  **A model document** (navml-build's `model`, dispatched by `build::compile_document` before the resolver: a
+  root with a `field` line) -- the parser's `field name: Type [= literal]`, `index`/`unique name: a, b`
+  (`Directive::Field`/`Index`, `MODEL_DIRECTIVES`, `read_literal` for Rust literals in place of `ast.literal_eval`,
+  an index name checked apart from the struct's), a type `Option<..>` for Python's `| None` (`Some(5)` its default),
+  `SystemTime`/`PathBuf` imported; the base must be imported from `navkit::database::Model`. The generated
+  `<stem>_nml.rs` is the struct itself (`id: Option<i64>` and the fields, derived `Debug, Clone, PartialEq`), its
+  `Default`, and `impl Model` with `TABLE`, `FIELDS`, `INDEXES`, `DROPPED`, `ddl()` and `schema()` as literals; the
+  hand-written `<stem>.rs` `include!`s it and adds an inherent `impl`. Python's `.pyi` stub has no counterpart.
+  navml's **`models/`** library holds `HistoryEntry` (`table: "history"`; `remember`, `texts`), and
+  **`HistoryStore` is the database** (`limit` only, so every store shares the lists; `Entry`, `Data`, `to_data` and
+  `load_data` gone; a database error panics where Python's exception propagates). nav: `settings::state_dir`
+  (`$XDG_STATE_HOME/navigator`, else `~/.local/state/navigator`; `hooks::STATE_DIR` for a test, a panic without),
+  `database_path` (`DATABASE_NAME` `navigator.db`), `--database PATH`, and `main`'s `open_database`, after
+  `load_settings`: a file that will not open costs the session its histories (`nav: PATH: ERROR; remembering
+  nothing this session`), not its start. Tests: navkit's `tests/test_database.rs` (a `model!` macro writes the
+  models Python's `model()` builds), navml-build's `tests/test_nml_model.rs`, and navml's `tests/test_nml_model.rs`
+  over the `tests/markup/note.nml` fixture (Python's end-to-end test, which imports what it built). Tests beyond
+  Python's (mutations showed them uncaught): a nullability, default or kind change alone rebuilds, an index added
+  alone is made, a rebuild keeps a column only a newer model names, a panic rolls back, a rolled-back migration is
+  forgotten; nav's state directory and `open_database`. Equivalent mutants left: the `ensured` set (the fingerprint
+  lookup answers the same, only slower), `order` in the bulk-delete test, an upsert re-writing its own key, an
+  `f64` decoded from an integer. The pty driver's `history` mode runs each side twice in one HOME: F7's history
+  survives the restart. `nav` now links libm (SQLite's), which glibc is and `build.sh` already allows.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1342,7 +1382,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `f500f2031` "nav already running check". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `301ea04a8` "SQLite database integration, model, query and history". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1353,7 +1393,8 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `301ea04a8` "SQLite database integration, model, query and history".
+Next: `ab1f02144` "View/Edit history". (`c9b684dc4` and `4007bd6e6`, both "SQLite database integration, model, query
+and history" again, touch only skills, CLAUDE.md and `navkit/DESIGN.md`, and are skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

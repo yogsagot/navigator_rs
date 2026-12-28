@@ -19,7 +19,8 @@ name = "nav"
 path = "src/main.rs"
 
 [dependencies]
-navkit.workspace = true
+# `database`: the histories, and whatever else Navigator remembers.
+navkit = { workspace = true, features = ["database"] }
 # The desktop is markup: its generated half names `::navml::component`.
 navml.workspace = true
 # The clock's local time: std has none.

@@ -2,19 +2,20 @@
 //!
 //! Python's `tests/test_history.py`, its first half.  The second half drives
 //! the Make directory dialog, so it is nav's, in `navigator/src/tests.rs`.
-//! Python's conftest clears the shared store around every test; here the
-//! store is the thread's and every test has a thread of its own.
+//! Python's conftest opens a fresh `:memory:` database around every test;
+//! here the database is the thread's and every test has a thread of its own.
 
+use navkit::database::shared;
 use navkit::testing::{awaited, key};
 use navkit::{Frame, Tree};
-use navml::history::{Data, Entry, HistoryStore};
+use navml::history::HistoryStore;
 use navml::widgets::InputLine;
 
 // -- the store, as HISTLIST.PAS keeps it --------------------------------------
 
 #[test]
 fn newest_first_and_a_repeat_moves_to_the_front() {
-    let mut store = HistoryStore::default();
+    let store = HistoryStore::default();
     for text in ["a", "b", "c", "a"] {
         store.add("x", text);
     }
@@ -23,7 +24,7 @@ fn newest_first_and_a_repeat_moves_to_the_front() {
 
 #[test]
 fn lists_are_kept_apart_by_id_and_empty_text_is_not_recorded() {
-    let mut store = HistoryStore::default();
+    let store = HistoryStore::default();
     store.add("x", "one");
     store.add("y", "two");
     store.add("x", "");
@@ -35,7 +36,7 @@ fn lists_are_kept_apart_by_id_and_empty_text_is_not_recorded() {
 
 #[test]
 fn the_oldest_unpinned_entry_goes_past_the_limit() {
-    let mut store = HistoryStore::new(3);
+    let store = HistoryStore::new(3);
     for text in ["a", "b", "c", "d"] {
         store.add("x", text);
     }
@@ -44,7 +45,7 @@ fn the_oldest_unpinned_entry_goes_past_the_limit() {
 
 #[test]
 fn a_pinned_entry_is_never_evicted_and_keeps_its_pin_when_added_again() {
-    let mut store = HistoryStore::new(2);
+    let store = HistoryStore::new(2);
     store.add("x", "keep");
     store.pin("x", "keep", true);
     for text in ["a", "b", "c"] {
@@ -56,23 +57,26 @@ fn a_pinned_entry_is_never_evicted_and_keeps_its_pin_when_added_again() {
 }
 
 #[test]
-fn remove_clear_and_a_round_trip_through_plain_data() {
-    let mut store = HistoryStore::default();
+fn remove_clear_and_the_lists_survive_reopening_the_database() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("navigator.db");
+    shared().open(&path).unwrap();
+    let store = HistoryStore::default();
     for text in ["a", "b", "c"] {
         store.add("x", text);
     }
+    store.add("y", "other");
     store.pin("x", "a", true);
     store.remove("x", "b");
-    let mut copy = HistoryStore::default();
-    copy.load_data(store.to_data());
-    assert!(copy.entries("x") == ["c", "a"] && copy.is_pinned("x", "a"));
-    copy.load_data(Data::from([(
-        "y".to_string(),
-        vec![Entry::from("plain"), Entry::new("flagged", true)],
-    )]));
-    assert!(copy.entries("y") == ["plain", "flagged"] && copy.is_pinned("y", "flagged"));
-    copy.clear(None);
-    assert!(copy.entries("y").is_empty());
+    shared().open(&path).unwrap();
+    assert!(store.entries("x") == ["c", "a"] && store.is_pinned("x", "a"));
+    store.clear(Some("x"));
+    assert_eq!(
+        (store.entries("x"), store.entries("y")),
+        (vec![], vec!["other".to_string()])
+    );
+    store.clear(None);
+    assert!(store.entries("y").is_empty());
 }
 
 // -- a line on its own ---------------------------------------------------------

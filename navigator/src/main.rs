@@ -26,7 +26,7 @@ use navkit::{
 
 use crate::commands::{Help, Quit, ToggleConsole};
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
-use crate::settings::{Settings, config_path};
+use crate::settings::{Settings, config_path, database_path};
 use crate::widgets::manager::commands::{HideLeft, HideRight};
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::commands::{
@@ -352,7 +352,7 @@ const USAGE: &str = "\
 usage: nav [-h] [--version] [--theme NAME] [--list-themes]
            [--palette {dos,terminal}] [--glyphs {auto,ascii,unicode,nerd}]
            [--reprogram-palette] [--dim-modal | --no-dim-modal]
-           [--config PATH]
+           [--config PATH] [--database PATH]
            [left] [right]";
 
 const HELP: &str = "\
@@ -387,7 +387,10 @@ options:
                  is open (default: the settings file's, else on;
                  experimental)
   --config PATH  the settings file to read and save (default:
-                 {config})";
+                 {config})
+  --database PATH
+                 the database histories are kept in (default:
+                 {database})";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -405,6 +408,8 @@ struct Arguments {
     is_dim_modal: Option<bool>,
     /// `--config PATH`: the settings file, or `None` for [`config_path`].
     config: Option<PathBuf>,
+    /// `--database PATH`: the database, or `None` for [`database_path`].
+    database: Option<PathBuf>,
     help: bool,
     version: bool,
 }
@@ -456,6 +461,13 @@ fn parse_arguments(arguments: &[String]) -> Result<Arguments, String> {
             },
             option if option.starts_with("--config=") => {
                 parsed.config = Some(PathBuf::from(&option["--config=".len()..]));
+            }
+            "--database" => match rest.next() {
+                Some(path) => parsed.database = Some(PathBuf::from(path)),
+                None => return Err("argument --database: expected one argument".to_string()),
+            },
+            option if option.starts_with("--database=") => {
+                parsed.database = Some(PathBuf::from(&option["--database=".len()..]));
             }
             "--theme" => match rest.next() {
                 Some(theme) => parsed.theme = Some(theme.clone()),
@@ -580,6 +592,24 @@ fn load_settings(path: Option<&Path>) -> Vec<String> {
     }
 }
 
+/// Open the database every model uses, or carry on in memory; what to
+/// complain of, if anything.
+///
+/// Beside [`load_settings`] and for its reason: an application a test builds
+/// never opens a file.  A file that cannot be opened -- unwritable, locked,
+/// not a database -- costs this session its histories, not its start.
+fn open_database(path: Option<&Path>) -> Option<String> {
+    let path = path.map_or_else(database_path, Path::to_path_buf);
+    let database = navkit::database::shared();
+    let error = database.open(&path).err()?;
+    // `:memory:` cannot fail to open.
+    let _ = database.open_in_memory();
+    Some(format!(
+        "{}: {error}; remembering nothing this session",
+        path.display()
+    ))
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     run(&arguments, inside_navigator())
@@ -611,7 +641,11 @@ fn run(arguments: &[String], inside: bool) -> ExitCode {
     }
     if arguments.help {
         let config = config_path().display().to_string();
-        println!("{USAGE}\n\n{}", HELP.replace("{config}", &config));
+        let database = database_path().display().to_string();
+        let help = HELP
+            .replace("{config}", &config)
+            .replace("{database}", &database);
+        println!("{USAGE}\n\n{help}");
         return ExitCode::SUCCESS;
     }
     if arguments.list_themes {
@@ -631,6 +665,9 @@ fn run(arguments: &[String], inside: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     for complaint in load_settings(arguments.config.as_deref()) {
+        eprintln!("nav: {complaint}");
+    }
+    if let Some(complaint) = open_database(arguments.database.as_deref()) {
         eprintln!("nav: {complaint}");
     }
     let settings = settings::shared();

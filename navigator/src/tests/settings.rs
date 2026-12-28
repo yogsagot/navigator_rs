@@ -20,8 +20,8 @@ use super::copy_dialog::cursor_on;
 use crate::Navigator;
 use crate::scheme::default_scheme;
 use crate::settings::{
-    self, ConfirmsData, FILE_NAME, InterfaceData, Section, Settings, Value, config_dir_from,
-    config_path, from_bits, hooks,
+    self, ConfirmsData, DATABASE_NAME, FILE_NAME, InterfaceData, Section, Settings, Value,
+    config_dir_from, config_path, database_path, from_bits, hooks, state_dir_from,
 };
 use crate::widgets::Manager;
 use crate::widgets::Shell;
@@ -37,7 +37,7 @@ use crate::widgets::shell::commands::{
 };
 use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
 use crate::widgets::viewer::file_window::FileWindow;
-use crate::{dim_modal, is_dos_palette, load_settings, parse_arguments};
+use crate::{dim_modal, is_dos_palette, load_settings, open_database, parse_arguments};
 use navkit::WidgetId;
 use navml::widgets::dialog::field::Field;
 
@@ -109,6 +109,77 @@ fn a_relative_xdg_config_home_is_ignored() {
         config_dir_from(Some(OsStr::new("relative")), home),
         home.join(".config/navigator")
     );
+}
+
+/// Beyond Python's (it adds no test for the database's place): the XDG
+/// state directory, by the config directory's rule.
+#[test]
+fn the_database_lives_under_xdg_state_home() {
+    let home = Path::new("/home/me");
+    assert_eq!(
+        state_dir_from(Some(OsStr::new("/state")), home).join(DATABASE_NAME),
+        Path::new("/state/navigator/navigator.db")
+    );
+    assert_eq!(
+        state_dir_from(None, home),
+        home.join(".local/state/navigator")
+    );
+    assert_eq!(
+        state_dir_from(Some(OsStr::new("relative")), home),
+        home.join(".local/state/navigator")
+    );
+}
+
+/// Beyond Python's: `--database` is read, the file is opened, and one that
+/// cannot be leaves the session in memory with a complaint.
+#[test]
+fn the_database_opens_or_the_session_remembers_nothing() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("state").join("x.db");
+    let arguments =
+        parse_arguments(&["--database".to_string(), path.display().to_string()]).unwrap();
+    assert_eq!(arguments.database.as_deref(), Some(path.as_path()));
+    let other = format!("--database={}", path.display());
+    assert_eq!(
+        parse_arguments(&[other]).unwrap().database,
+        Some(path.clone())
+    );
+    assert!(parse_arguments(&["--database".to_string()]).is_err());
+    assert_eq!(open_database(Some(&path)), None);
+    assert_eq!(navkit::database::shared().path(), Some(path.clone()));
+    assert!(path.exists());
+
+    let blocked = temporary.path().join("file");
+    fs::write(&blocked, "").unwrap();
+    let inside = blocked.join("x.db");
+    let complaint = open_database(Some(&inside)).unwrap();
+    assert!(
+        complaint.starts_with(&format!("{}: ", inside.display()))
+            && complaint.ends_with("; remembering nothing this session"),
+        "{complaint}"
+    );
+    assert_eq!(navkit::database::shared().path(), None);
+    navml::history::shared().borrow().add("x", "kept");
+    assert_eq!(navml::history::shared().borrow().entries("x"), ["kept"]);
+
+    let _state = StateDirectory::new(temporary.path());
+    assert_eq!(database_path(), temporary.path().join(DATABASE_NAME));
+}
+
+/// Points [`settings::state_dir`] at `directory` until dropped.
+struct StateDirectory;
+
+impl StateDirectory {
+    fn new(directory: &Path) -> StateDirectory {
+        hooks::STATE_DIR.with(|cell| *cell.borrow_mut() = Some(directory.to_path_buf()));
+        StateDirectory
+    }
+}
+
+impl Drop for StateDirectory {
+    fn drop(&mut self) {
+        hooks::STATE_DIR.with(|cell| *cell.borrow_mut() = None);
+    }
 }
 
 #[test]

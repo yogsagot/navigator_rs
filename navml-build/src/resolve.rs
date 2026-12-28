@@ -875,6 +875,9 @@ impl Resolver {
                         path,
                     });
                 }
+                // A model's lines: a document holding one is a model, which
+                // `build::compile_document` hands to `model` instead.
+                Directive::Field(_) | Directive::Index(_) => {}
             }
         }
         if let Some(sibling) = sibling

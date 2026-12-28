@@ -1,0 +1,9 @@
+use navkit::database::Model;
+use std::time::SystemTime;
+
+#: A note, for `test_nml_model.rs`: a model built by the build script.
+Note(Model):
+    field title: String
+    field rank: f64 = 1.5
+    field at: Option<SystemTime>
+    unique by_title: title

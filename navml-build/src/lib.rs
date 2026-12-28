@@ -19,6 +19,8 @@
 //!   name, and is the only module that reads files a document did not;
 //! * [`checks`] refuses everything those components reveal;
 //! * [`generator`] writes the Rust;
+//! * [`model`] checks and writes a document that declares a table, which
+//!   needs none of the three before it;
 //! * [`build`] orders a directory of documents and writes each one out.
 //!
 //! **The generator cannot look a type up**: Python's imports the classes a
@@ -34,6 +36,7 @@ pub mod errors;
 pub mod expression;
 pub mod generator;
 mod lexer;
+pub mod model;
 pub mod parser;
 pub mod resolve;
 pub mod source;

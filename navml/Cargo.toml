@@ -15,7 +15,8 @@ categories = ["command-line-interface", "gui"]
 links = "navml"
 
 [dependencies]
-navkit.workspace = true
+# `database`: the history lists are a table of the one database.
+navkit = { workspace = true, features = ["database"] }
 # The channel a dialog answers its `execute` through.
 tokio.workspace = true
 # The parser and `MarkupError`, re-exported as `navml::parser` and
@@ -29,4 +30,5 @@ libc.workspace = true
 navml-build.workspace = true
 
 [dev-dependencies]
-navkit = { workspace = true, features = ["testing"] }
+navkit = { workspace = true, features = ["testing", "database"] }
+tempfile = "3"
