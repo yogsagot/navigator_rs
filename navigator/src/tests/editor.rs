@@ -693,3 +693,163 @@ fn ctrl_right_does_not_stop_at_a_control_z() {
     run_app(&mut app, actions).unwrap();
     assert_eq!(*seen.lock().unwrap(), [6]);
 }
+
+// -- Backspace unindents --------------------------------------------------------
+
+/// `text` in an editor, the cursor put on `line`/`col`, Backspace `times`:
+/// the text after, and the cursor's column.
+fn backspaced(text: &str, line: usize, col: usize, times: usize) -> (String, usize) {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), text).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(Action::call(move |context| {
+        let editor = editor(&context.tree);
+        editor.line.set(line);
+        editor.col.set(col);
+    }));
+    actions.extend((0..times).map(|_| press("backspace")));
+    actions.push(record(&seen, |context| {
+        let editor = editor(&context.tree);
+        (
+            String::from_utf8(editor.encode()).unwrap(),
+            editor.col.get(),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    seen.lock().unwrap().remove(0)
+}
+
+fn unindented(text: &str, col: usize) -> (String, usize) {
+    (text.to_string(), col)
+}
+
+#[test]
+fn backspace_in_the_indent_goes_back_to_a_shallower_line_above() {
+    let text = "a\n    b\n        c\n        d\n";
+    assert_eq!(
+        backspaced(text, 3, 8, 1),
+        unindented("a\n    b\n        c\n    d\n", 4)
+    );
+    assert_eq!(
+        backspaced(text, 3, 8, 2),
+        unindented("a\n    b\n        c\nd\n", 0)
+    );
+}
+
+#[test]
+fn backspace_on_the_text_is_still_one_character() {
+    assert_eq!(
+        backspaced("a\n    bc\n", 1, 5, 1),
+        unindented("a\n    c\n", 4)
+    );
+}
+
+#[test]
+fn a_tab_that_overshoots_is_made_up_with_spaces() {
+    // A tab to column 8 under a line indented 2: the tab goes, two spaces
+    // stay.
+    assert_eq!(
+        backspaced("  a\n\tb\n", 1, 8, 1),
+        unindented("  a\n  b\n", 2)
+    );
+}
+
+#[test]
+fn past_the_end_of_a_blank_line_the_cursor_only_moves() {
+    assert_eq!(backspaced("    a\n\n", 1, 8, 1), unindented("    a\n\n", 4));
+}
+
+#[test]
+fn undo_takes_an_unindent_back_whole() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), "a\n        b\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(Action::call(|context| {
+        let editor = editor(&context.tree);
+        editor.line.set(1);
+        editor.col.set(8);
+    }));
+    actions.push(press("backspace"));
+    actions.push(with("backspace", false, true));
+    actions.push(record(&seen, |context| editor(&context.tree).encode()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], b"a\n        b\n");
+}
+
+#[test]
+fn without_backspace_unindents_one_blank_goes() {
+    crate::settings::shared()
+        .editor
+        .backspace_unindents
+        .set(false);
+    assert_eq!(
+        backspaced("a\n    b\n", 1, 4, 1),
+        unindented("a\n   b\n", 3)
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn backspace_at_the_margin_still_joins_the_lines() {
+    assert_eq!(backspaced("a\nb\n", 1, 0, 1), unindented("ab\n", 1));
+}
+
+#[test]
+fn backspace_inside_a_tab_takes_the_tab_as_ever() {
+    assert_eq!(backspaced("a\n\tb\n", 1, 3, 1), unindented("a\nb\n", 0));
+}
+
+#[test]
+fn a_blank_line_above_says_nothing_of_the_indent() {
+    assert_eq!(
+        backspaced("    a\n  \n        b\n", 2, 8, 1),
+        unindented("    a\n  \n    b\n", 4)
+    );
+}
+
+#[test]
+fn unindenting_where_nothing_goes_leaves_the_text_unmodified() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), "    a\n    \n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(Action::call(|context| {
+        let editor = editor(&context.tree);
+        editor.line.set(1);
+        editor.col.set(8);
+    }));
+    actions.push(press("backspace"));
+    actions.push(record(&seen, |context| {
+        let editor = editor(&context.tree);
+        (editor.col.get(), editor.modified.get())
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (4, false));
+}
+
+#[test]
+fn one_undo_takes_back_a_run_of_unindents() {
+    let (_directory, root) = files();
+    let original = "a\n    b\n        c\n        d\n";
+    fs::write(root.join("text.txt"), original).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(Action::call(|context| {
+        let editor = editor(&context.tree);
+        editor.line.set(3);
+        editor.col.set(8);
+    }));
+    actions.push(press("backspace"));
+    actions.push(press("backspace"));
+    actions.push(with("backspace", false, true));
+    actions.push(record(&seen, |context| editor(&context.tree).encode()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], original.as_bytes());
+}

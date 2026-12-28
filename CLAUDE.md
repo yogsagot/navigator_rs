@@ -1494,6 +1494,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   monkeypatched `os.fsync` is `filecopy::hooks::SYNC` (calls counted, an errno answered instead); the tests' `copy` is
   `copy_flushing(.., flush)` with false. One test beyond Python's (a mutation showed it uncaught): `ENOTSUP` as well as
   `EINVAL`. The pty driver's `copyflush` mode copies `one.txt` into `alpha` and erases the copy again.
+- Backspace unindent (Python's `6296d29a1`): Editor's *Backspace unindents* is honoured: `FileEditor::unindent`, tried first
+  by `delete_back`, takes Backspace in a line's leading blanks (the cursor on a character's start, not inside a tab;
+  past the end only of an all-blank line) back to the indent of the nearest line above with text that is shallower,
+  else column 0, deleting the blanks between and padding with spaces where a tab overshoots; a `Merge::Back` group, so
+  one undo takes a run back; past the end of a blank line it only moves. Tests beyond Python's (mutations showed them
+  uncaught): Backspace at the margin still joins, inside a tab it takes the tab, a blank line above is skipped, a
+  move-only unindent leaves the text unmodified, one undo takes back two. Equivalent mutants left: the past-the-end
+  half of the blank check (`before` is then the whole line), `keep`'s `<=` (one blank more deleted, one space more
+  padded), and the move-only branch's `<=` (an empty delete records nothing; only the seal differs). The pty driver's
+  `unindent` mode types an indented run in `one.txt`, unindents twice and undoes.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1505,7 +1515,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `81ab3c4b1` "Copy flush buffer". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `6296d29a1` "Backspace unindent". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1516,7 +1526,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `6296d29a1` "Backspace unindent". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `1f96aa60e` "Line divisor option". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

@@ -560,8 +560,77 @@ impl FileEditor {
         self.end();
     }
 
+    /// *Backspace unindents*: back to the indent of the line above that is
+    /// shallower.
+    ///
+    /// Only with nothing but blanks before the cursor, and the cursor on a
+    /// character's start rather than inside a tab.  The nearest line above
+    /// with text and an indent narrower than the cursor's column says where
+    /// to go, or column 0 if none does; the blanks between are deleted, and
+    /// spaces make up the width where a tab would overshoot.  Past the end of
+    /// an all-blank line it is the same; past the end of one with text it is
+    /// not this.  The Borland IDEs' option: DN's source was not to hand.
+    fn unindent(&self) -> bool {
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        let enabled = crate::settings::shared()
+            .editor
+            .backspace_unindents
+            .get_untracked();
+        if !enabled || col == 0 {
+            return false;
+        }
+        let blank = |code: &Code| code.is(' ') || code.is('\t');
+        let text = self.current();
+        let (index, past) = self.index();
+        let index = index.min(text.len());
+        let before = &text[..index];
+        if !before.iter().all(blank) || (past > 0 && !text.iter().all(blank)) {
+            return false;
+        }
+        if past == 0 && columns::column_of(&text, index, self.tab_size) != col {
+            return false;
+        }
+        let mut target = 0;
+        for above in (0..line).rev() {
+            let above = self.line_text(above);
+            if !above.iter().all(blank) {
+                let lead = above.iter().take_while(|code| blank(code)).count();
+                let indent = columns::width(&above[..lead], self.tab_size);
+                if indent < col {
+                    target = indent;
+                    break;
+                }
+            }
+        }
+        if columns::width(before, self.tab_size) <= target {
+            // Only blanks past the end of the line: nothing to delete.
+            self.moved();
+            self.go_column(line as i64, target as i64);
+            return true;
+        }
+        let mut keep = 0;
+        while keep < index && columns::width(&before[..keep + 1], self.tab_size) <= target {
+            keep += 1;
+        }
+        let pad = target - columns::width(&before[..keep], self.tab_size);
+        self.begin(Some(Merge::Back));
+        self.delete_range(Pos::new(line, keep), Pos::new(line, index));
+        if pad > 0 {
+            self.insert_at(Pos::new(line, keep), &vec![Code::of(' '); pad]);
+        }
+        self.go_column(line as i64, target as i64);
+        self.end();
+        true
+    }
+
     /// `MakeBack`: the character before the cursor, or the line break.
+    ///
+    /// In the line's leading blanks, under the Editor setup's *Backspace
+    /// unindents*, [`FileEditor::unindent`] instead.
     fn delete_back(&self) {
+        if self.unindent() {
+            return;
+        }
         let (index, past) = self.index();
         let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
         if past > 0 {
