@@ -2,9 +2,9 @@ use crate::widgets::manager::commands::{ChangeAttributes, ChangeDirectory, Copy,
 use crate::widgets::manager::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::widgets::manager::commands::{ArchiveFiles, Calculator, ChangeDrive, DeleteSingle, DiskInfo, EditNamed};
 use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup};
-use crate::widgets::manager::commands::{PhoneBook, PrintFile, QuickView, Reanimate, SortBy};
+use crate::widgets::manager::commands::{PrintFile, QuickView, SortBy};
 use crate::widgets::shell::commands::{InsertName, InsertPath};
-use crate::widgets::manager::commands::{ToggleDescriptions, ToggleMark, ToggleShowMode};
+use crate::widgets::manager::commands::{ToggleMark, ToggleShowMode};
 use navml::widgets::dialog::commands::QuickSearch;
 use crate::widgets::manager::commands::ToggleHidden;
 use crate::widgets::shell::commands::ToggleMarkBySpace;
@@ -48,7 +48,9 @@ Manager(Window):
     #: handler in `manager.rs` is disabled, and greyed on the bar.  The
     #: modified keys below them are the bar's Alt, Ctrl and Shift rows, in
     #: `StatusDef hcFilePanel`'s order, which is the order the bar shows the
-    #: letters in.
+    #: letters in.  Three of DN's are not here, a departure: Ctrl+K's
+    #: `descript.ion` descriptions, Shift+F3's modem phone book and Shift+F6's
+    #: FAT undelete (*Reanimator*) can never mean anything on POSIX.
     keys:
         tab: SwitchPanel
         insert: ToggleMark
@@ -75,7 +77,6 @@ Manager(Window):
         alt+e: ChangeAttributes
         ctrl+f6: Calculator
         ctrl+f9: PrintFile
-        ctrl+k: ToggleDescriptions
         ctrl+l: DiskInfo
         ctrl+p: HideInactive
         ctrl+t: ToggleTree
@@ -86,10 +87,8 @@ Manager(Window):
         ctrl+s: QuickSearch
         shift+f1: ArchiveFiles
         shift+f2: ExtractArchive
-        shift+f3: PhoneBook
         shift+f4: EditNamed
         shift+f5: MakeLink
-        shift+f6: Reanimate
         shift+f8: DeleteSingle::default()
 
     HorizontalLayout:

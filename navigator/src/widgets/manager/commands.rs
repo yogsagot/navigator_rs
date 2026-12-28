@@ -88,8 +88,6 @@ commands! {
     Calculator => "Calc";
     /// Ctrl+F9, `cmPrintFile`.
     PrintFile => "Print";
-    /// Ctrl+K, `cmToggleDescriptions`.
-    ToggleDescriptions => "Desc";
     /// Ctrl+L, `cmDiskInfo`.
     DiskInfo => "Info";
     /// Ctrl+Q, `cmQuickView`.
@@ -110,12 +108,8 @@ commands! {
     ArchiveFiles => "Arc";
     /// Shift+F2, `cmExtractArchive`.
     ExtractArchive => "Ext";
-    /// Shift+F3, `cmPhoneBook`.
-    PhoneBook => "Phones";
     /// Shift+F4, `cmXEditFile`: edit a file whose name is asked for.
     EditNamed => "Edit...";
-    /// Shift+F6, `cmReanimator`.
-    Reanimate => "Reanimate";
 }
 
 // -- tagging ------------------------------------------------------------------

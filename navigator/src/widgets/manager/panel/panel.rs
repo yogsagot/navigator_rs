@@ -208,20 +208,22 @@ impl DirEntry {
         .collect()
     }
 
-    /// The modification time, `DD-MM-YY hh:mm` as DN's default country drew
-    /// it, in the user's timezone -- the edge where a time is shown.
+    /// The modification time, `DD-MM-YYYY hh:mm`, in the user's timezone --
+    /// the edge where a time is shown.
     ///
-    /// Modification, not creation: a DOS directory entry held one date, and
-    /// Linux cannot report a creation time portably.
+    /// DN's default country order, with a four-digit year -- a departure from
+    /// its `YY`, which on DOS could not reach past 2107 anyway and here would
+    /// make 1999 and 2099 one.  Modification, not creation: a DOS directory
+    /// entry held one date, and Linux cannot report a creation time portably.
     pub fn display_date(&self) -> String {
         let Some(local) = local_time(self.mtime.floor() as i64) else {
             return String::new();
         };
         format!(
-            "{:02}-{:02}-{:02} {:02}:{:02}",
+            "{:02}-{:02}-{:04} {:02}:{:02}",
             local.tm_mday,
             local.tm_mon + 1,
-            local.tm_year.rem_euclid(100),
+            local.tm_year + 1900,
             local.tm_hour,
             local.tm_min
         )
@@ -346,7 +348,7 @@ impl Column {
             Column::Size => Some(8),
             Column::Attributes => Some(9),
             Column::Owner => None,
-            Column::Date => Some(14),
+            Column::Date => Some(16),
         }
     }
 }
@@ -1012,9 +1014,8 @@ impl Panel {
     /// DN's `SelectFiles`: selecting passes directories over and unselecting
     /// does not, `invert` is *Except mask* (the entries the mask does **not**
     /// match), and `..` is never tagged.  `mask` is one or more shell
-    /// patterns joined by `;`, matched without regard to case as DN's
-    /// `InMask` matched upper-cased names, and a pattern ending `.*` also
-    /// matches a name with no dot at all, as DOS's `*.*` did.
+    /// patterns joined by `;`, matched as a POSIX glob -- case counting, and
+    /// `*.*` needing a dot ([`filetypes::matches`]).
     pub fn select_group(&self, mask: &str, select: bool, invert: bool) {
         let patterns = filetypes::patterns(mask);
         if patterns.is_empty() {

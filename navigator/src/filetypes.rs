@@ -153,19 +153,18 @@ pub fn category_of(name: &str, is_dir: bool, mark: char) -> Option<&'static str>
         .map(|&(category, _)| category)
 }
 
-/// Whether `name` matches any of `patterns`, as DN's `InMask` did: case
-/// folded, and a pattern ending `.*` also matching a name with no dot at
-/// all, as DOS's `*.*` did.
+/// Whether `name` matches any of `patterns`, as a POSIX shell's glob would.
+///
+/// A departure from DN's `InMask`, which folded case and let `*.*` match a
+/// name with no dot, as DOS did: here case counts and `*.*` needs a dot,
+/// since `README` and `readme` are two files.  Colouring by type still
+/// ignores the extension's case ([`category_of`]), which is a matter of
+/// display, not of which files an operation takes.
 pub fn matches(name: &str, patterns: &[String]) -> bool {
-    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let name: Vec<char> = name.chars().collect();
     patterns.iter().any(|pattern| {
-        let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-        if fnmatch(&name, &pattern) {
-            return true;
-        }
-        pattern.ends_with(&['.', '*'])
-            && !name.contains(&'.')
-            && fnmatch(&name, &pattern[..pattern.len() - 2])
+        let pattern: Vec<char> = pattern.chars().collect();
+        fnmatch(&name, &pattern)
     })
 }
 

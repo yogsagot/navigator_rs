@@ -43,7 +43,7 @@ pub fn describe(question: &EraseQuestion) -> String {
     };
     match question {
         EraseQuestion::ReadOnly { path } => format!(
-            "File {}\nis marked as Read-Only.\nOK to delete it?",
+            "File {}\nis write-protected.\nOK to delete it?",
             name_of(path)
         ),
         EraseQuestion::NotEmpty { path } => format!(

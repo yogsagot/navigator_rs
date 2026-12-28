@@ -678,3 +678,18 @@ fn an_editor_feature_still_to_come_is_greyed() {
     run_app(&mut app, actions).unwrap();
     assert_eq!(seen.lock().unwrap()[0], (false, true));
 }
+
+/// Beyond Python's: DOS's end-of-file mark `^Z` is a character like any
+/// other now, so Ctrl+Right goes past it as part of the word.
+#[test]
+fn ctrl_right_does_not_stop_at_a_control_z() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"ab\x1acd ef\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(with("right", true, false));
+    actions.push(record(&seen, |context| editor(&context.tree).col.get()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [6]);
+}

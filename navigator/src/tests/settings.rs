@@ -209,6 +209,24 @@ fn unknown_keys_and_sections_survive_a_save() {
 }
 
 #[test]
+fn a_dropped_dos_option_is_read_quietly_and_not_written_back() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(
+        &path,
+        "[system]\nfast_execution = yes\nfuture = 1\n\
+         [file_manager]\ndescription_files = descript.ion\n",
+    )
+    .unwrap();
+    let settings = settings::shared();
+    assert!(settings.load(&path).unwrap().is_empty());
+    settings.save(Some(&path), None).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("fast_execution") && !text.contains("description_files"));
+    assert!(text.contains("future = 1"));
+}
+
+#[test]
 fn saving_one_section_keeps_an_edit_made_to_another() {
     let temporary = TempDir::new().unwrap();
     let path = temporary.path().join("n.ini");
@@ -826,12 +844,9 @@ fn a_comment_line_does_not_end_a_continued_value() {
 fn a_long_option_pushes_its_comment_two_spaces_on() {
     let settings = settings::shared();
     let long = "x".repeat(50);
-    settings.file_manager.description_files.set(long.clone());
+    settings.system.temp_dir.set(long.clone());
     let text = settings.render();
-    assert!(
-        text.contains(&format!("description_files = {long}  # ")),
-        "{text}"
-    );
+    assert!(text.contains(&format!("temp_dir = {long}  # ")), "{text}");
 }
 
 // -- Interface: the menu bar, the command line, Esc and the caret -----------------
@@ -1592,4 +1607,28 @@ fn the_exit_question_focuses_yes_and_puts_the_box_after_the_buttons() {
     assert_eq!(order.first(), Some(&yes));
     assert_eq!(order.last(), Some(&options));
     assert!(order.contains(&no));
+}
+
+/// Beyond Python's: LF leads the line divisor, and the default is LF.
+#[test]
+fn the_line_divisor_lists_lf_first_and_starts_on_it() {
+    use navml::widgets::dialog::radio_buttons::RadioButtons;
+    let mut tree = navkit::Tree::new();
+    let id = EditorDefaultsDialog::insert(&mut tree, navkit::Frame::default());
+    let dialog = tree.get::<EditorDefaultsDialog>(id).unwrap();
+    let radio = tree.find::<RadioButtons>(dialog.line_divisor).unwrap();
+    assert_eq!(radio.value.get(), 0);
+    assert_eq!(radio.items.get()[0], "LF");
+}
+
+/// Beyond Python's: a backslash is a POSIX shell's escape, not DOS's path
+/// separator, so a name inserted after one is a word of its own.
+#[test]
+fn an_inserted_name_after_a_backslash_is_a_word_of_its_own() {
+    let mut tree = navkit::Tree::new();
+    let id = CommandLine::insert(&mut tree, navkit::Frame::default());
+    let line = tree.get::<CommandLine>(id).unwrap();
+    line.set_text("echo a\\");
+    line.insert_name("b");
+    assert_eq!(line.value(), "echo a\\ b ");
 }

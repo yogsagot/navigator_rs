@@ -18,7 +18,7 @@ mod startup_dialog_nml {
 
 pub use startup_dialog_nml::StartupDialogMarkup;
 
-/// DN's `TStartupData`: its Load, Unload and Slice words, a cluster each.
+/// DN's `TStartupData`: its Load and Unload words, a cluster each.
 pub struct StartupDialog {
     pub markup: StartupDialogMarkup,
 }
@@ -37,14 +37,11 @@ impl StartupDialog {
         let value = |tree: &Tree, id| tree.find::<CheckBoxes>(id).expect("CheckBoxes").value;
         let startup = value(tree, markup.startup);
         let shutdown = value(tree, markup.shutdown);
-        let timeslicing = value(tree, markup.timeslicing);
         startup.set(section.to_bits(StartupData::STARTUP));
         shutdown.set(section.to_bits(StartupData::SHUTDOWN));
-        timeslicing.set(section.to_bits(StartupData::TIMESLICING));
         markup.base.set_accept(move || {
             let mut values = from_bits(StartupData::STARTUP, startup.get());
             values.extend(from_bits(StartupData::SHUTDOWN, shutdown.get()));
-            values.extend(from_bits(StartupData::TIMESLICING, timeslicing.get()));
             Answer::of(vec![("startup", values)] as Changes)
         });
         StartupDialog { markup }

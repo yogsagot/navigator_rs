@@ -36,8 +36,9 @@ impl std::ops::Deref for SelectDialog {
 }
 
 impl SelectDialog {
-    /// What the line holds with no history yet: DN's `x_x`.
-    pub const DEFAULT_MASK: &str = "*.*";
+    /// What the line holds with no history yet.  DN's `x_x` was `*.*`, which
+    /// on DOS meant every file; on POSIX that is `*`.
+    pub const DEFAULT_MASK: &str = "*";
 
     /// *Select*, *Except mask* clear.  Every component offers one.
     #[allow(dead_code)]
@@ -67,7 +68,7 @@ impl SelectDialog {
             .expect("a Label")
             .link
             .set(Some(entry));
-        // DN opened on the newest mask in `hsSelectBox`, or `*.*` --
+        // DN opened on the newest mask in `hsSelectBox`, or its default --
         // selected, as `TInputLine.SetData` left it, so typing replaces it.
         let newest = history::shared()
             .borrow()

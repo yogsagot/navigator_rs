@@ -1437,7 +1437,7 @@ fn a_dir_entry_carries_permissions_and_a_date() {
         .find(|entry| entry.name == "one.txt")
         .unwrap();
     assert_eq!(entry.display_attributes(), "rw-r-----");
-    assert_eq!(entry.display_date(), "04-03-21 05:06");
+    assert_eq!(entry.display_date(), "04-03-2021 05:06");
 }
 
 /// `stat.filemode`'s letters for the three special bits -- not in Python's
@@ -1457,10 +1457,10 @@ fn the_attributes_spell_the_special_bits_as_ls_does() {
 #[test]
 fn the_detailed_mode_draws_its_columns() {
     // The owner column is as wide as the longest owner, so whoever runs the
-    // suite would decide whether it fits (`runner:docker` does not, at 60).
+    // suite would decide whether it fits (`runner:docker` does not, at 62).
     let _owner = owner("user:group");
     let (_directory, root) = fixture();
-    let (panel, _) = sized_panel(&root, 60, 10);
+    let (panel, _) = sized_panel(&root, 62, 10);
     panel.cycle_view_mode();
     settle();
     let keys: Vec<Column> = panel
@@ -1479,7 +1479,7 @@ fn the_detailed_mode_draws_its_columns() {
             Column::Date
         ]
     );
-    let buffer = panel_paint(&panel, 60, 10);
+    let buffer = panel_paint(&panel, 62, 10);
     let heading = text_at(&buffer, 1);
     for title in ["Name", "Size", "Attr", "Owner", "Date"] {
         assert!(heading.contains(title), "{heading}");
@@ -1510,7 +1510,7 @@ fn the_detailed_mode_draws_its_columns() {
     let columns = panel.detail_columns.get();
     let owner_width = columns[3].2;
     let (_, x, width) = columns[0];
-    assert_eq!((x, width), (1, 58 - (8 + 9 + owner_width + 14 + 4)));
+    assert_eq!((x, width), (1, 60 - (8 + 9 + owner_width + 16 + 4)));
 }
 
 #[test]
@@ -1595,7 +1595,7 @@ fn a_long_owner_ends_in_an_ellipsis() {
 #[test]
 fn the_owner_is_given_up_before_the_attributes() {
     let (_directory, root) = fixture();
-    let (panel, _) = sized_panel(&root, 48, 10);
+    let (panel, _) = sized_panel(&root, 50, 10);
     panel.cycle_view_mode();
     settle();
     let keys: Vec<Column> = panel.detail_columns.get().iter().map(|c| c.0).collect();
@@ -3380,22 +3380,28 @@ fn select_group_tags_the_files_a_mask_matches() {
     let (_directory, root) = mixed();
     let (panel, _) = panel(&root);
     panel.select_group("*.txt", true, false);
-    // Case folded as DN's InMask folded it; a directory is passed over.
-    assert_eq!(marked(&panel), set_of(&["a.txt", "B.TXT"]));
+    // Case counts, as in a POSIX glob; a directory is passed over.
+    assert_eq!(marked(&panel), set_of(&["a.txt"]));
+    panel.marked.set(BTreeSet::new());
+    panel.select_group("*.TXT", true, false);
+    assert_eq!(marked(&panel), set_of(&["B.TXT"]));
 }
 
 #[test]
-fn star_dot_star_matches_a_name_without_a_dot_too() {
+fn star_dot_star_needs_a_dot() {
     let (_directory, root) = mixed();
     let (panel, _) = panel(&root);
     panel.select_group("*.*", true, false);
     assert_eq!(
         marked(&panel),
-        set_of(&["a.txt", "B.TXT", "c.py", "Makefile", "notes.md"])
+        set_of(&["a.txt", "B.TXT", "c.py", "notes.md"])
     );
     panel.marked.set(BTreeSet::new());
-    panel.select_group("makefile.*", true, false);
-    assert_eq!(marked(&panel), set_of(&["Makefile"]));
+    panel.select_group("*", true, false);
+    assert_eq!(
+        marked(&panel),
+        set_of(&["a.txt", "B.TXT", "c.py", "Makefile", "notes.md"])
+    );
 }
 
 #[test]
@@ -3406,7 +3412,10 @@ fn select_group_takes_several_masks_and_an_except() {
     assert_eq!(marked(&panel), set_of(&["c.py", "notes.md"]));
     panel.marked.set(BTreeSet::new());
     panel.select_group("*.txt", true, true);
-    assert_eq!(marked(&panel), set_of(&["c.py", "Makefile", "notes.md"]));
+    assert_eq!(
+        marked(&panel),
+        set_of(&["B.TXT", "c.py", "Makefile", "notes.md"])
+    );
 }
 
 #[test]
@@ -3426,10 +3435,13 @@ fn a_mask_reads_brackets_as_fnmatch_does() {
     let (_directory, root) = mixed();
     let (panel, _) = panel(&root);
     panel.select_group("[ab].txt", true, false);
-    assert_eq!(marked(&panel), set_of(&["a.txt", "B.TXT"]));
+    assert_eq!(marked(&panel), set_of(&["a.txt"]));
     panel.marked.set(BTreeSet::new());
     panel.select_group("[!a-b]*", true, false);
-    assert_eq!(marked(&panel), set_of(&["c.py", "Makefile", "notes.md"]));
+    assert_eq!(
+        marked(&panel),
+        set_of(&["B.TXT", "c.py", "Makefile", "notes.md"])
+    );
     panel.marked.set(BTreeSet::new());
     panel.select_group("?.py", true, false);
     assert_eq!(marked(&panel), set_of(&["c.py"]));
@@ -3612,9 +3624,9 @@ fn gray_plus_asks_for_a_mask_and_tags_what_it_matches() {
     run_app(&mut app, actions).unwrap();
     let (painted, mask, options, selected) = seen.lock().unwrap().clone().unwrap();
     assert!(painted, "the dialog was not painted");
-    assert_eq!(mask, "*.*");
+    assert_eq!(mask, "*");
     assert_eq!(options, 0);
-    assert_eq!(selected, "*.*");
+    assert_eq!(selected, "*");
     assert_eq!(*after.lock().unwrap(), Some(true));
     assert_eq!(marked(left(&app)), set_of(&["notes.md"]));
 }
@@ -4490,7 +4502,9 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// documents, and their two rows' styles are all that moved.  And once more
 /// when F5 and F6 got the copy: *Copy* and *Ren* left the *Disabled* colour,
 /// the key bar's styles again the only thing that moved.  And once more,
-/// the same way, when F8 got the delete.
+/// the same way, when F8 got the delete.  And once more when the prompt
+/// dropped DOS's `>` for a POSIX shell's `$`: `.>` became `.$`, and nothing
+/// else moved.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -5002,16 +5016,15 @@ fn a_click_on_a_greyed_caption_does_nothing_and_goes_nowhere() {
 /// The same line while each modifier is held: the `-`, `+` and `:` items of
 /// `StatusDef hcFilePanel`, the function keys first, then the letters nearest
 /// table first -- the file manager's, the desktop's Zoom and Close, the
-/// application's.  At 80 columns the Ctrl row closes before *Show*: the
-/// desktop's F4 Close takes the room, which DOS Navigator's file panel row
-/// did not caption.  The Alt row closes before *Exit* the same way: E Attr,
-/// which DN's row did not carry either, takes its room.
+/// application's.  The Ctrl row has room for *Show* since Ctrl+K's
+/// `descript.ion` *Desc* went; the Shift row lost *Phones* and *Reanimate*
+/// the same way.  The Alt row closes before *Exit*: E Attr, which DN's row
+/// did not carry, takes its room.
 const ALT_STATUS: &str =
     " F6 Ren  F7 Find  B Sort  C Drive  S Setup  L List  R Re-read  E Attr  Z Zoom";
 const CTRL_STATUS: &str =
-    " F3 New Manager  F4 Close  F6 Calc  F9 Print  K Desc  L Info  T Tree  Q Preview";
-const SHIFT_STATUS: &str =
-    " F1 Arc  F2 Ext  F3 Phones  F4 Edit...  F5 SymLnk  F6 Reanimate  F8 Del";
+    " F3 New Manager  F4 Close  F6 Calc  F9 Print  L Info  T Tree  Q Preview  Y Show";
+const SHIFT_STATUS: &str = " F1 Arc  F2 Ext  F4 Edit...  F5 SymLnk  F8 Del";
 
 /// Row `y` of the screen, painted on the loop.
 fn screen_row(context: &mut AppContext, y: i32) -> String {
@@ -5079,7 +5092,10 @@ fn the_ctrl_row_greys_what_is_not_written_and_not_what_is() {
     .unwrap();
     let enabled = enabled.lock().unwrap();
     assert!(!enabled.contains(&"Print".to_string()));
-    assert_eq!(*enabled, ["New Manager", "Close", "Tree", "Preview"]);
+    assert_eq!(
+        *enabled,
+        ["New Manager", "Close", "Tree", "Preview", "Show"]
+    );
 }
 
 #[test]
@@ -7537,8 +7553,8 @@ fn the_prompt_follows_the_active_panel() {
     assert_eq!(
         *seen.lock().unwrap(),
         [
-            format!("{}>", root.display()),
-            format!("{}>", root.join("alpha").display())
+            format!("{}$", root.display()),
+            format!("{}$", root.join("alpha").display())
         ]
     );
 }
@@ -7600,7 +7616,7 @@ fn a_prompt_printed_in_another_directory_is_not_shown() {
     assert!(command_line(&app).prompt_cells.borrow().is_empty());
     assert_eq!(
         *command_line(&app).prompt.borrow(),
-        format!("{}>", root.join("alpha").display())
+        format!("{}$", root.join("alpha").display())
     );
     assert!(row_of(&buffer, 22).starts_with(&command_line(&app).shown_prompt()));
     console(&app).prompted(b"\x1b[32mme\x1b[0m$ ", Some(root.join("alpha")));
@@ -7639,7 +7655,7 @@ fn the_last_prompt_stays_while_the_shell_follows_the_panel() {
             shell_prompt_with(root.clone(), b"old$ "),
             right_panel_to(alpha.clone()),
             key("tab").into(),
-            // The silent cd is on its way: no <dir>> flashes up before its prompt.
+            // The silent cd is on its way: no <dir>$ flashes up before its prompt.
             note_command_row(&seen),
             on_console(|console| console.pretend_catching_up.set(Some(false))),
             shell_prompt_with(alpha.clone(), b"new$ "),
@@ -8561,7 +8577,7 @@ fn the_console_keeps_the_panel_that_was_active() {
     .unwrap();
     assert_eq!(
         seen.lock().unwrap()[0],
-        (Some(alpha.clone()), format!("{}>", alpha.display()), true)
+        (Some(alpha.clone()), format!("{}$", alpha.display()), true)
     );
     assert_eq!(
         console(&app).synced.borrow().as_ref().unwrap().last(),

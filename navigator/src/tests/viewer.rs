@@ -454,19 +454,20 @@ fn the_key_bar_is_the_viewers_while_it_has_the_keyboard() {
     actions.push(key_bar(shown.clone()));
     run_app(&mut app, actions).unwrap();
     let shown = shown.lock().unwrap();
-    // `StatusDef hcView` is 81 columns wide, and `DrawSelect` drops an item
-    // that does not end before the edge: at 80 columns F10 Menu falls off the
-    // end, as it did in DOS Navigator.
+    // `StatusDef hcView` was 81 columns wide, so at 80 F10 Menu fell off the
+    // end in DOS Navigator; *Hex/Text/Dump* is one column shorter than its
+    // *Hex/ASCII/Dump*, so it fits here.
     let titles: Vec<&str> = shown.iter().map(|(title, _)| title.as_str()).collect();
     assert_eq!(
         titles,
         [
             "Help",
             "(Un)Wrap",
-            "Hex/ASCII/Dump",
+            "Hex/Text/Dump",
             "Goto",
             "Filter",
-            "Search"
+            "Search",
+            "Menu"
         ]
     );
     // Goto is hex and dump only, as DN disabled cmGotoCell in text.

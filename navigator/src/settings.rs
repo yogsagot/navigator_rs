@@ -12,7 +12,10 @@
 //! check boxes and lines **in the dialog's order**, so a dialog maps item *i*
 //! of its `CheckBoxes` to field *i* ([`Section::to_bits`]).  The items that
 //! only meant something on DOS -- XMS/EMS, video modes, overlays, Int28, the
-//! CD player, the per-drive list -- are left out of both.
+//! CD player, the per-drive list, "fast" execution, advanced copy, blinking,
+//! timeslicing, the drive line, `descript.ion` descriptions, the quick search
+//! key and Alt/Ctrl difference -- are left out of both; [`OBSOLETE`] names
+//! the ones an older `navigator.ini` may still hold.
 //!
 //! How it works:
 //!
@@ -483,9 +486,8 @@ section! {
         system_clipboard: bool = false, "Use the system clipboard", honoured = false;
         /// DN's default was off; Navigator's panels have always shown them.
         show_hidden: bool = true, "A new panel shows hidden files (Ctrl+H toggles one)";
-        fast_execution: bool = false, "\"Fast\" command execution", honoured = false;
-        advanced_copy: bool = true, "Advanced copy", honoured = false;
-        flush_buffers: bool = true, "Flush disk buffers after writing", honoured = false;
+        /// DN flushed DOS's disk caches; on POSIX that is an fsync of what was written.
+        flush_buffers: bool = true, "Sync files to disk after copying", honoured = false;
         /// Not DN's: Midnight Commander's Ctrl+O, for whoever prefers it.
         internal_terminal: bool = true,
             "Ctrl+O shows the console inside Navigator; off hands the real terminal to the shell, as mc does";
@@ -500,36 +502,26 @@ impl SystemData {
         "internal_viewer",
         "system_clipboard",
         "show_hidden",
-        "fast_execution",
-        "advanced_copy",
         "flush_buffers",
         "internal_terminal",
     ];
 }
 
 section! {
-    /// `dlgStartupSetup` / `TStartupData`: its Load, Unload and Slice words.
+    /// `dlgStartupSetup` / `TStartupData`: its Load and Unload words.
     pub struct StartupData("startup", "Options > Configuration > Startup (DN's dlgStartupSetup)") {
         auto_user_menu: bool = false, "Auto run the User Menu", honoured = false;
         clear_history: bool = false, "Clear history on startup", honoured = false;
         inactivity_exit: bool = false, "Exit after an hour of inactivity", honoured = false;
         autosave_desktop: bool = false, "Save the desktop on exit", honoured = false;
-        enable_blinking: bool = false, "Enable blinking", honoured = false;
         preserve_directory: bool = false,
             "Leave the shell in the active panel's directory", honoured = false;
-        sleep_when_inactive: bool = false, "Sleep when inactive", honoured = false;
     }
 }
 
 impl StartupData {
     pub const STARTUP: &[&str] = &["auto_user_menu", "clear_history"];
-    pub const SHUTDOWN: &[&str] = &[
-        "inactivity_exit",
-        "autosave_desktop",
-        "enable_blinking",
-        "preserve_directory",
-    ];
-    pub const TIMESLICING: &[&str] = &["sleep_when_inactive"];
+    pub const SHUTDOWN: &[&str] = &["inactivity_exit", "autosave_desktop", "preserve_directory"];
 }
 
 section! {
@@ -644,7 +636,8 @@ impl EditorDefaultsData {
         "overwrite_blocks",
         "lock_file",
     ];
-    pub const LINE_DIVISORS: &[&str] = &["crlf", "cr", "lf"];
+    /// DN's order was CR+LF, CR, LF; POSIX's own ending comes first here.
+    pub const LINE_DIVISORS: &[&str] = &["lf", "crlf", "cr"];
     /// The three-digit masked lines.
     pub const NUMBERS: &[&str] = &["left_margin", "right_margin", "paragraph", "tab_size"];
 }
@@ -669,25 +662,17 @@ section! {
     pub struct FMSetupData("file_manager", "Options > File Manager > Setup (DN's dlgFMSetup)") {
         auto_change_dir: bool = true, "Auto change directory", honoured = false;
         drag_drop_columns: bool = false, "Drag-and-drop from columns", honoured = false;
-        beep_after_copy: bool = false, "Beep after copy", honoured = false;
+        beep_after_copy: bool = false, "Ring the terminal's bell after a copy", honoured = false;
         enter_opens_archive: bool = true, "Enter opens an archive", honoured = false;
         space_toggles_selection: bool = true, "Space toggles selection", honoured = false;
         del_erases: bool = true, "Del erases files", honoured = false;
         use_arrows: bool = true, "Use the arrow keys", honoured = false;
-        alt_difference: bool = false, "Alt difference", honoured = false;
-        ctrl_difference: bool = false, "Ctrl difference", honoured = false;
         /// DN's default was off; Navigator's Backspace has always gone up.
         bs_upper_dir: bool = true, "Backspace goes to the parent directory", honoured = false;
-        keep_descriptions: bool = false, "Do not kill descriptions", honoured = false;
         column_titles: bool = true, "Column titles", honoured = false;
-        drive_line: bool = true, "Drive line", honoured = false;
         info_divider: bool = true, "Info divider", honoured = false;
         tag_character: bool = true, "Tag character", honoured = false;
-        quick_search: String = "alt", "Quick search key",
-            choices = FMSetupData::QUICK_SEARCH, honoured = false;
         tag_sign: String = "√", "Tag sign", honoured = false;
-        description_files: String = "descript.ion;files.bbs", "Files with descriptions",
-            honoured = false;
     }
 }
 
@@ -700,18 +685,9 @@ impl FMSetupData {
         "space_toggles_selection",
         "del_erases",
         "use_arrows",
-        "alt_difference",
-        "ctrl_difference",
         "bs_upper_dir",
-        "keep_descriptions",
     ];
-    pub const DISPLAY: &[&str] = &[
-        "column_titles",
-        "drive_line",
-        "info_divider",
-        "tag_character",
-    ];
-    pub const QUICK_SEARCH: &[&str] = &["alt", "ctrl", "caps"];
+    pub const DISPLAY: &[&str] = &["column_titles", "info_divider", "tag_character"];
 }
 
 section! {
@@ -731,13 +707,15 @@ section! {
         files_highlight: bool = true, "Files highlight", honoured = false;
         executables_first: bool = true, "Executables first", honoured = false;
         archives_first: bool = true, "Archives first", honoured = false;
-        left_panel: String = "drive", "Left panel in a new Manager",
+        left_panel: String = "files", "Left panel in a new Manager",
             choices = PanelDefaultsData::LEFT_PANEL, honoured = false;
     }
 }
 
 impl PanelDefaultsData {
-    pub const SORT_BY: &[&str] = &["name", "extension", "size", "time", "group", "unsorted"];
+    /// DN's *Group* was the file-type group; "type" says so, where "group"
+    /// would read as the file's Unix group.
+    pub const SORT_BY: &[&str] = &["name", "extension", "size", "time", "type", "unsorted"];
     pub const DISPLAY: &[&str] = &[
         "directory_length",
         "current_file",
@@ -748,7 +726,34 @@ impl PanelDefaultsData {
         "executables_first",
         "archives_first",
     ];
-    pub const LEFT_PANEL: &[&str] = &["drive", "info", "tree", "absent"];
+    /// DN's first choice was *Drive*, a panel of files; there are no drives here.
+    pub const LEFT_PANEL: &[&str] = &["files", "info", "tree", "absent"];
+}
+
+/// `(section, keys)` an older `navigator.ini` may hold for DN options that
+/// only meant something on DOS.  [`Settings::load`] drops them rather than
+/// keeping them as extras, so the next save leaves them out of the file.
+pub const OBSOLETE: &[(&str, &[&str])] = &[
+    ("system", &["fast_execution", "advanced_copy"]),
+    ("startup", &["enable_blinking", "sleep_when_inactive"]),
+    (
+        "file_manager",
+        &[
+            "alt_difference",
+            "ctrl_difference",
+            "keep_descriptions",
+            "drive_line",
+            "quick_search",
+            "description_files",
+        ],
+    ),
+];
+
+/// Whether `key` of section `name` is one of the [`OBSOLETE`] options.
+fn is_obsolete(name: &str, key: &str) -> bool {
+    OBSOLETE
+        .iter()
+        .any(|(section, keys)| *section == name && keys.contains(&key))
 }
 
 // -- reading an ini file --------------------------------------------------------
@@ -956,6 +961,9 @@ impl Settings {
                 continue;
             };
             for (key, text) in options {
+                if is_obsolete(&name, &key) {
+                    continue;
+                }
                 match section.parse_into(&key, &text) {
                     None => match extras.iter_mut().find(|(extra, _)| *extra == name) {
                         Some((_, kept)) => kept.push((key, text)),

@@ -2,17 +2,20 @@ use navml::widgets::dialog::check_boxes::CheckBoxes;
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::field::Field;
 use navml::widgets::dialog::label::Label;
-use navml::widgets::dialog::radio_buttons::RadioButtons;
 
 #: Options > File Manager > Setup: DOS Navigator's `dlgFMSetup`.
 #:
-#: The resource whole and where it put it: *Behavior* down the left,
-#: *Display*, *Quick search* and the tag sign down the right, and the
-#: description files across the bottom.  Three columns wider than DN's 57;
-#: Help is left out, having nothing to show yet.
+#: The resource's *Behavior* down the left and *Display* and the tag sign down
+#: the right, less what only meant something on DOS: *Alt difference* and
+#: *Ctrl difference*, the *Quick search* key (Single Alt, Single Ctrl,
+#: Caps+Char -- a terminal reports none of them alone, and Ctrl+S is the key),
+#: the *Drive line*, and `descript.ion` descriptions (*Do not kill
+#: descriptions*, *Files with descriptions*).  DN's caption *Use ~/~→ keys*
+#: had lost its left arrow; it is *Use ←/→ keys* here.  Three columns wider
+#: than DN's 57; Help is left out, having nothing to show yet.
 FMSetupDialog(Dialog):
     modal_width: 60
-    modal_height: 21
+    modal_height: 15
     title: "File Manager Setup"
 
     Label:
@@ -29,8 +32,8 @@ FMSetupDialog(Dialog):
         x: 2
         y: 2
         width: 33
-        height: 11
-        items: vec!["Auto c~h~ange directory".to_string(), "Drag~-~and~-~drop from columns".to_string(), "~B~eep after copy".to_string(), "~E~NTER opens archive".to_string(), "~S~PACE toggles selection".to_string(), "~D~EL erases file(s)".to_string(), "Use ~/~→ keys".to_string(), "~A~lt difference".to_string(), "~C~trl difference".to_string(), "BS - go to ~u~pper directory".to_string(), "Do not kill descriptions".to_string()]
+        height: 8
+        items: vec!["Auto c~h~ange directory".to_string(), "Drag~-~and~-~drop from columns".to_string(), "~B~eep after copy".to_string(), "~E~NTER opens archive".to_string(), "~S~PACE toggles selection".to_string(), "~D~EL erases file(s)".to_string(), "Use ←/→ ~k~eys".to_string(), "BS - go to ~u~pper directory".to_string()]
 
     Label:
         id: display_caption
@@ -46,50 +49,14 @@ FMSetupDialog(Dialog):
         x: 37
         y: 2
         width: (parent.width - 39).max(0)
-        height: 4
-        items: vec!["Colu~m~n titles".to_string(), "Drive ~l~ine".to_string(), "~I~nfo divider".to_string(), "~T~ag character".to_string()]
-
-    Label:
-        id: quick_caption
-        x: 37
-        y: 7
-        width: 14
-        height: 1
-        text: "Quick search"
-        link: Some(quick_search)
-
-    RadioButtons:
-        id: quick_search
-        x: 37
-        y: 8
-        width: (parent.width - 39).max(0)
         height: 3
-        items: vec!["Si~n~gle Alt".to_string(), "Single Ct~r~l".to_string(), "Caps~+~Char".to_string()]
+        items: vec!["Colu~m~n titles".to_string(), "~I~nfo divider".to_string(), "~T~ag character".to_string()]
 
     Field:
         id: tag_sign
         x: 37
-        y: 12
+        y: 6
         width: 16
         height: 1
         label_text: "Ta~g~ sign:"
         label_width: 12
-
-    #: Linked to the field's line by the hand-written half, which can reach
-    #: the field's own child.
-    Label:
-        id: description_caption
-        x: 2
-        y: 14
-        width: 28
-        height: 1
-        text: "Files ~w~ith descriptions"
-
-    Field:
-        id: description_files
-        x: 2
-        y: 15
-        width: (parent.width - 4).max(0)
-        height: 1
-        label_text: ""
-        label_width: 0

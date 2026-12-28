@@ -511,7 +511,7 @@ impl FileViewer {
         }
     }
 
-    /// F6: no filter, `{ASCII}`, `{32-255}`.
+    /// F6: no filter, `{ASCII}`, `{Printable}`.
     pub fn cycle_filter(&self) {
         self.set_filter((self.filter.get() + 1) % FILTER_TAGS.len() as u8);
     }

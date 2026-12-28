@@ -158,7 +158,7 @@ fn the_query_orders_its_buttons_by_kind() {
         .unwrap()
         .text
         .get();
-    assert!(details.contains("is marked as Read-Only."));
+    assert!(details.contains("is write-protected."));
     // The three are centred: Yes first, at the first slot.
     let x = |button: WidgetId| tree.frame(button).x;
     assert_eq!(

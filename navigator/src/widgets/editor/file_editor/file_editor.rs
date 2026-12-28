@@ -52,8 +52,8 @@ use crate::widgets::editor::commands::{
 };
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
-/// Ctrl+Right and the word deletes.
-const BREAK_CHARS: &str = ", []{}():;.^&*!#$/\\'\"%><-+=|?\r\n\t\x1a\x0c";
+/// Ctrl+Right and the word deletes, less DOS's end-of-file mark `^Z`.
+const BREAK_CHARS: &str = ", []{}():;.^&*!#$/\\'\"%><-+=|?\r\n\t\x0c";
 
 /// How many lines one wheel notch moves the view.
 pub const WHEEL_ROWS: i64 = 3;

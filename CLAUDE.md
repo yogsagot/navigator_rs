@@ -1298,6 +1298,25 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `confirmations.exit` off and saves the `confirmations` section, a write that fails being ignored as Python's
   `suppress(OSError)`. One test beyond Python's: the focus order. The pty driver's `dontask` mode ticks the box and
   quits; both sides write `exit = no`.
+- DOS leftovers removed (Python's `dea3e2203`): what only meant something on DOS goes. Settings: `fast_execution`,
+  `advanced_copy`, `enable_blinking`, `sleep_when_inactive` (and `StartupData::TIMESLICING`), `alt_difference`,
+  `ctrl_difference`, `keep_descriptions`, `drive_line`, `quick_search` (and `FMSetupData::QUICK_SEARCH`) and
+  `description_files` are gone; **`settings::OBSOLETE`** names them per section and `Settings::load` drops them
+  quietly (not kept as extras, so a save leaves them out). `flush_buffers` is *Sync after copying*, `LINE_DIVISORS`
+  leads with `lf`, `SORT_BY`'s `group` is `type`, `LEFT_PANEL`'s `drive` is `files`. The System, Startup and FM
+  Setup dialogs lost those boxes (FM Setup its *Quick search* radios and description field, so its hand-written half
+  links no caption now) and shrank; Editor/Viewer and New Manager defaults relabelled. **Masks are POSIX globs**:
+  `filetypes::matches` folds no case and `*.*` needs a dot (colouring by extension still folds it);
+  `SelectDialog::DEFAULT_MASK` is `*`. `DirEntry::display_date` is `DD-MM-YYYY hh:mm`, the Date column 16 wide.
+  The prompt that stands in for the shell's is `<dir>$`. The read-only question says *write-protected*; the
+  viewer's third filter is `{Printable}`, F4's title `Hex/Text/Dump` (so the viewer's key bar now fits F10 Menu),
+  XLat is *Encoding...*; *ASCII Table* is *Character table* in both menus, *Edit DOS Environment* *Edit
+  environment*; the main menu lost its DOS-only entries and every archiver; `ToggleDescriptions`, `PhoneBook`,
+  `Reanimate` and their keys are gone (the key bar's Ctrl row gains *Y Show*). `BREAK_CHARS` lost `^Z`, the command
+  line's `SEPARATORS` lost `\`. The golden desktop is Python's again (`.$`). Earlier bullets that name the old
+  spellings describe the code as it was then. Tests beyond Python's (mutations showed them uncaught): LF first in
+  the line divisor, a name inserted after a backslash, Ctrl+Right through a `^Z`; the owner-before-attributes test
+  now runs at 50 columns, where the wider date leaves room. The pty driver gained `fmsetup` and `detailed`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1309,7 +1328,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `21dffef66` "Exit dialog don't ask again". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `dea3e2203` "DOS leftowers removed". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1320,7 +1339,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `dea3e2203` "DOS leftowers removed".
+Next: `6ef09beb1` "navigator.ini loads without a warning.".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

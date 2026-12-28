@@ -14,7 +14,7 @@
 //! * **It paints its prompt** before the text, and scrolls the text in the
 //!   room that is left.  No `◄`/`►` margins: the original scrolled silently.
 //!   The prompt is the shell's own, colours and all (`prompt_cells`), and DOS
-//!   Navigator's `<directory>>` (`prompt`) only until the shell has printed
+//!   Navigator's `<directory>$` (`prompt`) only until the shell has printed
 //!   one for the directory in front -- the one place this line is not the
 //!   original's, whose `SetDirShape` ignored `PROMPT`.
 //! * **Esc clears it and Ctrl+E / Ctrl+X walk the command history**, the keys
@@ -46,11 +46,12 @@ use navml::widgets::dialog::input_line::{InputLine, InputLineMarkup};
 /// The history list the command line keeps, in [`navml::history::shared`].
 pub const HISTORY_ID: &str = "command";
 
-/// What ends a word for `cmInsertName`: `CMDLINE.PAS`'s `Separators`.
-const SEPARATORS: &str = ":.,/\\[]+><|; ";
+/// What ends a word for `cmInsertName`: `CMDLINE.PAS`'s `Separators`,
+/// less `\`, DOS's path separator and a POSIX shell's escape.
+const SEPARATORS: &str = ":.,/[]+><|; ";
 
 /// What the prompt says, asked of the tree each time the line paints: DOS
-/// Navigator's `<directory>>`, and the shell's own prompt as cells, which is
+/// Navigator's `<directory>$`, and the shell's own prompt as cells, which is
 /// painted instead whenever it holds any.
 pub type PromptSource = Rc<dyn Fn(&Tree) -> (String, Vec<ScreenCell>)>;
 

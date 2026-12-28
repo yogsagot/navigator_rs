@@ -308,19 +308,20 @@ impl Shell {
         self.busy.get() && self.console_geometry.is_focused()
     }
 
-    /// `<directory>>`: where the file manager in front is, as `GetDir` said.
+    /// `<directory>$`: where the file manager in front is, as `GetDir` said.
     ///
     /// DOS Navigator's prompt was the process's current directory, which a
     /// focused panel kept equal to its own.  A command runs in the active
     /// panel's directory here, so the prompt says that one.  With no file
-    /// manager open it is where the shell last was.
+    /// manager open it is where the shell last was.  It ends in a POSIX
+    /// shell's `$`, not DOS's `PROMPT $P$G` `>`.
     pub fn command_prompt(&self, tree: &Tree) -> String {
         match self
             .front_directory(tree)
             .or_else(|| self.shell_directory(tree))
         {
-            Some(where_) => format!("{}>", where_.display()),
-            None => ">".to_string(),
+            Some(where_) => format!("{}$", where_.display()),
+            None => "$".to_string(),
         }
     }
 
@@ -329,8 +330,8 @@ impl Shell {
     /// A prompt printed somewhere else names the wrong directory, so it is
     /// never shown for long: while the silent `cd` that follows a panel is
     /// on its way the last prompt stays, as a terminal's would, rather than
-    /// `<dir>>` flashing up for the frame before the new one arrives.  If
-    /// the shell cannot get there, `<dir>>` stands in.  With no file manager
+    /// `<dir>$` flashing up for the frame before the new one arrives.  If
+    /// the shell cannot get there, `<dir>$` stands in.  With no file manager
     /// open, the shell is where the command would run, and its prompt is
     /// always right.
     pub fn command_prompt_cells(&self, tree: &Tree) -> Vec<navkit::screen::Cell> {

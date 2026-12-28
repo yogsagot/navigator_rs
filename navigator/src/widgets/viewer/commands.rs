@@ -15,10 +15,12 @@ commands! {
     /// F2, `cmUnWrap`: wrap long lines, or stop.
     Unwrap => "(Un)Wrap";
     /// F4, `cmHexMode`: text, hex, dump, and round again.
-    HexMode => "Hex/ASCII/Dump";
+    ///
+    /// DN's `Hex/ASCII/Dump`: its text mode is UTF-8 here, not ASCII.
+    HexMode => "Hex/Text/Dump";
     /// F5, `cmGotoCell`: go to a hex address.  Hex and dump only, as in DN.
     GotoAddress => "Goto";
-    /// F6, `cmAddFilter`: no filter, `{ASCII}`, `{32-255}`.
+    /// F6, `cmAddFilter`: no filter, `{ASCII}`, `{Printable}`.
     AddFilter => "Filter";
     /// F7, `cmSearchFor`: the *Find* dialog.
     SearchFor => "Search";
@@ -49,7 +51,7 @@ impl Command for SetViewMode {
     }
 }
 
-/// View > No filter, ASCII or 32-255: one of the filters F6 cycles
+/// View > No filter, ASCII or Printable: one of the filters F6 cycles
 /// through, by its index in `FILTER_TAGS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SetViewFilter(pub u8);
