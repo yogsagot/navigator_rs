@@ -1560,6 +1560,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   a move after the release, a double click on a blank, the cursor after a double click and the drag it ends.
   Equivalent mutant left: the press's `x.max(0)` (`go_column` clamps the column). The pty driver's `mousemark` mode
   drags, double-clicks `txt` and middle-pastes it with the private clipboard (text compared, not colours).
+- Persistent blocks (Python's `e01f05e55`): Editor's *Persistent blocks* is honoured (on by default). Off, a
+  movement without Shift unmarks (in `FileEditor::command`, Python's `_marking`), typing, a paste, Enter and Tab
+  replace the block (`begin_replacing`: the block deleted in the same undo group as what replaces it, after sealing
+  the run before it; Tab recomputes its stop from where the block began), and Backspace and Del take the block alone
+  (`deleting_block`). Tests beyond Python's (mutations showed them uncaught): Enter and Tab replacing the block, and a
+  replacement after typing kept apart from it -- reached through a double click, the one way to mark without a
+  movement sealing the run (navigator's tests' `mouse_then`). The pty driver's `nopersist` mode replaces, unmarks,
+  deletes alone and undoes in `one.txt`, then abandons it.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1571,7 +1579,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `0f3a802c5` "Mouse select". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `e01f05e55` "Persistent blocks". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1582,7 +1590,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `e01f05e55` "Persistent blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `43a6c9bf2` "Vertical blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

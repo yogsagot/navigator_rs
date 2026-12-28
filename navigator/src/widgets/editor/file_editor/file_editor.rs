@@ -65,6 +65,15 @@ fn is_break(code: Code) -> bool {
     code.char().is_some_and(|char| BREAK_CHARS.contains(char))
 }
 
+/// The Editor setup's *Persistent blocks*: the block stays when the cursor
+/// moves, and typing goes beside it rather than replacing it.
+fn persistent_blocks() -> bool {
+    crate::settings::shared()
+        .editor
+        .persistent_blocks
+        .get_untracked()
+}
+
 /// A marked block: its start, then its end.
 pub type Block = Option<(Pos, Pos)>;
 
@@ -679,6 +688,33 @@ impl FileEditor {
         self.buffer.borrow_mut().begin(cursor, merge);
     }
 
+    /// [`FileEditor::begin`] an edit that, with *Persistent blocks* off,
+    /// replaces the block.
+    ///
+    /// The block goes in the same undo group as what replaces it, and starts
+    /// a group of its own rather than joining a run of typing before it.
+    fn begin_replacing(&self, merge: Option<Merge>) {
+        let block = self.block.get_untracked();
+        let Some((first, last)) = block.filter(|_| !persistent_blocks()) else {
+            self.begin(merge);
+            return;
+        };
+        self.moved();
+        self.begin(merge);
+        self.delete_range(first, last);
+        self.go(first);
+    }
+
+    /// Backspace and Del with *Persistent blocks* off: the block, if any,
+    /// and nothing else.
+    fn deleting_block(&self) -> bool {
+        if persistent_blocks() || self.block.get_untracked().is_none() {
+            return false;
+        }
+        self.delete_block();
+        true
+    }
+
     fn end(&self) {
         self.buffer.borrow_mut().end();
         self.bump();
@@ -709,7 +745,7 @@ impl FileEditor {
 
     /// Characters typed at the cursor, inserted or over what is there.
     pub fn type_text(&self, typed: &[Code]) {
-        self.begin(Some(Merge::Type));
+        self.begin_replacing(Some(Merge::Type));
         let at = self.pad();
         if self.overwrite.get_untracked() {
             let stop = self.current().len().min(at.index + typed.len());
@@ -724,7 +760,7 @@ impl FileEditor {
     pub fn insert_text(&self, pasted: &str) {
         let newline = self.buffer.borrow().document.newline;
         let inserted = with_breaks(&text(pasted), newline);
-        self.begin(None);
+        self.begin_replacing(None);
         let at = self.pad();
         let end = self.insert_at(at, &inserted);
         self.go(end);
@@ -735,7 +771,7 @@ impl FileEditor {
     ///
     /// The indent only under the Editor setup's *Auto indent*.
     fn new_line(&self) {
-        self.begin(None);
+        self.begin_replacing(None);
         let (index, _) = self.index();
         let text = self.current();
         let at = Pos::new(self.line.get_untracked(), index.min(text.len()));
@@ -786,7 +822,11 @@ impl FileEditor {
             self.go_column(line, stop as i64);
             return;
         }
-        self.begin(Some(Merge::Type));
+        self.begin_replacing(Some(Merge::Type));
+        // Again: a block replaced has moved the cursor to where it began.
+        let col = self.col.get_untracked();
+        let stop = (col / self.tab_size + 1) * self.tab_size;
+        let line = self.line.get_untracked() as i64;
         let at = self.pad();
         self.insert_at(at, &vec![Code::of(' '); stop - col]);
         self.go_column(line, stop as i64);
@@ -859,9 +899,10 @@ impl FileEditor {
     /// `MakeBack`: the character before the cursor, or the line break.
     ///
     /// In the line's leading blanks, under the Editor setup's *Backspace
-    /// unindents*, [`FileEditor::unindent`] instead.
+    /// unindents*, [`FileEditor::unindent`] instead; with *Persistent
+    /// blocks* off and a block marked, the block alone.
     fn delete_back(&self) {
-        if self.unindent() {
+        if self.deleting_block() || self.unindent() {
             return;
         }
         let (index, past) = self.index();
@@ -892,7 +933,12 @@ impl FileEditor {
     }
 
     /// `MakeDel`: the character under the cursor, or join the next line.
+    ///
+    /// With *Persistent blocks* off and a block marked, the block alone.
     fn delete_char(&self) {
+        if self.deleting_block() {
+            return;
+        }
         let (index, past) = self.index();
         let line = self.line.get_untracked();
         if index < self.current().len() && past == 0 {
@@ -995,12 +1041,15 @@ impl FileEditor {
     /// Run `command` if it is one of the editor's; false if it is not.
     ///
     /// A movement with its `extend` (Shift) drags the block along: Python's
-    /// `_marking`.
+    /// `_marking`.  Without Shift, and with the Editor setup's *Persistent
+    /// blocks* off, the block goes.
     fn command(&self, command: &dyn Any) -> bool {
         let before = self.mark_pos();
         let done = self.run(command);
-        if movement_extend(command) == Some(true) {
-            self.extend_block(before);
+        match movement_extend(command) {
+            Some(true) => self.extend_block(before),
+            Some(false) if !persistent_blocks() => self.block.set(None),
+            _ => {}
         }
         done
     }

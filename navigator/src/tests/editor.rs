@@ -1421,6 +1421,16 @@ fn mouse_on(
     before: Vec<Action>,
     events: Vec<(i32, i32, Pointer)>,
 ) -> (Marked, Vec<bool>, Probe) {
+    mouse_then(text, before, events, Vec::new())
+}
+
+/// [`mouse_on`], then `after`.
+fn mouse_then(
+    text: Option<&str>,
+    before: Vec<Action>,
+    events: Vec<(i32, i32, Pointer)>,
+    after: Vec<Action>,
+) -> (Marked, Vec<bool>, Probe) {
     use navkit::Widget as _;
     use navkit::events::{DoubleClickEvent, MouseAction, MouseButton, MouseClickEvent};
     let (_directory, root) = files();
@@ -1462,6 +1472,7 @@ fn mouse_on(
             answers.lock().unwrap().push(answer);
         }));
     }
+    actions.extend(after);
     let probe = Arc::new(Mutex::new(None));
     let look = probe.clone();
     actions.push(Action::call(move |context| {
@@ -1658,4 +1669,114 @@ fn a_double_click_leaves_the_cursor_after_the_word_and_ends_a_drag() {
     ]);
     assert_eq!(seen.cursor, (0, 10));
     assert_eq!(seen.block_text, "line");
+}
+
+// -- Persistent blocks ------------------------------------------------------------
+
+fn without_persistent_blocks() {
+    crate::settings::shared()
+        .editor
+        .persistent_blocks
+        .set(false);
+}
+
+fn shifted_rights(times: usize) -> Vec<Action> {
+    (0..times).map(|_| shifted_key("right")).collect()
+}
+
+#[test]
+fn persistent_blocks_stay_through_movement_and_typing() {
+    let mut keys = shifted_rights(2);
+    keys.push(press("end"));
+    keys.extend(typed("x"));
+    let seen = marked(keys);
+    assert_eq!(seen.block_text, "fi");
+    assert!(seen.text.starts_with(b"first linex\r\n"));
+}
+
+#[test]
+fn without_persistent_blocks_a_movement_unmarks() {
+    without_persistent_blocks();
+    let seen = marked(vec![shifted_key("right"), press("right")]);
+    assert_eq!(seen.block, None);
+}
+
+/// "ab" typed, Home, seven Shift+Right over "abfirst", then "X".
+fn replacing() -> Vec<Action> {
+    let mut keys = typed("ab");
+    keys.push(press("home"));
+    keys.extend(shifted_rights(7));
+    keys.extend(typed("X"));
+    keys
+}
+
+#[test]
+fn without_persistent_blocks_typing_replaces_the_block() {
+    without_persistent_blocks();
+    let seen = marked(replacing());
+    assert!(seen.text.starts_with(b"X line\r\n"));
+    assert_eq!(seen.block, None);
+    assert_eq!(seen.cursor, (0, 1));
+}
+
+#[test]
+fn without_persistent_blocks_one_undo_takes_the_replacement_back() {
+    without_persistent_blocks();
+    let mut keys = replacing();
+    keys.push(chord("backspace", false, false, true));
+    // The replacement went as one, leaving the typing before the block alone.
+    assert!(marked(keys).text.starts_with(b"abfirst line\r\n"));
+}
+
+#[test]
+fn without_persistent_blocks_del_and_backspace_take_the_block_alone() {
+    for key in ["delete", "backspace"] {
+        without_persistent_blocks();
+        let mut keys = vec![press("right")];
+        keys.extend(shifted_rights(4));
+        keys.push(press(key));
+        assert!(marked(keys).text.starts_with(b"f line\r\n"), "{key}");
+    }
+}
+
+#[test]
+fn without_persistent_blocks_a_paste_replaces_the_block() {
+    without_persistent_blocks();
+    let paste = Action::from(Event::Paste(PasteEvent {
+        text: "new".to_string(),
+    }));
+    let seen = marked(vec![shifted_key("end"), paste]);
+    assert!(seen.text.starts_with(b"new\r\nsecond"), "{:?}", seen.text);
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn without_persistent_blocks_enter_and_tab_replace_the_block() {
+    without_persistent_blocks();
+    let mut keys = shifted_rights(5);
+    keys.push(press("enter"));
+    assert!(marked(keys).text.starts_with(b"\r\n line\r\n"));
+    without_persistent_blocks();
+    let mut keys = shifted_rights(5);
+    keys.push(press("tab"));
+    // From where the block began: a whole stop of blanks.
+    assert!(marked(keys).text.starts_with(b"         line\r\n"));
+}
+
+#[test]
+fn without_persistent_blocks_a_replacement_is_not_part_of_the_typing_before() {
+    // A double click marks without ending the typing run, as a key would.
+    without_persistent_blocks();
+    let before = typed("ab");
+    let (seen, _, _) = mouse_then(None, before, vec![(9, 0, Pointer::Double)], {
+        let mut after = typed("X");
+        after.push(chord("backspace", false, false, true));
+        after
+    });
+    assert!(
+        seen.text.starts_with(b"abfirst line\r\n"),
+        "{:?}",
+        seen.text
+    );
 }
