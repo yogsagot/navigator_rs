@@ -1378,3 +1378,284 @@ fn the_edit_menu_runs_cut_copy_paste_and_clear() {
     run_app(&mut app, actions).unwrap();
     assert_eq!(seen.lock().unwrap()[0], [true; 4]);
 }
+
+// -- marking with the mouse -------------------------------------------------------
+
+/// What reaches the editor: a press, move or release, or a double click.
+#[derive(Clone, Copy)]
+enum Pointer {
+    Mouse(
+        navkit::events::MouseAction,
+        navkit::events::MouseButton,
+        bool,
+    ),
+    Double,
+}
+
+/// `event`'s future, which the editor's handlers answer at once.
+fn answered(mut future: navkit::Handled<'_>) -> bool {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(answer) => answer,
+        std::task::Poll::Pending => panic!("the editor's mouse handlers do not wait"),
+    }
+}
+
+fn left(action: navkit::events::MouseAction) -> Pointer {
+    Pointer::Mouse(action, navkit::events::MouseButton::Left, false)
+}
+
+/// text.txt in an editor, then each `(x, y, pointer)` handed to it in turn,
+/// in its own coordinates: the editor after, and the terminal's clipboard
+/// and queries.
+fn mouse(events: Vec<(i32, i32, Pointer)>) -> (Marked, Vec<bool>) {
+    let (marked, queries, _) = mouse_on(None, Vec::new(), events);
+    (marked, queries)
+}
+
+/// [`mouse`] on `text` (else the fixture's), with `before` run first; also
+/// what each event answered, the top line, the focus and the mouse's holder
+/// after the last.
+fn mouse_on(
+    text: Option<&str>,
+    before: Vec<Action>,
+    events: Vec<(i32, i32, Pointer)>,
+) -> (Marked, Vec<bool>, Probe) {
+    use navkit::Widget as _;
+    use navkit::events::{DoubleClickEvent, MouseAction, MouseButton, MouseClickEvent};
+    let (_directory, root) = files();
+    if let Some(text) = text {
+        fs::write(root.join("text.txt"), text).unwrap();
+    }
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let terminal = navkit::testing::FakeTerminal::new(80, 24);
+    let mut app = quiet_navigator(&root).with_terminal(terminal.clone());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(before);
+    for (x, y, pointer) in events {
+        let answers = answers.clone();
+        actions.push(Action::call(move |context| {
+            let tree = &mut context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            let mut editor = tree.get::<FileEditor>(id).unwrap().clone();
+            let press = |action, button, shift| MouseClickEvent {
+                x,
+                y,
+                button,
+                action,
+                ctrl: false,
+                alt: false,
+                shift,
+            };
+            let answer = match pointer {
+                Pointer::Mouse(action, button, shift) => {
+                    answered(editor.on_mouse_click(id, tree, &press(action, button, shift)))
+                }
+                Pointer::Double => {
+                    let event =
+                        DoubleClickEvent(press(MouseAction::Press, MouseButton::Left, false));
+                    answered(editor.on_double_click(id, tree, &event))
+                }
+            };
+            answers.lock().unwrap().push(answer);
+        }));
+    }
+    let probe = Arc::new(Mutex::new(None));
+    let look = probe.clone();
+    actions.push(Action::call(move |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let id = tree.get::<EditWindow>(window).unwrap().editor;
+        *look.lock().unwrap() = Some(Probe {
+            answers: Vec::new(),
+            top: editor(tree).top.get_untracked(),
+            height: tree.geometry(id).height.get_untracked(),
+            is_focused: tree.focused() == Some(id),
+            is_holding: tree.mouse_capture() == Some(id),
+        });
+    }));
+    actions.push(pause());
+    actions.push(record(&seen, |context| {
+        let editor = editor(&context.tree);
+        (
+            editor.block.get_untracked(),
+            editor.block_text(),
+            editor.encode(),
+            (editor.line.get_untracked(), editor.col.get_untracked()),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    let (block, block_text, text, cursor) = seen.lock().unwrap().remove(0);
+    let state = terminal.state();
+    let marked = Marked {
+        block,
+        block_text,
+        text,
+        cursor,
+        clipboard: state.clipboard.clone(),
+    };
+    let mut probe = probe.lock().unwrap().take().unwrap();
+    probe.answers = answers.lock().unwrap().clone();
+    (marked, state.clipboard_queries.clone(), probe)
+}
+
+/// What [`mouse_on`] saw besides the editor's text.
+#[derive(Debug)]
+struct Probe {
+    answers: Vec<bool>,
+    top: usize,
+    height: i32,
+    is_focused: bool,
+    is_holding: bool,
+}
+
+#[test]
+fn a_drag_marks_and_the_release_makes_it_the_primary_selection() {
+    use navkit::events::MouseAction::{Move, Press, Release};
+    let (seen, _) = mouse(vec![
+        (2, 0, left(Press)),
+        (3, 1, left(Move)),
+        (3, 1, left(Release)),
+    ]);
+    assert_eq!(seen.block, Some((Pos::new(0, 2), Pos::new(1, 3))));
+    assert_eq!(seen.clipboard, [("rst line\nsec".to_string(), true)]);
+}
+
+#[test]
+fn a_click_unmarks_and_a_shift_click_extends() {
+    use navkit::events::MouseAction::{Move, Press, Release};
+    use navkit::events::MouseButton;
+    let shifted_press = Pointer::Mouse(Press, MouseButton::Left, true);
+    let (seen, _) = mouse(vec![
+        (0, 0, left(Press)),
+        (4, 0, left(Move)),
+        (4, 0, left(Release)),
+        (8, 0, shifted_press),
+        (8, 0, left(Release)),
+    ]);
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(0, 8))));
+    let (seen, _) = mouse(vec![
+        (0, 0, left(Press)),
+        (4, 0, left(Move)),
+        (4, 0, left(Release)),
+        (6, 1, left(Press)),
+        (6, 1, left(Release)),
+    ]);
+    assert_eq!(seen.block, None);
+    assert_eq!(seen.cursor, (1, 6));
+}
+
+#[test]
+fn a_double_click_marks_the_word() {
+    let (seen, _) = mouse(vec![(8, 0, Pointer::Double)]);
+    assert_eq!(seen.block_text, "line");
+    assert_eq!(seen.clipboard, [("line".to_string(), true)]);
+}
+
+#[test]
+fn a_middle_click_asks_for_the_primary_selection() {
+    use navkit::events::{MouseAction, MouseButton};
+    let middle = Pointer::Mouse(MouseAction::Press, MouseButton::Middle, false);
+    let (_, queries) = mouse(vec![(0, 0, middle)]);
+    assert_eq!(queries, [true]);
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+fn numbered_lines() -> String {
+    (0..60).map(|number| format!("line {number}\n")).collect()
+}
+
+#[test]
+fn a_press_focuses_the_editor_and_holds_the_mouse() {
+    use navkit::events::MouseAction::Press;
+    let unfocus = Action::call(|context| context.tree.set_focused(None));
+    let (_, _, probe) = mouse_on(None, vec![unfocus], vec![(2, 0, left(Press))]);
+    assert!(probe.is_focused);
+    assert!(probe.is_holding);
+}
+
+#[test]
+fn a_shift_click_back_inside_the_block_keeps_its_start() {
+    use navkit::events::MouseAction::{Move, Press, Release};
+    use navkit::events::MouseButton;
+    let (seen, _) = mouse(vec![
+        (0, 0, left(Press)),
+        (4, 0, left(Move)),
+        (4, 0, left(Release)),
+        (2, 0, Pointer::Mouse(Press, MouseButton::Left, true)),
+        (6, 0, left(Move)),
+        (6, 0, left(Release)),
+    ]);
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(0, 6))));
+}
+
+#[test]
+fn a_drag_above_the_top_row_scrolls_up_a_line() {
+    use navkit::events::MouseAction::{Move, Press};
+    let scrolled = Action::call(|context| editor(&context.tree).top.set(5));
+    let text = numbered_lines();
+    let (seen, _, probe) = mouse_on(
+        Some(&text),
+        vec![scrolled],
+        vec![(0, 0, left(Press)), (0, -1, left(Move))],
+    );
+    assert_eq!(probe.top, 4);
+    assert_eq!(seen.block, Some((Pos::new(4, 0), Pos::new(5, 0))));
+}
+
+#[test]
+fn a_drag_below_the_bottom_row_scrolls_down_a_line() {
+    use navkit::events::MouseAction::{Move, Press};
+    let text = numbered_lines();
+    let (_, _, probe) = mouse_on(Some(&text), Vec::new(), Vec::new());
+    let height = probe.height;
+    let (seen, _, probe) = mouse_on(
+        Some(&text),
+        Vec::new(),
+        vec![(0, 0, left(Press)), (0, height, left(Move))],
+    );
+    assert_eq!(probe.top, 1);
+    let last = height as usize;
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(last, 0))));
+}
+
+#[test]
+fn a_move_after_the_release_marks_nothing_more() {
+    use navkit::events::MouseAction::{Move, Press, Release};
+    let (seen, _, probe) = mouse_on(
+        None,
+        Vec::new(),
+        vec![
+            (0, 0, left(Press)),
+            (4, 0, left(Move)),
+            (4, 0, left(Release)),
+            (8, 0, left(Move)),
+            (8, 0, left(Release)),
+        ],
+    );
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(0, 4))));
+    assert_eq!(probe.answers, [true, true, true, false, false]);
+    assert_eq!(seen.clipboard.len(), 1);
+}
+
+#[test]
+fn a_double_click_on_a_blank_marks_nothing() {
+    let (seen, _) = mouse(vec![(5, 0, Pointer::Double)]);
+    assert_eq!(seen.block, None);
+    assert!(seen.clipboard.is_empty());
+}
+
+#[test]
+fn a_double_click_leaves_the_cursor_after_the_word_and_ends_a_drag() {
+    use navkit::events::MouseAction::{Move, Press};
+    let (seen, _) = mouse(vec![
+        (0, 0, left(Press)),
+        (8, 0, Pointer::Double),
+        (2, 0, left(Move)),
+    ]);
+    assert_eq!(seen.cursor, (0, 10));
+    assert_eq!(seen.block_text, "line");
+}

@@ -25,7 +25,7 @@
 //! through `Copy` cells while either of them is out of the tree.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -38,7 +38,7 @@ use navkit::glyphs::GLYPHS_UNICODE;
 use navkit::reactive::{Computed, Reactive, untracked};
 use navkit::screen::Surface;
 use navkit::widget::Geometry;
-use navkit::{Frame, Handled, Tree, Widget, WidgetId, handled};
+use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId, handled};
 
 use crate::editor::buffer::{EditBuffer, Listener, Merge};
 use crate::editor::columns;
@@ -118,6 +118,8 @@ pub struct FileEditor {
     /// moves, as DN's *Persistent blocks* kept it, and follows the edits made
     /// around it ([`EditBuffer::listeners`]).
     pub block: Reactive<Block>,
+    /// The block's fixed end while the left button drags, else None.
+    drag_from: Rc<Cell<Option<Pos>>>,
     /// Whether the text differs from what was last saved.
     pub modified: Computed<bool>,
     pub line_count: Computed<usize>,
@@ -197,6 +199,7 @@ impl FileEditor {
             overwrite,
             vertical_blocks,
             block,
+            drag_from: Rc::default(),
             modified,
             line_count,
             info_text,
@@ -511,6 +514,102 @@ impl FileEditor {
         };
         self.block
             .set((anchor != here).then(|| (anchor.min(here), anchor.max(here))));
+    }
+
+    fn mark_to(&self, anchor: Pos) {
+        let here = self.mark_pos();
+        self.block
+            .set((anchor != here).then(|| (anchor.min(here), anchor.max(here))));
+    }
+
+    /// The cursor to the cell under `(x, y)`, held inside the text's rows.
+    fn point(&self, x: i32, y: i32) {
+        let y = y.clamp(0, (self.geometry.height.get_untracked() - 1).max(0));
+        self.go_column(
+            self.top.get_untracked() as i64 + i64::from(y),
+            self.left.get_untracked() as i64 + i64::from(x.max(0)),
+        );
+    }
+
+    /// A block marked by the mouse is the primary selection, as a drag
+    /// elsewhere is.
+    fn copy_primary(&self, tree: &Tree) {
+        if self.block.get_untracked().is_some() {
+            tree.copy_to_clipboard(&self.block_text(), true);
+        }
+    }
+
+    /// A left press, move or release: place, drag and mark.
+    fn left_button(&self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) -> bool {
+        match event.action {
+            MouseAction::Press => {
+                tree.focus(id);
+                self.moved();
+                let before = self.mark_pos();
+                self.point(event.x, event.y);
+                let here = self.mark_pos();
+                if event.shift {
+                    // Shift+click: the block's far end stays, as
+                    // Shift+movement keeps it.
+                    self.extend_block(before);
+                    let anchor = match self.block.get_untracked() {
+                        None => here,
+                        Some((first, last)) if here == last => first,
+                        Some((_, last)) => last,
+                    };
+                    self.drag_from.set(Some(anchor));
+                } else {
+                    self.block.set(None);
+                    self.drag_from.set(Some(here));
+                }
+                tree.capture_mouse(id);
+            }
+            MouseAction::Move => {
+                let Some(anchor) = self.drag_from.get() else {
+                    return false;
+                };
+                // Past the top or bottom row the text scrolls a line at a time.
+                let top = self.top.get_untracked();
+                if event.y < 0 && top > 0 {
+                    self.top.set(top - 1);
+                } else if event.y >= self.geometry.height.get_untracked()
+                    && top + 1 < self.line_total()
+                {
+                    self.top.set(top + 1);
+                }
+                self.point(event.x, event.y);
+                self.mark_to(anchor);
+            }
+            MouseAction::Release if self.drag_from.get().is_some() => {
+                self.drag_from.set(None);
+                self.copy_primary(tree);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The word under the pointer, marked: the run between two
+    /// [`BREAK_CHARS`].
+    fn mark_word(&self, tree: &Tree, x: i32, y: i32) {
+        self.drag_from.set(None);
+        self.point(x, y);
+        let at = self.mark_pos();
+        let text = self.current();
+        if at.index >= text.len() || is_break(text[at.index]) {
+            return;
+        }
+        let (mut start, mut stop) = (at.index, at.index);
+        while start > 0 && !is_break(text[start - 1]) {
+            start -= 1;
+        }
+        while stop < text.len() && !is_break(text[stop]) {
+            stop += 1;
+        }
+        self.block
+            .set(Some((Pos::new(at.line, start), Pos::new(at.line, stop))));
+        self.go(Pos::new(at.line, stop));
+        self.copy_primary(tree);
     }
 
     /// What the block holds, its line breaks plain LF: what a copy hands out.
@@ -1221,15 +1320,28 @@ impl Widget for FileEditor {
             self.top.set(top as usize);
             return handled(true);
         }
-        if event.action != MouseAction::Press || event.button != MouseButton::Left {
+        match event.button {
+            MouseButton::Middle if event.action == MouseAction::Press => {
+                // The primary selection, as the console and the input lines
+                // paste it.
+                tree.request_clipboard(true);
+                handled(true)
+            }
+            MouseButton::Left => handled(self.left_button(id, tree, event)),
+            _ => handled(false),
+        }
+    }
+
+    fn on_double_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a DoubleClickEvent,
+    ) -> Handled<'a> {
+        if event.button != MouseButton::Left {
             return handled(false);
         }
-        tree.focus(id);
-        self.moved();
-        self.go_column(
-            self.top.get_untracked() as i64 + i64::from(event.y),
-            self.left.get_untracked() as i64 + i64::from(event.x),
-        );
+        self.mark_word(tree, event.x, event.y);
         handled(true)
     }
 

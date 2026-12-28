@@ -1548,6 +1548,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   mutants left: `mark_pos`'s clamp (`index_at` never answers past the line) and `open`'s clearing of the block (an
   editor is opened once). The pty driver's `editblock` mode marks, copies, pastes, clears and cuts in `one.txt`
   with the private clipboard and abandons it.
+- Mouse select (Python's `0f3a802c5`): **the editor marks with the mouse**. A left press places the cursor
+  (`FileEditor::point`, held inside the rows), unmarks, focuses and captures the mouse (`Tree::capture_mouse`);
+  Shift+press extends the block as a Shift+movement does, keeping its far end. A move while held marks from the
+  fixed end (`drag_from`, an `Rc<Cell<Option<Pos>>>` since the editor is `Clone` over handles; `mark_to`), scrolling a
+  line past the top or bottom row; the release makes the block the primary selection (`copy_primary`). A double click
+  marks the word between two `BREAK_CHARS` (`mark_word`, nothing on a break) and leaves the cursor after it; a middle
+  press asks for the primary selection. Python's tests call the handlers directly; ours do too, polling the handler's
+  ready future once (`answered`), since `awaited` cannot nest in the loop's runtime. Tests beyond Python's (mutations
+  showed them uncaught): focus and capture, a Shift+click back inside the block, scrolling up and down while dragging,
+  a move after the release, a double click on a blank, the cursor after a double click and the drag it ends.
+  Equivalent mutant left: the press's `x.max(0)` (`go_column` clamps the column). The pty driver's `mousemark` mode
+  drags, double-clicks `txt` and middle-pastes it with the private clipboard (text compared, not colours).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1559,7 +1571,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `38ac6d818` "System clipboard" (the editor's). (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `0f3a802c5` "Mouse select". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1570,7 +1582,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `0f3a802c5` "Mouse select". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `e01f05e55` "Persistent blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
