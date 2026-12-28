@@ -227,6 +227,27 @@ fn a_dropped_dos_option_is_read_quietly_and_not_written_back() {
 }
 
 #[test]
+fn a_renamed_choice_is_read_quietly_and_written_new() {
+    let temporary = TempDir::new().unwrap();
+    let path = temporary.path().join("n.ini");
+    fs::write(
+        &path,
+        "[panel_defaults]\nsort_by = group\nleft_panel = Drive\n",
+    )
+    .unwrap();
+    let settings = settings::shared();
+    assert!(settings.load(&path).unwrap().is_empty());
+    let defaults = settings.panel_defaults;
+    assert_eq!(
+        (defaults.sort_by.get(), defaults.left_panel.get()),
+        ("type".to_string(), "files".to_string())
+    );
+    settings.save(Some(&path), None).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("sort_by = type") && text.contains("left_panel = files"));
+}
+
+#[test]
 fn saving_one_section_keeps_an_edit_made_to_another() {
     let temporary = TempDir::new().unwrap();
     let path = temporary.path().join("n.ini");

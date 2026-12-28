@@ -356,9 +356,22 @@ pub fn from_bits(names: &[&'static str], bits: i64) -> Vec<(&'static str, Value)
         .collect()
 }
 
+/// `text`, or the choice it stands for if it is a word an older file may
+/// hold for one that replaced it: `aliases` maps old to new, matched as a
+/// choice is, trimmed and case ignored.
+fn resolve_alias<'a>(text: &'a str, aliases: &[(&str, &'static str)]) -> &'a str {
+    let word = text.trim().to_lowercase();
+    aliases
+        .iter()
+        .find(|(old, _)| *old == word)
+        .map_or(text, |&(_, new)| new)
+}
+
 /// Declares a section: a struct of `Reactive` fields and its [`Section`]
 /// implementation, from one line per key -- `key: type = default, "doc"`,
-/// then `choices = WORDS` and `honoured = false` where they apply.
+/// then `choices = WORDS`, `aliases = [(OLD, NEW)]` (a word an older file
+/// may hold, read as the choice that replaced it, without a warning, and
+/// written back new) and `honoured = false` where they apply.
 macro_rules! section {
     (
         $(#[$meta:meta])*
@@ -366,7 +379,8 @@ macro_rules! section {
             $(
                 $(#[$field_meta:meta])*
                 $field:ident: $type:ty = $default:expr, $doc:literal
-                $(, choices = $choices:expr)? $(, honoured = $honoured:literal)?;
+                $(, choices = $choices:expr)? $(, aliases = $aliases:expr)?
+                $(, honoured = $honoured:literal)?;
             )*
         }
     ) => {
@@ -443,7 +457,10 @@ macro_rules! section {
             fn parse_into(&self, key: &str, text: &str) -> Option<Result<(), String>> {
                 match key {
                     $( stringify!($field) => Some(
-                        <$type as SettingType>::parse(text, section!(@choices $($choices)?))
+                        <$type as SettingType>::parse(
+                            resolve_alias(text, section!(@aliases $($aliases)?)),
+                            section!(@choices $($choices)?),
+                        )
                             .map(|value| self.$field.set(value)),
                     ), )*
                     _ => None,
@@ -453,6 +470,8 @@ macro_rules! section {
     };
     (@choices) => { None };
     (@choices $choices:expr) => { Some($choices) };
+    (@aliases) => { &[] };
+    (@aliases $aliases:expr) => { $aliases };
     (@honoured) => { true };
     (@honoured $honoured:literal) => { $honoured };
 }
@@ -698,7 +717,7 @@ section! {
     ) {
         /// DN's default was the extension; Navigator's panels sort by name.
         sort_by: String = "name", "Sort by", choices = PanelDefaultsData::SORT_BY,
-            honoured = false;
+            aliases = &[("group", "type")], honoured = false;
         directory_length: bool = false, "Directory length", honoured = false;
         current_file: bool = true, "Current file", honoured = false;
         selected_files: bool = true, "Selected files", honoured = false;
@@ -708,7 +727,8 @@ section! {
         executables_first: bool = true, "Executables first", honoured = false;
         archives_first: bool = true, "Archives first", honoured = false;
         left_panel: String = "files", "Left panel in a new Manager",
-            choices = PanelDefaultsData::LEFT_PANEL, honoured = false;
+            choices = PanelDefaultsData::LEFT_PANEL, aliases = &[("drive", "files")],
+            honoured = false;
     }
 }
 

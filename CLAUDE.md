@@ -1317,6 +1317,11 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   spellings describe the code as it was then. Tests beyond Python's (mutations showed them uncaught): LF first in
   the line divisor, a name inserted after a backslash, Ctrl+Right through a `^Z`; the owner-before-attributes test
   now runs at 50 columns, where the wider date leaves room. The pty driver gained `fmsetup` and `detailed`.
+- Renamed choices (Python's `6ef09beb1`): the `section!` macro takes an optional `aliases = &[(OLD, NEW)]` after
+  `choices` (Python's `Setting(aliases=)`), applied by `parse_into` through `resolve_alias` -- trimmed, case
+  ignored, as a choice is matched -- so an older `navigator.ini`'s `sort_by = group` and `left_panel = drive` load
+  as `type` and `files` without a warning and are written back new. Not shown in `FieldInfo`, as Python's comment
+  does not list them. The pty driver's `aliases` mode starts from such a file and saves New Manager defaults.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1328,7 +1333,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `dea3e2203` "DOS leftowers removed". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `6ef09beb1` "navigator.ini loads without a warning.". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1339,7 +1344,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `6ef09beb1` "navigator.ini loads without a warning.".
+Next: `f500f2031` "nav already running check".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
