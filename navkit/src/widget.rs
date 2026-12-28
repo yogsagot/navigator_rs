@@ -32,6 +32,7 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -1462,6 +1463,32 @@ pub enum ClipboardRequest {
     Paste { primary: bool },
 }
 
+/// Who the real terminal is lent to: every byte read is handed to it, with
+/// the tree, and it answers what of them is still the application's.  See
+/// [`Tree::release_terminal`].
+pub type TerminalBorrower = Box<dyn FnMut(&mut Tree, &[u8]) -> Vec<u8>>;
+
+/// What a widget asked of the real terminal, for the application to carry
+/// out after the dispatch, in order.
+pub enum TerminalRequest {
+    /// Lend it out: [`Tree::release_terminal`].
+    Release(TerminalBorrower),
+    /// Take it back: [`Tree::reclaim_terminal`].
+    Reclaim,
+    /// Bytes for it as they are: [`Tree::write_to_terminal`].
+    Write(Vec<u8>),
+}
+
+impl fmt::Debug for TerminalRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TerminalRequest::Release(_) => formatter.write_str("Release"),
+            TerminalRequest::Reclaim => formatter.write_str("Reclaim"),
+            TerminalRequest::Write(data) => write!(formatter, "Write({data:?})"),
+        }
+    }
+}
+
 /// The arena all widgets live in.
 pub struct Tree {
     nodes: SlotMap<WidgetId, Node>,
@@ -1506,6 +1533,13 @@ pub struct Tree {
     /// What [`Tree::copy_to_clipboard`] and [`Tree::request_clipboard`]
     /// asked, for the application to act on.
     clipboard_requests: RefCell<Vec<ClipboardRequest>>,
+    /// What [`Tree::release_terminal`] and the rest asked, for the
+    /// application to act on.
+    terminal_requests: RefCell<Vec<TerminalRequest>>,
+    /// Whether the terminal is lent out, as of the last request.
+    is_terminal_released: Cell<bool>,
+    /// Whether the application draws on a real terminal; see [`Tree::is_tty`].
+    is_tty: Cell<bool>,
     /// Whether what lies beneath the top modal is painted faint; see
     /// [`Tree::set_dim_modal`].
     is_dim_modal: bool,
@@ -1542,6 +1576,9 @@ impl Default for Tree {
             mouse_capture: None,
             is_exit_requested: Cell::new(false),
             clipboard_requests: RefCell::new(Vec::new()),
+            terminal_requests: RefCell::new(Vec::new()),
+            is_terminal_released: Cell::new(false),
+            is_tty: Cell::new(false),
             is_dim_modal: false,
             focus_cell: Computed::new(move || focused.get()).named("Tree.focus_cell"),
             tasks: Tasks::default(),
@@ -1986,6 +2023,67 @@ impl Tree {
     /// What the two above asked since the last time this was asked.
     pub fn take_clipboard_requests(&self) -> Vec<ClipboardRequest> {
         std::mem::take(&mut self.clipboard_requests.borrow_mut())
+    }
+
+    // -- lending the terminal -------------------------------------------------
+
+    /// Whether the application draws on a real terminal with somebody at it
+    /// -- Python's `application.terminal.is_tty`, which a widget asks
+    /// through the tree.  The application says so when it starts; a test
+    /// pretends with [`Tree::set_tty`].
+    pub fn is_tty(&self) -> bool {
+        self.is_tty.get()
+    }
+
+    pub fn set_tty(&self, is_tty: bool) {
+        self.is_tty.set(is_tty);
+    }
+
+    /// Whether the terminal is lent out by [`Tree::release_terminal`] --
+    /// Python's `application.released`.  Answers as of the last request, so
+    /// a handler that lent it sees it lent before the application has acted.
+    pub fn is_terminal_released(&self) -> bool {
+        self.is_terminal_released.get()
+    }
+
+    /// Lend the real terminal out, as Midnight Commander's Ctrl+O does --
+    /// Python's `application.release_terminal`, carried out after the
+    /// dispatch ([`crate::Application`]): the screen and its modes given
+    /// back ([`crate::TerminalDevice::suspend`]), nothing painted, and every
+    /// byte read handed raw to `borrower`, which answers whatever of it is
+    /// still the application's -- the bytes after the key that ended the
+    /// loan, once it has called [`Tree::reclaim_terminal`].  The loop goes
+    /// on running, so timers, pty output and resizes are still handled.
+    pub fn release_terminal(&self, borrower: TerminalBorrower) {
+        self.is_terminal_released.set(true);
+        self.terminal_requests
+            .borrow_mut()
+            .push(TerminalRequest::Release(borrower));
+    }
+
+    /// End a [`Tree::release_terminal`] loan: the screen back, repainted
+    /// whole.  Nothing if it is not lent out.
+    pub fn reclaim_terminal(&self) {
+        if self.is_terminal_released.replace(false) {
+            self.terminal_requests
+                .borrow_mut()
+                .push(TerminalRequest::Reclaim);
+        }
+    }
+
+    /// Write `data` to the real terminal as it is -- a relayed program's own
+    /// output, which need not be UTF-8 -- Python's `terminal.write_bytes`.
+    pub fn write_to_terminal(&self, data: &[u8]) {
+        if !data.is_empty() {
+            self.terminal_requests
+                .borrow_mut()
+                .push(TerminalRequest::Write(data.to_vec()));
+        }
+    }
+
+    /// What the three above asked since the last time this was asked.
+    pub fn take_terminal_requests(&self) -> Vec<TerminalRequest> {
+        std::mem::take(&mut self.terminal_requests.borrow_mut())
     }
 
     // -- access -------------------------------------------------------------

@@ -143,6 +143,17 @@ enum Mode {
     Reveal,
 }
 
+/// What the real terminal shows last, as far as the relay knows
+/// ([`Subshell::start_relay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relayed {
+    /// The shell's prompt, nothing after it.
+    Prompt,
+    /// Keys typed at that prompt.
+    Typed,
+    Other,
+}
+
 /// What one step of the conversation did, for the owner to act on.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -634,6 +645,16 @@ pub struct Subshell {
     /// on top of Navigator's own -- what a test gives a `HOME` of its own
     /// with, where Python's monkeypatches the process's.
     pub environment: Vec<(String, Option<String>)>,
+    /// Whether the real terminal is lent to the shell
+    /// ([`Subshell::start_relay`]), and what is waiting to be written to it.
+    /// Python hands the subshell a callable; here the owner collects the
+    /// bytes with [`Subshell::take_relayed`] after each step.
+    is_relaying: bool,
+    relayed_out: Vec<u8>,
+    relayed: Relayed,
+    /// What [`Subshell::write`] would have sent, kept instead while `Some`
+    /// -- Python's tests replace the process with a recorder.
+    pub written: RefCell<Option<Vec<Vec<u8>>>>,
 }
 
 impl Subshell {
@@ -669,14 +690,23 @@ impl Subshell {
             following: None,
             is_following_sent: false,
             environment: Vec::new(),
+            is_relaying: false,
+            relayed_out: Vec::new(),
+            relayed: Relayed::Other,
+            written: RefCell::new(None),
         }
     }
 
+    /// A shell is running -- or a test's recorder stands in for one
+    /// ([`Subshell::written`]), as Python's tests put a recorder in place of
+    /// the process.
     pub fn is_running(&self) -> bool {
-        self.process
-            .borrow()
-            .as_ref()
-            .is_some_and(PtyProcess::is_running)
+        self.written.borrow().is_some()
+            || self
+                .process
+                .borrow()
+                .as_ref()
+                .is_some_and(PtyProcess::is_running)
     }
 
     /// Listen for marks carrying `nonce`, without starting anything: what a
@@ -793,6 +823,10 @@ impl Subshell {
 
     /// Type `data` at whatever is running -- a key while a command runs.
     pub fn write(&self, data: &[u8]) {
+        if let Some(written) = self.written.borrow_mut().as_mut() {
+            written.push(data.to_vec());
+            return;
+        }
         if let Some(process) = self.process.borrow().as_ref() {
             process.write(data);
         }
@@ -965,7 +999,7 @@ impl Subshell {
 
     fn send_next(&mut self) -> Report {
         let mut report = Report::default();
-        if !self.ready || self.process.borrow().is_none() {
+        if !self.ready || (self.process.borrow().is_none() && self.written.borrow().is_none()) {
             return report;
         }
         let Some((text, mode)) = self.queue.pop_front() else {
@@ -980,8 +1014,9 @@ impl Subshell {
             // The prompt the shell printed and we kept back, so the command
             // it is about to echo lands after it, as it would have typed.
             let prompt = std::mem::take(&mut self.prompt);
-            report.fed |= self.feed(&prompt);
+            report.fed |= self.show(&prompt, false);
             self.prompt = prompt;
+            self.relay_prompt();
         }
         let mut data = text.into_bytes();
         // zsh turns bracketed paste on in a write of its own *after* the
@@ -1041,12 +1076,30 @@ impl Subshell {
         }
         if self.in_prompt {
             self.prompt.extend_from_slice(data);
+            if self.is_relaying {
+                // Typed at directly, the shell shows its own prompt.
+                self.relayed_out.extend_from_slice(data);
+                self.relayed = Relayed::Prompt;
+            }
             false
         } else if !self.silent {
-            self.feed(data)
+            self.show(data, true)
         } else {
             false
         }
+    }
+
+    /// Feed `data` to the screen, and to the real terminal too while it is
+    /// lent out, unless `relay` says not.
+    fn show(&mut self, data: &[u8], relay: bool) -> bool {
+        let fed = self.feed(data);
+        if fed && relay && self.is_relaying {
+            self.relayed_out.extend_from_slice(data);
+            if self.relayed != Relayed::Typed {
+                self.relayed = Relayed::Other;
+            }
+        }
+        fed
     }
 
     fn feed(&self, data: &[u8]) -> bool {
@@ -1059,11 +1112,93 @@ impl Subshell {
             screen.take_answers()
         };
         // What the program asked the terminal -- where the cursor is, what
-        // the terminal is -- is answered by the screen, back down the pty.
-        if !answers.is_empty() {
+        // the terminal is -- is answered by the screen, back down the pty;
+        // while the real terminal is lent out, by the real terminal.
+        if !answers.is_empty() && !self.is_relaying {
             self.write(&answers);
         }
         true
+    }
+
+    // -- the real terminal --------------------------------------------------
+
+    /// Lend the shell the real terminal: Midnight Commander's subshell.
+    ///
+    /// From now on whatever the console would show -- the prompt included,
+    /// which is no longer held back -- also waits in
+    /// [`Subshell::take_relayed`] for the real terminal, and the keys come
+    /// from [`Subshell::relay_input`].  The real terminal answers the
+    /// program's queries itself, so the screen stops answering them.  An
+    /// idle shell's prompt is shown at once, unless it is the last thing the
+    /// terminal already shows.
+    pub fn start_relay(&mut self) {
+        self.is_relaying = true;
+        if self.ready && !self.busy.get_untracked() {
+            self.relay_prompt();
+        }
+    }
+
+    /// Show the held-back prompt on the real terminal, once.
+    fn relay_prompt(&mut self) {
+        if !self.is_relaying || self.relayed == Relayed::Prompt {
+            return;
+        }
+        if self.relayed == Relayed::Typed {
+            // What was typed at the last one was abandoned with it: a new line.
+            self.relayed_out.extend_from_slice(b"\r\n");
+        }
+        self.relayed_out.extend_from_slice(&self.prompt);
+        self.relayed = Relayed::Prompt;
+    }
+
+    /// Take the real terminal back from the shell.
+    ///
+    /// A line typed at the prompt and not entered is cleared from the
+    /// shell's editor (Ctrl+E, Ctrl+U -- end of line, then kill it back to
+    /// the start, in both bash and zsh), so the next command the command
+    /// line sends is not appended to it.
+    pub fn stop_relay(&mut self) {
+        self.is_relaying = false;
+        self.relayed_out.clear();
+        if self.ready && !self.busy.get_untracked() && self.relayed == Relayed::Typed {
+            self.write(b"\x05\x15");
+        }
+    }
+
+    /// Keys typed at the real terminal while the shell has it.
+    ///
+    /// A line entered at the prompt starts something this side did not send,
+    /// so the shell is not taken to be ready again until its next prompt.
+    pub fn relay_input(&mut self, data: &[u8]) {
+        self.write(data);
+        if self.ready && !self.busy.get_untracked() {
+            if data.contains(&b'\r') || data.contains(&b'\n') {
+                self.ready = false;
+                self.relayed = Relayed::Other;
+            } else {
+                self.relayed = Relayed::Typed;
+            }
+        }
+    }
+
+    /// What is waiting for the real terminal, taken.
+    pub fn take_relayed(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.relayed_out)
+    }
+
+    /// Whether the shell is at its prompt, reading.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    /// A shell at its prompt with `prompt` printed, and nothing behind it --
+    /// what Python's relay tests set up by hand.
+    #[cfg(test)]
+    pub(crate) fn pretend_ready(&mut self, prompt: &[u8]) {
+        self.ready = true;
+        self.prompt = prompt.to_vec();
+        *self.written.borrow_mut() = Some(Vec::new());
     }
 
     fn mark(&mut self, kind: u8, data: Option<&[u8]>) -> Report {

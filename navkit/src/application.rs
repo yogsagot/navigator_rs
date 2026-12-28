@@ -39,7 +39,7 @@ use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -64,7 +64,9 @@ use crate::terminal::{
     CLIPBOARD_HEAD_WAIT, HIDE_CURSOR, KeyboardState, Terminal, TerminalDevice, move_cursor,
     place_cursor,
 };
-use crate::widget::{CARET, ClipboardRequest, PointerEvent, Tree, WidgetId};
+use crate::widget::{
+    CARET, ClipboardRequest, PointerEvent, TerminalBorrower, TerminalRequest, Tree, WidgetId,
+};
 
 thread_local! {
     /// Set while the loop awaits the handling of one event; see
@@ -191,6 +193,20 @@ enum Message {
     /// No desktop tool could read the clipboard: ask the terminal (the
     /// primary selection if true).
     QueryClipboard(bool),
+    /// Bytes read raw while the terminal is lent out
+    /// ([`Tree::release_terminal`]).
+    Raw(Vec<u8>),
+}
+
+/// What the loop and the input thread share about a terminal loan: whether
+/// the thread reads raw, and how many raw reads it sent and the loop has
+/// handled -- it waits for the loop before reading again, so the read after
+/// the key that ends the loan is decoded, not lent.
+#[derive(Default)]
+struct RawInput {
+    is_on: AtomicBool,
+    sent: AtomicU64,
+    handled: AtomicU64,
 }
 
 /// Wakes the event loop from outside it -- another task or thread -- so it
@@ -455,6 +471,9 @@ pub struct Application<H: Hooks> {
     /// Whether the input decoder reads 0x08 as Ctrl+H: the terminal said its
     /// Backspace is 0x7F.  Set by [`Application::run_async`].
     ctrl_h: bool,
+    /// Who the terminal is lent to ([`Tree::release_terminal`]), or `None`.
+    borrower: Option<TerminalBorrower>,
+    raw_input: Arc<RawInput>,
 }
 
 impl<H: Hooks> Application<H> {
@@ -496,6 +515,8 @@ impl<H: Hooks> Application<H> {
             modal_changes: 0,
             started: Instant::now(),
             ctrl_h: false,
+            borrower: None,
+            raw_input: Arc::default(),
         }
     }
 
@@ -668,6 +689,43 @@ impl<H: Hooks> Application<H> {
         });
     }
 
+    /// Carry out what widgets asked of the real terminal during the
+    /// dispatch, in order: lend it, take it back, write to it.
+    fn carry_out_terminal(&mut self) {
+        for request in self.context.tree.take_terminal_requests() {
+            match request {
+                TerminalRequest::Release(borrower) => {
+                    self.borrower = Some(borrower);
+                    self.terminal.suspend();
+                    self.cursor_shown = None;
+                    self.raw_input.is_on.store(true, Ordering::Relaxed);
+                }
+                TerminalRequest::Reclaim => {
+                    if self.borrower.take().is_none() {
+                        continue;
+                    }
+                    self.raw_input.is_on.store(false, Ordering::Relaxed);
+                    self.terminal.resume();
+                    self.front = None;
+                    self.cursor_shown = None;
+                    self.context.tree.invalidate();
+                }
+                TerminalRequest::Write(data) => self.terminal.write_bytes(&data),
+            }
+        }
+    }
+
+    /// Hand `data`, read while the terminal is lent out, to its borrower.
+    /// What the borrower hands back -- typed after the key that ended the
+    /// loan, in the same read -- is dropped: crossterm decodes the tty
+    /// itself and cannot be fed bytes (a known difference; Python feeds them
+    /// to its parser).
+    fn lend(&mut self, data: &[u8]) {
+        if let Some(borrower) = self.borrower.as_mut() {
+            let _ = borrower(&mut self.context.tree, data);
+        }
+    }
+
     /// Carry out what widgets asked of the clipboard during the dispatch.
     fn carry_out_clipboard(&mut self) {
         for request in self.context.tree.take_clipboard_requests() {
@@ -704,6 +762,7 @@ impl<H: Hooks> Application<H> {
     pub async fn run_async(&mut self) -> io::Result<()> {
         self.context.running = true;
         self.context.is_tty = self.terminal.is_tty();
+        self.context.tree.set_tty(self.context.is_tty);
         self.terminal.start();
         // A Backspace that is 0x7F leaves 0x08 to mean Ctrl+H.
         self.ctrl_h = self.terminal.erase() == Some(0x7F);
@@ -711,10 +770,14 @@ impl<H: Hooks> Application<H> {
             self.terminal.set_title(&title);
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let input = self
-            .terminal
-            .is_tty()
-            .then(|| spawn_input_thread(self.context.sender.clone(), stop.clone(), self.ctrl_h));
+        let input = self.terminal.is_tty().then(|| {
+            spawn_input_thread(
+                self.context.sender.clone(),
+                stop.clone(),
+                self.ctrl_h,
+                self.raw_input.clone(),
+            )
+        });
 
         // An effect queued from outside a dispatch -- a timer callback, or a
         // write to something that is not a widget -- has to be able to nudge
@@ -735,6 +798,7 @@ impl<H: Hooks> Application<H> {
                 self.hooks.on_start(&mut self.context).await;
                 self.deliver_unclaimed().await;
                 self.carry_out_clipboard();
+                self.carry_out_terminal();
                 if self.context.tree.take_exit_request() {
                     self.context.exit();
                 }
@@ -766,6 +830,10 @@ impl<H: Hooks> Application<H> {
 
     /// Compose a frame and flush the difference to the terminal.
     async fn render(&mut self) {
+        if self.borrower.is_some() {
+            // Lent out: the frame waits for the loan to end, which repaints.
+            return;
+        }
         if let Some(last_frame) = self.last_frame {
             tokio::time::sleep_until(last_frame + self.min_frame_interval).await;
         }
@@ -903,6 +971,19 @@ impl<H: Hooks> Application<H> {
 
     async fn receive(&mut self, message: Option<Message>) {
         match message {
+            Some(Message::Raw(data)) => {
+                let outer = DISPATCHING.replace(true);
+                self.lend(&data);
+                DISPATCHING.set(outer);
+                self.raw_input.handled.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(Message::Event(Event::Key(key))) if self.borrower.is_some() => {
+                // Decoded just before the thread turned raw: spelled back
+                // into the bytes it came as, near enough, for the borrower.
+                let outer = DISPATCHING.replace(true);
+                self.lend(&crate::terminal::encode_key(&key));
+                DISPATCHING.set(outer);
+            }
             Some(Message::Event(event)) => {
                 let outer = DISPATCHING.replace(true);
                 self.handle(event).await;
@@ -925,6 +1006,7 @@ impl<H: Hooks> Application<H> {
         }
         self.deliver_unclaimed().await;
         self.carry_out_clipboard();
+        self.carry_out_terminal();
         if self.context.tree.take_exit_request() {
             self.context.exit();
         }
@@ -1131,15 +1213,42 @@ async fn dispatch_mouse<P: PointerEvent>(tree: &mut Tree, event: &P) {
 /// Read the tty on a thread of its own -- crossterm's reader blocks -- and
 /// forward what it decodes to the event loop.  The thread stops when `stop`
 /// is set or the tty goes away, which it reports as [`Message::InputClosed`].
+/// While the terminal is lent out (`raw`), it reads bytes instead and sends
+/// them undecoded.
 fn spawn_input_thread(
     sender: UnboundedSender<Message>,
     stop: Arc<AtomicBool>,
     ctrl_h: bool,
+    raw: Arc<RawInput>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut keyboard = KeyboardState::default();
         keyboard.ctrl_h = ctrl_h;
+        let mut tty: Option<i32> = None;
         while !stop.load(Ordering::Relaxed) {
+            if raw.is_on.load(Ordering::Relaxed) {
+                let fd = *tty.get_or_insert_with(tty_fd);
+                match read_raw(fd) {
+                    Ok(None) => {}
+                    Ok(Some(data)) => {
+                        let sent = raw.sent.fetch_add(1, Ordering::Relaxed) + 1;
+                        if sender.send(Message::Raw(data)).is_err() {
+                            return;
+                        }
+                        // Until the loop has handled it: it may end the loan.
+                        while raw.handled.load(Ordering::Relaxed) < sent
+                            && !stop.load(Ordering::Relaxed)
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    Err(_) => {
+                        let _ = sender.send(Message::InputClosed);
+                        return;
+                    }
+                }
+                continue;
+            }
             let event = match crossterm::event::poll(INPUT_POLL_INTERVAL) {
                 Ok(false) => {
                     // The head of a clipboard answer that nothing finished
@@ -1182,4 +1291,56 @@ fn spawn_input_thread(
             }
         }
     })
+}
+
+/// The tty crossterm reads: standard input if it is one, else `/dev/tty`.
+fn tty_fd() -> i32 {
+    // SAFETY: `isatty` and `open` take a descriptor and a C string we own.
+    unsafe {
+        if libc::isatty(libc::STDIN_FILENO) == 1 {
+            libc::STDIN_FILENO
+        } else {
+            libc::open(c"/dev/tty".as_ptr(), libc::O_RDONLY)
+        }
+    }
+}
+
+/// What `fd` has to read within [`INPUT_POLL_INTERVAL`], raw: `None` if
+/// nothing came, an error once it is closed.
+fn read_raw(fd: i32) -> io::Result<Option<Vec<u8>>> {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let timeout = i32::try_from(INPUT_POLL_INTERVAL.as_millis()).unwrap_or(i32::MAX);
+    // SAFETY: one `pollfd` of ours, and a buffer of ours as long as we say.
+    unsafe {
+        match libc::poll(&mut poll, 1, timeout) {
+            0 => return Ok(None),
+            -1 => {
+                let error = io::Error::last_os_error();
+                return if error.kind() == io::ErrorKind::Interrupted {
+                    Ok(None)
+                } else {
+                    Err(error)
+                };
+            }
+            _ => {}
+        }
+        let mut buffer = [0u8; 4096];
+        let count = libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len());
+        match count {
+            0 => Err(io::ErrorKind::UnexpectedEof.into()),
+            -1 => {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+            count => Ok(Some(buffer[..count as usize].to_vec())),
+        }
+    }
 }

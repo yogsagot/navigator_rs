@@ -35,6 +35,9 @@ pub struct FakeState {
     pub clipboard_queries: Vec<bool>,
     /// What [`TerminalDevice::erase`] answers.
     pub erase: Option<u8>,
+    /// Between suspend and resume, and what was written raw meanwhile.
+    pub suspended: bool,
+    pub relayed: Vec<Vec<u8>>,
     pending: String,
 }
 
@@ -50,6 +53,8 @@ impl Default for FakeState {
             clipboard: Vec::new(),
             clipboard_queries: Vec::new(),
             erase: None,
+            suspended: false,
+            relayed: Vec::new(),
             pending: String::new(),
         }
     }
@@ -143,6 +148,18 @@ impl TerminalDevice for FakeTerminal {
 
     fn query_clipboard(&mut self, primary: bool) {
         self.state().clipboard_queries.push(primary);
+    }
+
+    fn suspend(&mut self) {
+        self.state().suspended = true;
+    }
+
+    fn resume(&mut self) {
+        self.state().suspended = false;
+    }
+
+    fn write_bytes(&mut self, data: &[u8]) {
+        self.state().relayed.push(data.to_vec());
     }
 }
 

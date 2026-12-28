@@ -414,6 +414,24 @@ pub trait TerminalDevice {
             self.flush();
         }
     }
+
+    /// Give the screen back -- the normal screen, the modes off -- but stay
+    /// raw: for an application that relays another program on the real
+    /// terminal, as Midnight Commander does its subshell.  Every byte typed
+    /// still comes to the application unchanged, and the tty's line
+    /// discipline neither echoes nor cooks it.  Nothing by default.
+    fn suspend(&mut self) {}
+
+    /// Take the screen back after [`TerminalDevice::suspend`], blank: the
+    /// caller repaints all of it.  Nothing by default.
+    fn resume(&mut self) {}
+
+    /// Write `data` as it is, now: a relayed program's own output, which
+    /// need not be UTF-8 and is not this terminal's to re-encode.  Dropped by
+    /// default.
+    fn write_bytes(&mut self, data: &[u8]) {
+        let _ = data;
+    }
 }
 
 /// The tty the application draws on.
@@ -441,6 +459,9 @@ pub struct Terminal {
     /// Where output goes instead of stdout; such a terminal is never a tty.
     output: Option<Box<dyn Write>>,
     started: bool,
+    /// Between [`TerminalDevice::suspend`] and [`TerminalDevice::resume`]:
+    /// raw, but the screen and its modes given back.
+    suspended: bool,
     raw: bool,
     /// See [`TerminalDevice::erase`].
     erase: Option<u8>,
@@ -477,6 +498,7 @@ impl Terminal {
             reprogram_palette: false,
             output: None,
             started: false,
+            suspended: false,
             raw: false,
             erase: None,
             pending: String::new(),
@@ -577,28 +599,7 @@ impl TerminalDevice for Terminal {
             self.erase = erase_byte();
             self.raw = crossterm::terminal::enable_raw_mode().is_ok();
         }
-        if self.info.alt_screen {
-            self.write(ALT_SCREEN_ON);
-        }
-        self.write(&[AUTOWRAP_OFF, HIDE_CURSOR, CLEAR_SCREEN].concat());
-        if self.mouse {
-            self.write(MOUSE_ON);
-        }
-        if self.info.bracketed_paste {
-            self.write(PASTE_ON);
-        }
-        if self.info.kitty_keyboard {
-            self.write(KEYBOARD_ON);
-        }
-        if self.info.keypad {
-            self.write(KEYPAD_ON);
-        }
-        if self.reprogram_palette
-            && let Some(palette) = self.info.palette
-        {
-            self.write(&palette_sgr(&palette));
-        }
-        self.flush();
+        self.enter_modes();
     }
 
     fn stop(&mut self) {
@@ -606,13 +607,42 @@ impl TerminalDevice for Terminal {
             return;
         }
         self.started = false;
-        let restore = self.restore_sequence();
-        self.write(&restore);
-        self.flush();
+        if !self.suspended {
+            self.leave_modes();
+        }
+        self.suspended = false;
         if self.raw {
             let _ = crossterm::terminal::disable_raw_mode();
             self.raw = false;
         }
+    }
+
+    fn suspend(&mut self) {
+        if !self.started || self.suspended {
+            return;
+        }
+        self.suspended = true;
+        self.leave_modes();
+    }
+
+    fn resume(&mut self) {
+        if !self.started || !self.suspended {
+            return;
+        }
+        self.suspended = false;
+        self.enter_modes();
+    }
+
+    fn write_bytes(&mut self, data: &[u8]) {
+        self.flush();
+        // A closed tty is not worth crashing over.
+        let _ = match &mut self.output {
+            Some(output) => output.write_all(data).and_then(|()| output.flush()),
+            None => {
+                let mut out = io::stdout().lock();
+                out.write_all(data).and_then(|()| out.flush())
+            }
+        };
     }
 
     fn set_title(&mut self, title: &str) {
@@ -641,6 +671,41 @@ impl TerminalDevice for Terminal {
                 out.write_all(data.as_bytes()).and_then(|()| out.flush())
             }
         };
+    }
+}
+
+impl Terminal {
+    /// The screen and every mode [`TerminalDevice::start`] asks for.
+    fn enter_modes(&mut self) {
+        if self.info.alt_screen {
+            self.write(ALT_SCREEN_ON);
+        }
+        self.write(&[AUTOWRAP_OFF, HIDE_CURSOR, CLEAR_SCREEN].concat());
+        if self.mouse {
+            self.write(MOUSE_ON);
+        }
+        if self.info.bracketed_paste {
+            self.write(PASTE_ON);
+        }
+        if self.info.kitty_keyboard {
+            self.write(KEYBOARD_ON);
+        }
+        if self.info.keypad {
+            self.write(KEYPAD_ON);
+        }
+        if self.reprogram_palette
+            && let Some(palette) = self.info.palette
+        {
+            self.write(&palette_sgr(&palette));
+        }
+        self.flush();
+    }
+
+    /// Everything [`Terminal::enter_modes`] turned on, turned off.
+    fn leave_modes(&mut self) {
+        let restore = self.restore_sequence();
+        self.write(&restore);
+        self.flush();
     }
 }
 

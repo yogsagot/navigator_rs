@@ -1381,3 +1381,111 @@ fn hovered_is_a_stylesheet_state_and_repaints() {
     // The frame after the motion carries the colour: no second event needed.
     assert!(terminal.state().frames.last().unwrap().contains("41m"));
 }
+
+// -- lending the terminal ------------------------------------------------------
+
+/// Lend the terminal out from the loop; what the borrower is handed is kept.
+fn lend(seen: &Arc<Mutex<Vec<Vec<u8>>>>) -> Action {
+    let seen = seen.clone();
+    Action::call(move |context| {
+        let seen = seen.clone();
+        context.tree.release_terminal(Box::new(move |_tree, data| {
+            seen.lock().unwrap().push(data.to_vec());
+            Vec::new()
+        }));
+    })
+}
+
+#[test]
+fn nothing_is_painted_while_the_terminal_is_lent_and_all_of_it_after() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let count = |frames: &Arc<Mutex<Vec<(usize, bool)>>>, terminal: &FakeTerminal| {
+        let (frames, terminal) = (frames.clone(), terminal.clone());
+        Action::call(move |_| {
+            let state = terminal.state();
+            frames
+                .lock()
+                .unwrap()
+                .push((state.frames.len(), state.suspended));
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            lend(&seen),
+            count(&frames, &terminal),
+            Action::call(move |context| set_fill(context, root, '#')),
+            Action::call(|_| {}),
+            count(&frames, &terminal),
+            Action::call(|context| context.tree.reclaim_terminal()),
+            Action::call(|_| {}),
+            count(&frames, &terminal),
+        ],
+    )
+    .unwrap();
+    let frames = frames.lock().unwrap();
+    // Lent: the fill waits.  Taken back: the whole screen is sent again.
+    assert_eq!(frames[0], (frames[0].0, true));
+    assert_eq!(frames[1], (frames[0].0, true));
+    assert!(frames[2].0 > frames[0].0 && !frames[2].1);
+    assert!(terminal.state().frames.last().unwrap().contains('#'));
+}
+
+#[test]
+fn a_key_decoded_while_the_terminal_is_lent_is_spelled_back_to_the_borrower() {
+    let terminal = FakeTerminal::default();
+    let (mut app, root) = application(NoHooks, RecordingWidget::default(), &terminal);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![lend(&seen), key("a").into(), key("enter").into()],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [b"a".to_vec(), b"\r".to_vec()]);
+    assert!(recording(&app, root).keys.is_empty());
+}
+
+#[test]
+fn bytes_for_the_terminal_are_written_as_they_are() {
+    let terminal = FakeTerminal::default();
+    let (mut app, _) = application(NoHooks, RecordingWidget::default(), &terminal);
+    run_app(
+        &mut app,
+        vec![Action::call(|context| {
+            context.tree.write_to_terminal(b"\xff$ ");
+            context.tree.write_to_terminal(b"");
+        })],
+    )
+    .unwrap();
+    assert_eq!(terminal.state().relayed, [b"\xff$ ".to_vec()]);
+}
+
+#[test]
+fn a_terminal_taken_back_is_repainted_whole_though_nothing_changed() {
+    // The program the terminal was lent to drew over everything.
+    let terminal = FakeTerminal::default();
+    let filled = RecordingWidget {
+        fill: Some('.'),
+        ..RecordingWidget::default()
+    };
+    let (mut app, _) = application(NoHooks, filled, &terminal);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let before = Arc::new(Mutex::new(0));
+    let (count, kept) = (before.clone(), terminal.clone());
+    run_app(
+        &mut app,
+        vec![
+            lend(&seen),
+            Action::call(move |_| *count.lock().unwrap() = kept.state().frames.len()),
+            Action::call(|context| context.tree.reclaim_terminal()),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let state = terminal.state();
+    assert!(state.frames.len() > *before.lock().unwrap());
+    assert!(state.frames.last().unwrap().contains(".........."));
+}

@@ -23,6 +23,7 @@ use crate::settings::{
     self, ConfirmsData, FILE_NAME, InterfaceData, Section, Settings, Value, config_dir_from,
     config_path, from_bits, hooks,
 };
+use crate::widgets::Manager;
 use crate::widgets::Shell;
 use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::editor::file_editor::FileEditor;
@@ -1072,4 +1073,441 @@ fn a_hidden_command_line_takes_no_inserted_name() {
         ],
     );
     assert_eq!(seen, [String::new()]);
+}
+
+// -- Use internal terminal: Midnight Commander's Ctrl+O ----------------------------
+
+/// A subshell at its `$ ` prompt whose writes are kept.
+fn relayable_subshell() -> crate::subshell::Subshell {
+    use navkit::console::ConsoleScreen;
+    let screen = std::rc::Rc::new(std::cell::RefCell::new(ConsoleScreen::new(80, 24)));
+    let mut shell = crate::subshell::Subshell::new(screen);
+    shell.pretend_ready(b"$ ");
+    shell
+}
+
+fn written(shell: &crate::subshell::Subshell) -> Vec<Vec<u8>> {
+    shell.written.borrow().clone().unwrap()
+}
+
+#[test]
+fn the_relay_shows_the_held_back_prompt_once() {
+    let mut shell = relayable_subshell();
+    let mut out = Vec::new();
+    shell.start_relay();
+    out.extend(shell.take_relayed());
+    shell.stop_relay();
+    shell.start_relay();
+    out.extend(shell.take_relayed());
+    assert_eq!(out, b"$ ");
+}
+
+#[test]
+fn a_line_typed_and_abandoned_is_cleared_and_the_prompt_shown_anew() {
+    let mut shell = relayable_subshell();
+    let mut out = Vec::new();
+    shell.start_relay();
+    out.extend(shell.take_relayed());
+    shell.relay_input(b"ls");
+    shell.stop_relay();
+    // Ctrl+E, Ctrl+U: the shell's editor forgets it ...
+    assert_eq!(written(&shell), [b"ls".to_vec(), b"\x05\x15".to_vec()]);
+    // ... and the next time the prompt starts a line of its own.
+    shell.start_relay();
+    out.extend(shell.take_relayed());
+    assert_eq!(out, b"$ \r\n$ ");
+}
+
+#[test]
+fn a_line_entered_at_the_relayed_shell_waits_for_its_next_prompt() {
+    let mut shell = relayable_subshell();
+    shell.start_relay();
+    shell.relay_input(b"vim\r");
+    shell.stop_relay();
+    assert_eq!(written(&shell), [b"vim\r".to_vec()]);
+    // Not ready: a command the command line sends now waits for the prompt.
+    assert!(!shell.is_ready());
+}
+
+/// Python's test calls the screen's `respond` directly; here the program
+/// asks where the cursor is (`CSI 6n`), and the screen's answer is written
+/// down the pty only while the real terminal is not lent out.
+#[test]
+fn the_relayed_shell_does_not_answer_queries_the_real_terminal_answers() {
+    let mut shell = relayable_subshell();
+    shell.start_relay();
+    let _ = shell.on_output(b"\x1b[6n");
+    shell.stop_relay();
+    assert!(written(&shell).is_empty());
+    let _ = shell.on_output(b"\x1b[6n");
+    assert_eq!(written(&shell).len(), 1);
+    assert!(written(&shell)[0].ends_with(b"R"));
+}
+
+/// A navigator with the internal terminal unticked, and its fake terminal.
+fn relaying_app(directory: &Path) -> (Application<Navigator>, FakeTerminal) {
+    settings::shared().system.internal_terminal.set(false);
+    let terminal = FakeTerminal::new(80, 24);
+    let app = navigator_in(directory).with_terminal(terminal.clone());
+    (app, terminal)
+}
+
+fn ctrl_o() -> Action {
+    KeyEvent {
+        ctrl: true,
+        ..KeyEvent::new("o")
+    }
+    .into()
+}
+
+fn pretend_tty() -> Action {
+    Action::call(|context| context.tree.set_tty(true))
+}
+
+#[test]
+fn without_the_internal_terminal_ctrl_o_lends_the_real_one() {
+    use crate::widgets::shell::console::Console;
+    let temporary = TempDir::new().unwrap();
+    let (mut app, terminal) = relaying_app(temporary.path());
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        State(bool, bool, bool, bool),
+        Left(Vec<u8>),
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<Seen>>>, terminal: &FakeTerminal| {
+        let (seen, terminal) = (seen.clone(), terminal.clone());
+        Action::call(move |context| {
+            let shell = shell_of(context);
+            let relayed = context
+                .tree
+                .get::<Console>(shell.console)
+                .unwrap()
+                .relayed
+                .get();
+            seen.lock().unwrap().push(Seen::State(
+                context.tree.is_terminal_released(),
+                terminal.state().suspended,
+                shell.console_visible.get(),
+                relayed,
+            ));
+        })
+    };
+    let typed = seen.clone();
+    run_app(
+        &mut app,
+        vec![
+            pretend_tty(),
+            ctrl_o(),
+            Action::call(|_| {}),
+            look(&seen, &terminal),
+            Action::call(move |context| {
+                let left = crate::widgets::shell::shell::shell::relayed_input(
+                    &mut context.tree,
+                    b"ls\x0fX",
+                );
+                typed.lock().unwrap().push(Seen::Left(left));
+            }),
+            look(&seen, &terminal),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            Seen::State(true, true, false, true),
+            Seen::Left(b"X".to_vec()),
+            Seen::State(false, false, false, false),
+        ]
+    );
+}
+
+#[test]
+fn a_command_from_the_line_runs_on_the_real_terminal_and_comes_back() {
+    use crate::widgets::shell::console::Console;
+    let temporary = TempDir::new().unwrap();
+    let (mut app, _terminal) = relaying_app(temporary.path());
+    let directory = temporary.path().to_path_buf();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (before, after, ran) = (seen.clone(), seen.clone(), Arc::new(Mutex::new(Vec::new())));
+    let ran_seen = ran.clone();
+    fn with_shell(context: &mut AppContext, call: impl FnOnce(&mut Shell, &mut navkit::Tree)) {
+        let tree = &mut context.tree;
+        let root = tree.root().unwrap();
+        let mut shell = tree.take_widget::<Shell>(root).unwrap();
+        call(&mut shell, tree);
+        tree.restore_widget(root, shell);
+    }
+    run_app(
+        &mut app,
+        vec![
+            pretend_tty(),
+            Action::call(|context| {
+                let console = shell_of(context).console;
+                *context
+                    .tree
+                    .get::<Console>(console)
+                    .unwrap()
+                    .ran
+                    .borrow_mut() = Some(Vec::new());
+            }),
+            Action::call(|context| {
+                with_shell(context, |shell, tree| shell.run_command(tree, "make"))
+            }),
+            Action::call(move |context| {
+                before
+                    .lock()
+                    .unwrap()
+                    .push(context.tree.is_terminal_released())
+            }),
+            Action::call(move |context| {
+                with_shell(context, |shell, tree| {
+                    shell.command_finished(tree, 0, Some(&directory))
+                })
+            }),
+            Action::call(move |context| {
+                after
+                    .lock()
+                    .unwrap()
+                    .push(context.tree.is_terminal_released());
+                let console = shell_of(context).console;
+                let commands = context
+                    .tree
+                    .get::<Console>(console)
+                    .unwrap()
+                    .ran
+                    .borrow()
+                    .clone();
+                *ran_seen.lock().unwrap() = commands.unwrap();
+            }),
+        ],
+    )
+    .unwrap();
+    let ran: Vec<String> = ran
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(command, _)| command.clone())
+        .collect();
+    assert_eq!(ran, ["make"]);
+    assert_eq!(*seen.lock().unwrap(), [true, false]);
+}
+
+#[test]
+fn without_a_real_terminal_ctrl_o_falls_back_to_the_console() {
+    let temporary = TempDir::new().unwrap();
+    let (mut app, _terminal) = relaying_app(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| {
+            (
+                context.tree.is_terminal_released(),
+                shell_of(context).console_visible.get(),
+            )
+        },
+        vec![Some(ctrl_o()), idle(), None],
+    );
+    assert_eq!(seen, [(false, true)]);
+}
+
+// Beyond Python's tests: the relay's rules mutations showed nothing checked.
+
+#[test]
+fn a_prompt_printed_while_relayed_goes_to_the_real_terminal() {
+    let mut shell = relayable_subshell();
+    shell.listen("n");
+    shell.start_relay();
+    let _ = shell.take_relayed();
+    let _ = shell.on_output(b"\x1b]6973;n;A\x07% \x1b]6973;n;B\x07");
+    assert_eq!(shell.take_relayed(), b"% ");
+}
+
+#[test]
+fn a_command_sent_after_typing_at_the_relay_starts_a_new_prompt_line() {
+    let mut shell = relayable_subshell();
+    shell.start_relay();
+    let _ = shell.take_relayed();
+    shell.relay_input(b"ls");
+    let _ = shell.run("make", None, None);
+    // The abandoned line ends, the prompt is shown once, then the command.
+    assert_eq!(shell.take_relayed(), b"\r\n$ ");
+    assert_eq!(written(&shell).last().unwrap(), b"make\r");
+}
+
+#[test]
+fn the_echo_of_what_was_typed_still_leaves_it_to_be_cleared() {
+    let mut shell = relayable_subshell();
+    shell.start_relay();
+    shell.relay_input(b"ls");
+    let _ = shell.on_output(b"ls");
+    shell.stop_relay();
+    assert_eq!(written(&shell).last().unwrap(), b"\x05\x15");
+}
+
+#[test]
+fn a_busy_shell_s_line_is_not_cleared_nor_its_prompt_shown() {
+    let mut shell = relayable_subshell();
+    shell.busy.set(true);
+    shell.start_relay();
+    assert!(shell.take_relayed().is_empty());
+    shell.busy.set(false);
+    shell.relay_input(b"ls");
+    shell.busy.set(true);
+    shell.stop_relay();
+    assert_eq!(written(&shell), [b"ls".to_vec()]);
+}
+
+/// A navigator whose screen pretends to be on a real terminal, built but
+/// not run: the requests a relay makes stay on the tree to be read.
+fn lendable(directory: &Path) -> Application<Navigator> {
+    settings::shared().system.internal_terminal.set(false);
+    let app = navigator_in(directory);
+    app.context.tree.set_tty(true);
+    app
+}
+
+fn console_of(app: &Application<Navigator>) -> &crate::widgets::shell::console::Console {
+    let tree = &app.context.tree;
+    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+    tree.get(shell.console).unwrap()
+}
+
+fn toggle(app: &mut Application<Navigator>) {
+    let root = app.context.tree.root().unwrap();
+    Shell::toggle_console(&mut app.context.tree, root);
+}
+
+fn relayed_input(app: &mut Application<Navigator>, data: &[u8]) -> Vec<u8> {
+    crate::widgets::shell::shell::shell::relayed_input(&mut app.context.tree, data)
+}
+
+#[test]
+fn a_lent_terminal_is_not_lent_again() {
+    let temporary = TempDir::new().unwrap();
+    let mut app = lendable(temporary.path());
+    toggle(&mut app);
+    toggle(&mut app);
+    let releases = app
+        .context
+        .tree
+        .take_terminal_requests()
+        .into_iter()
+        .filter(|request| matches!(request, navkit::widget::TerminalRequest::Release(_)))
+        .count();
+    assert_eq!(releases, 1);
+}
+
+#[test]
+fn a_running_command_gets_ctrl_o_and_kitty_s_ctrl_o_takes_the_terminal_back() {
+    let temporary = TempDir::new().unwrap();
+    let mut app = lendable(temporary.path());
+    toggle(&mut app);
+    let console = console_of(&app);
+    console.subshell.borrow().written.replace(Some(Vec::new()));
+    console.busy.set(true);
+    assert!(relayed_input(&mut app, b"\x0f").is_empty());
+    assert!(app.context.tree.is_terminal_released());
+    console_of(&app).busy.set(false);
+    assert_eq!(relayed_input(&mut app, b"a\x1b[111;5ub"), b"b");
+    assert!(!app.context.tree.is_terminal_released());
+    let written = console_of(&app)
+        .subshell
+        .borrow()
+        .written
+        .borrow()
+        .clone()
+        .unwrap();
+    assert_eq!(written, [b"\x0f".to_vec(), b"a".to_vec()]);
+}
+
+#[test]
+fn taking_the_terminal_back_sends_the_panel_where_the_shell_went() {
+    let temporary = TempDir::new().unwrap();
+    fs::create_dir(temporary.path().join("elsewhere")).unwrap();
+    let mut app = lendable(temporary.path());
+    toggle(&mut app);
+    let elsewhere = temporary.path().join("elsewhere");
+    console_of(&app).subshell.borrow_mut().cwd = Some(elsewhere.clone());
+    relayed_input(&mut app, b"\x0f");
+    let tree = &app.context.tree;
+    let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+    let manager = tree.get::<Manager>(shell.manager).unwrap();
+    let panel = tree.get::<Panel>(manager.active_panel.get()).unwrap();
+    assert_eq!(panel.path.get(), elsewhere);
+}
+
+/// Raise `ShellExited` from the console, as its pty reader does.
+fn shell_exits() -> Action {
+    Action::call(|context| {
+        let console = shell_of(context).console;
+        context.tree.emit_soon(
+            console,
+            crate::widgets::shell::console::console::ShellExited,
+        );
+    })
+}
+
+#[test]
+fn a_shell_that_exits_while_it_has_the_terminal_gives_it_back() {
+    let temporary = TempDir::new().unwrap();
+    let (mut app, _terminal) = relaying_app(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| context.tree.is_terminal_released(),
+        vec![
+            Some(pretend_tty()),
+            Some(ctrl_o()),
+            idle(),
+            None,
+            Some(shell_exits()),
+            idle(),
+            None,
+        ],
+    );
+    assert_eq!(seen, [true, false]);
+}
+
+#[test]
+fn a_shell_that_exits_with_nothing_lent_moves_no_panel() {
+    let temporary = TempDir::new().unwrap();
+    fs::create_dir(temporary.path().join("elsewhere")).unwrap();
+    let elsewhere = temporary.path().join("elsewhere");
+    let mut app = navigator_in(temporary.path());
+    console_of(&app).subshell.borrow_mut().cwd = Some(elsewhere);
+    let seen = looks(
+        &mut app,
+        |context| {
+            let tree = &context.tree;
+            let manager = tree.get::<Manager>(shell_of(context).manager).unwrap();
+            tree.get::<Panel>(manager.active_panel.get())
+                .unwrap()
+                .path
+                .get()
+        },
+        vec![Some(shell_exits()), idle(), None],
+    );
+    assert_eq!(seen, [temporary.path().to_path_buf()]);
+}
+
+#[test]
+fn a_relayed_pty_is_the_whole_terminal_s_size() {
+    let temporary = TempDir::new().unwrap();
+    let (mut app, _terminal) = relaying_app(temporary.path());
+    let seen = looks(
+        &mut app,
+        |context| {
+            let console = shell_of(context).console;
+            let screen = context
+                .tree
+                .get::<crate::widgets::shell::console::Console>(console)
+                .unwrap()
+                .screen
+                .clone();
+            let screen = screen.borrow();
+            (screen.columns(), screen.lines())
+        },
+        vec![None, Some(pretend_tty()), Some(ctrl_o()), idle(), None],
+    );
+    assert_eq!(seen[1], (80, 24));
+    assert!(seen[0].1 < 24, "{seen:?}");
 }

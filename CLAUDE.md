@@ -1266,6 +1266,31 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   bound to the setting since a state must be one, and the sheet's `Shell:block_insert { caret: block }`, as the
   `Shell` answers the caret). One test beyond Python's (a mutation showed it uncaught): a hidden line takes no
   Ctrl+Enter name. The pty driver's `hiding` mode ticks three of them in the dialog and uses them.
+- Use internal terminal (Python's `0665f8373`): System Setup's new *Use internal te~r~minal* (`system.internal_terminal`,
+  on; not DN's) off is **Midnight Commander's Ctrl+O**: the shell gets the real terminal. navkit: `TerminalDevice::
+  suspend`/`resume` (the screen and modes given back, still raw; `Terminal`'s `enter_modes`/`leave_modes`, a stop
+  while suspended writes nothing) and `write_bytes` (`FakeTerminal` records `suspended`, `relayed`). A widget reaches
+  only the tree, so **`Tree::release_terminal(borrower)`, `reclaim_terminal`, `write_to_terminal`** queue a
+  `TerminalRequest` the application carries out after each message, as the clipboard's are; `is_terminal_released`
+  answers as of the last request, and **`Tree::is_tty`** (set at start, `set_tty` for a test) is Python's
+  `terminal.is_tty`. While lent nothing is painted, and reclaiming repaints whole. **crossterm decodes the tty
+  itself**, so the input thread switches to raw `poll`/`read` on crossterm's fd while lent (`RawInput`, shared
+  atomics; it waits for the loop to handle each read, so the read after the key that ends the loan is decoded); a
+  key crossterm decoded just before is spelled back with `encode_key`. **Known difference**: bytes after the
+  reclaiming Ctrl+O *in the same read* are dropped, since crossterm cannot be fed bytes (Python feeds them to its
+  parser). nav: `Subshell::start_relay`/`stop_relay`/`relay_input`/`take_relayed` (Python's `relay` callable is a
+  buffer the `Console` drains into `write_to_terminal` after each step; a `Relayed` state; the screen's answers are
+  not written while relayed), and `Subshell::written`, a recorder that stands in for the process as Python's tests'
+  `_Pty` does (`is_running`, `send_next`). The `Console` has `relayed` and `full_size` (bound by the `Shell` to its
+  own size), `follow_size_now`, `drain_relay`, and raises **`ShellExited`** on the shell's exit, which the `Shell`
+  answers with `end_relay`. The `Shell`'s free `relay_terminal`, `relayed_input` (Ctrl+O as `0x0f` or kitty's
+  `CSI 111;5u` takes it back unless a command runs) and `end_relay`; `toggle` tries the relay first; `run_command`
+  runs on the real terminal and `command_finished` takes it back; `follow_shell` is split out. Tests beyond Python's
+  (mutations showed them uncaught): navkit's painting, repaint, spelled-back key, raw write and suspend; nav's
+  prompt relayed, a command after typing at the relay, the echo still cleared, a busy shell, no second loan, a
+  running command's Ctrl+O and kitty's, the panel following, `ShellExited` with and without a loan, the pty's size.
+  The pty driver's modes may preset `navigator.ini`; its `relay` mode lends the terminal, runs `echo hi` there and
+  comes back.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1277,7 +1302,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `031da6381` "Settings". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `0665f8373` "Settings use internal terminal". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1288,7 +1313,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `0665f8373` "Settings use internal terminal".
+Next: `21dffef66` "Exit dialog don't ask again".
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

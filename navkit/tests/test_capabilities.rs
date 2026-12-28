@@ -838,3 +838,23 @@ fn faint_stays_sgr_2_below_truecolor() {
         assert!(info.adapt_style(style).dim);
     }
 }
+
+#[test]
+fn suspend_gives_the_screen_back_once_and_resume_takes_it_again() {
+    let (mut terminal, output) = terminal(FULL);
+    terminal.start();
+    let started = output.text().len();
+    terminal.suspend();
+    terminal.suspend();
+    let suspended = output.text()[started..].to_string();
+    assert_eq!(suspended.matches("\x1b[?1049l").count(), 1, "{suspended:?}");
+    // Stopped while suspended: the screen was given back already.
+    let before_stop = output.text().len();
+    terminal.resume();
+    let resumed = output.text()[before_stop..].to_string();
+    assert!(resumed.contains("\x1b[?1049h"), "{resumed:?}");
+    terminal.suspend();
+    let before_stop = output.text().len();
+    terminal.stop();
+    assert!(!output.text()[before_stop..].contains("\x1b[?1049l"));
+}

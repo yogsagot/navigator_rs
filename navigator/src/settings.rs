@@ -486,6 +486,9 @@ section! {
         fast_execution: bool = false, "\"Fast\" command execution", honoured = false;
         advanced_copy: bool = true, "Advanced copy", honoured = false;
         flush_buffers: bool = true, "Flush disk buffers after writing", honoured = false;
+        /// Not DN's: Midnight Commander's Ctrl+O, for whoever prefers it.
+        internal_terminal: bool = true,
+            "Ctrl+O shows the console inside Navigator; off hands the real terminal to the shell, as mc does";
         temp_dir: String = "", "Temporary directory; empty means $TMPDIR", honoured = false;
     }
 }
@@ -500,6 +503,7 @@ impl SystemData {
         "fast_execution",
         "advanced_copy",
         "flush_buffers",
+        "internal_terminal",
     ];
 }
 

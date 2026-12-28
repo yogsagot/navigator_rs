@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use navkit::console::{ConsoleScreen, ordered, seed_from_host};
 use navkit::events::{DoubleClickEvent, MouseAction, MouseButton};
+use navkit::process::PtyProcess;
 use navkit::reactive::{Reactive, effect};
 use navkit::screen::Cell as ScreenCell;
 use navkit::terminal::{encode_key_with, encode_mouse};
@@ -57,8 +58,21 @@ pub enum Asked<T> {
 /// both `(x, y)` in the view.
 pub type Selection = ((i32, i32), (i32, i32));
 
+/// The shell behind the console exited.  Raised from the console, for the
+/// `Shell` to take back a terminal it lent that shell -- `exit` typed at it
+/// -- which the shell can no longer hand back (Python's `on_exit` callback).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellExited;
+
+impl navkit::events::CustomEvent for ShellExited {}
+
 pub struct Console {
     pub geometry: Geometry,
+    /// The shell has the real terminal (`Shell`'s relay): its pty is then
+    /// the whole terminal's size, `full_size`, which the `Shell` binds to its
+    /// own, rather than this widget's.
+    pub relayed: Reactive<bool>,
+    pub full_size: Reactive<(i32, i32)>,
     pub cwd: PathBuf,
     /// Bumped whenever the child writes, so the reactive layer knows the cells
     /// moved.  The screen behind it is not observable -- it is a great deal of
@@ -146,7 +160,9 @@ impl Console {
         let subshell = Subshell::new(screen.clone());
         let busy = subshell.busy;
         let subshell = RefCell::new(subshell);
-        Console::follow_size(geometry, &screen, &subshell);
+        let relayed = Reactive::new(false).named("Console.relayed");
+        let full_size = Reactive::new((80, 24)).named("Console.full_size");
+        Console::follow_size(geometry, relayed, full_size, &screen, &subshell);
         // It has the screen, so it should have the keyboard -- which is what
         // `Navigator::on_key' always said in words.  Saying it to navkit as
         // well is what gets the child's own cursor drawn: the application
@@ -154,6 +170,8 @@ impl Console {
         geometry.can_focus.set(true);
         Console {
             geometry,
+            relayed,
+            full_size,
             cwd,
             revision: Reactive::new(0).named("Console.revision"),
             screen,
@@ -181,19 +199,50 @@ impl Console {
     /// itself once the size is set.
     fn follow_size(
         geometry: Geometry,
+        relayed: Reactive<bool>,
+        full_size: Reactive<(i32, i32)>,
         screen: &Rc<RefCell<ConsoleScreen>>,
         subshell: &RefCell<Subshell>,
     ) {
         let process = subshell.borrow().process.clone();
         let screen = screen.clone();
         effect(move || {
-            let (columns, lines) = (geometry.width.get().max(1), geometry.height.get().max(1));
-            screen.borrow_mut().resize(columns, lines);
-            if let Some(process) = process.borrow_mut().as_mut() {
-                process.set_size(clamp_u16(columns), clamp_u16(lines));
-            }
+            let (columns, lines) = Console::size_of(geometry, relayed, full_size);
+            resize(&screen, &process, columns, lines);
         })
         .named("Console.follow_size");
+    }
+
+    /// What the pty is: this widget, or the whole screen while relayed.
+    fn size_of(
+        geometry: Geometry,
+        relayed: Reactive<bool>,
+        full_size: Reactive<(i32, i32)>,
+    ) -> (i32, i32) {
+        let (columns, lines) = if relayed.get() {
+            full_size.get()
+        } else {
+            (geometry.width.get(), geometry.height.get())
+        };
+        (columns.max(1), lines.max(1))
+    }
+
+    fn size(&self) -> (i32, i32) {
+        Console::size_of(self.geometry, self.relayed, self.full_size)
+    }
+
+    /// The pty's size now rather than at the next flush: a relayed shell is
+    /// about to draw its prompt, and should draw it at the terminal's width.
+    pub fn follow_size_now(&self) {
+        let (columns, lines) = self.size();
+        let process = self.subshell.borrow().process.clone();
+        resize(&self.screen, &process, columns, lines);
+    }
+
+    /// Hand what the relayed shell printed on to the real terminal.
+    pub fn drain_relay(&self, tree: &Tree) {
+        let data = self.subshell.borrow_mut().take_relayed();
+        tree.write_to_terminal(&data);
     }
 
     // -- the child ------------------------------------------------------------
@@ -211,6 +260,7 @@ impl Console {
                     return;
                 };
                 let report = console.subshell.borrow_mut().on_output(&data);
+                console.drain_relay(&context.tree);
                 let report = console.apply(report);
                 Console::raise(&mut context.tree, id, report);
             }),
@@ -219,8 +269,10 @@ impl Console {
                     return;
                 };
                 let report = console.subshell.borrow_mut().on_exit(status);
+                console.drain_relay(&context.tree);
                 let report = console.apply(report);
                 Console::raise(&mut context.tree, id, report);
+                context.tree.emit_soon(id, ShellExited);
             }),
         })
     }
@@ -383,12 +435,12 @@ impl Console {
             return;
         }
         self.seed();
-        let frame = self.geometry.frame();
+        let (columns, lines) = self.size();
         let connection = self.connection(id, tree);
         self.subshell.borrow_mut().start(
             Some(&self.cwd),
-            clamp_u16(frame.width),
-            clamp_u16(frame.height),
+            clamp_u16(columns),
+            clamp_u16(lines),
             connection.as_ref(),
         );
     }
@@ -413,6 +465,7 @@ impl Console {
             .subshell
             .borrow_mut()
             .run(command, cwd, connection.as_ref());
+        self.drain_relay(tree);
         self.apply(report).finished
     }
 
@@ -717,5 +770,18 @@ impl Widget for Console {
             return handled(false);
         }
         handled(true)
+    }
+}
+
+/// Size `screen` and the pty behind it to `columns` by `lines`.
+fn resize(
+    screen: &Rc<RefCell<ConsoleScreen>>,
+    process: &Rc<RefCell<Option<PtyProcess>>>,
+    columns: i32,
+    lines: i32,
+) {
+    screen.borrow_mut().resize(columns, lines);
+    if let Some(process) = process.borrow_mut().as_mut() {
+        process.set_size(clamp_u16(columns), clamp_u16(lines));
     }
 }

@@ -53,7 +53,7 @@ use crate::widgets::shell::commands::{
 };
 use crate::widgets::shell::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::shell::console::Console;
-use crate::widgets::shell::console::console::Asked;
+use crate::widgets::shell::console::console::{Asked, ShellExited};
 use crate::widgets::tree::directory_tree::directory_tree::path_of;
 use crate::widgets::tree::tree_window::TreeWindow;
 
@@ -111,6 +111,9 @@ pub struct Shell {
     /// Whether the console was put up by a command rather than by Ctrl+O,
     /// and so is to be taken down again when the command is done.
     shown_for_command: bool,
+    /// Whether the real terminal was handed to the shell for a command
+    /// rather than by Ctrl+O, and so is to be taken back when it is done.
+    relayed_for_command: bool,
     /// The command line's caret, as it last painted it.
     caret: Rc<Cell<Option<(i32, i32)>>>,
     /// The command line's and the console's geometry, for the caret: asked
@@ -243,6 +246,10 @@ impl Shell {
             let block_insert = Reactive::new(false).named("Shell.block_insert");
             block_insert.bind(move || interface.block_insert_cursor.get());
             geometry.add_state("block_insert", block_insert);
+            // A relayed shell's pty is the whole terminal's size: this
+            // screen's.
+            let full_size = tree.get::<Console>(console).expect("a Console").full_size;
+            full_size.bind(move || (geometry.width.get(), geometry.height.get()));
             let busy = tree.get::<Console>(console).expect("a Console").busy;
             Shell {
                 line: tree.geometry(line),
@@ -250,6 +257,7 @@ impl Shell {
                 markup,
                 manager: WidgetId::default(),
                 shown_for_command: false,
+                relayed_for_command: false,
                 caret,
                 busy,
                 walk: None,
@@ -410,13 +418,32 @@ impl Shell {
         self.command_line(tree).clear();
         self.walk = None;
         let cwd = self.command_directory(tree);
+        let console = self.console;
+        if !self.console_visible.get()
+            && !crate::settings::shared()
+                .system
+                .internal_terminal
+                .get_untracked()
+        {
+            // mc's way: the command runs on the real terminal, and Navigator
+            // comes back when it is done.
+            self.relayed_for_command = relay_terminal(tree, console);
+            if self.relayed_for_command {
+                let finished = tree
+                    .get::<Console>(console)
+                    .and_then(|on| on.run(console, tree, command, cwd.as_deref()));
+                if let Some(finished) = finished {
+                    tree.emit_soon(console, finished);
+                }
+                return;
+            }
+        }
         let showing = self.console_visible.get();
         self.shown_for_command = !showing;
         if !showing {
             toggle(tree, self.console, self.desktop, self.console_visible);
         }
         tree.focus(self.console);
-        let console = self.console;
         let finished = tree
             .get::<Console>(console)
             .and_then(|on| on.run(console, tree, command, cwd.as_deref()));
@@ -437,32 +464,126 @@ impl Shell {
     /// returned and re-read them, and the directory it came back to was the
     /// one DOS had kept -- so a `cd` on the command line moved the panel.
     pub fn command_finished(&mut self, tree: &mut Tree, _status: i32, cwd: Option<&Path>) {
-        if self.shown_for_command && self.console_visible.get() {
+        if self.relayed_for_command {
+            self.relayed_for_command = false;
+            end_relay(tree, self.console, self.desktop, false);
+        } else if self.shown_for_command && self.console_visible.get() {
             self.shown_for_command = false;
             toggle(tree, self.console, self.desktop, self.console_visible);
         } else if self.console_visible.get() {
             // Still up by Ctrl+O: the keys go back to the command line.
             tree.focus(self.console);
         }
-        let Some(manager) = self.active_manager(tree) else {
-            return;
-        };
-        let on = tree.get::<Manager>(manager).expect("a Manager");
-        let (panel, left, right) = (on.active_panel.get(), on.left, on.right);
-        let panel = tree.get::<Panel>(panel).expect("a Panel");
-        if let Some(cwd) = cwd
-            && cwd != panel.path.get()
-            && cwd.is_dir()
-        {
-            panel.path.set(cwd.to_path_buf());
+        follow_shell(tree, self.desktop, cwd);
+    }
+}
+
+/// Send the active panel wherever the shell went, and re-read both.
+fn follow_shell(tree: &mut Tree, desktop: WidgetId, cwd: Option<&Path>) {
+    let Some(manager) = Desktop::windows(tree, desktop)
+        .into_iter()
+        .rev()
+        .find(|&window| tree.get::<Manager>(window).is_some())
+    else {
+        return;
+    };
+    let on = tree.get::<Manager>(manager).expect("a Manager");
+    let (panel, left, right) = (on.active_panel.get(), on.left, on.right);
+    let panel = tree.get::<Panel>(panel).expect("a Panel");
+    if let Some(cwd) = cwd
+        && cwd != panel.path.get()
+        && cwd.is_dir()
+    {
+        panel.path.set(cwd.to_path_buf());
+    }
+    for each in [left, right] {
+        if let Some(panel) = tree.get::<Panel>(each) {
+            panel.reload();
         }
-        for each in [left, right] {
-            if let Some(panel) = tree.get::<Panel>(each) {
-                panel.reload();
+    }
+}
+
+// -- the real terminal, Midnight Commander's way ----------------------------------
+
+/// Hand the real terminal to the shell: System Setup's *Use internal
+/// terminal* off.
+///
+/// Midnight Commander's Ctrl+O, a departure from DN's for whoever wants it.
+/// Navigator leaves full-screen mode, so the terminal shows what it showed
+/// before Navigator started and everything the shell printed on it since;
+/// the shell's output goes straight there and every key straight to the
+/// shell, until Ctrl+O comes back ([`relayed_input`]).  False, and nothing
+/// done, without a real terminal to hand over.  The application carries the
+/// loan out after the dispatch ([`Tree::release_terminal`]).
+fn relay_terminal(tree: &mut Tree, console: WidgetId) -> bool {
+    if tree.is_terminal_released() || !tree.is_tty() {
+        return false;
+    }
+    let Some(on) = tree.get::<Console>(console) else {
+        return false;
+    };
+    on.relayed.set(true);
+    on.follow_size_now();
+    on.start(console, tree);
+    tree.release_terminal(Box::new(relayed_input));
+    on.subshell.borrow_mut().start_relay();
+    on.drain_relay(tree);
+    true
+}
+
+/// What is typed while the shell has the real terminal.
+///
+/// Ctrl+O takes it back -- as the plain control byte, or as the kitty
+/// protocol spells it if a program turned that on -- unless a command the
+/// command line sent is running: that has every key, Ctrl+O included, as it
+/// does on the console.  What follows Ctrl+O is Navigator's again.  Called by
+/// the application with the screen in the tree, so the `Shell` is its root.
+pub fn relayed_input(tree: &mut Tree, data: &[u8]) -> Vec<u8> {
+    let Some(shell) = tree.root().and_then(|root| tree.get::<Shell>(root)) else {
+        return Vec::new();
+    };
+    let (console, desktop) = (shell.console, shell.desktop);
+    let Some(on) = tree.get::<Console>(console) else {
+        return Vec::new();
+    };
+    if !on.busy.get_untracked() {
+        for key in [b"\x0f".as_slice(), b"\x1b[111;5u"] {
+            if let Some(cut) = data.windows(key.len()).position(|window| window == key) {
+                if cut > 0 {
+                    on.subshell.borrow_mut().relay_input(&data[..cut]);
+                }
+                end_relay(tree, console, desktop, true);
+                return data[cut + key.len()..].to_vec();
             }
         }
     }
+    on.subshell.borrow_mut().relay_input(data);
+    Vec::new()
+}
 
+/// Take the real terminal back, and repaint; `follow` moves the panel after
+/// the shell.
+///
+/// A `cd` typed at the shell moves the active panel, and both re-read
+/// whatever the shell did to them -- what a finished command does.
+fn end_relay(tree: &mut Tree, console: WidgetId, desktop: WidgetId, follow: bool) {
+    if !tree.is_terminal_released() {
+        return;
+    }
+    let Some(on) = tree.get::<Console>(console) else {
+        return;
+    };
+    on.subshell.borrow_mut().stop_relay();
+    on.relayed.set(false);
+    on.follow_size_now();
+    tree.reclaim_terminal();
+    if follow {
+        let cwd = on.subshell.borrow().cwd.clone();
+        follow_shell(tree, desktop, cwd.as_deref());
+    }
+}
+
+impl Shell {
     // -- the console's history keys --------------------------------------------
 
     /// The console is up, idle and holding the keyboard: it stands for the
@@ -955,6 +1076,15 @@ fn toggle(tree: &mut Tree, console: WidgetId, desktop: WidgetId, console_visible
         return;
     };
     let showing = !console_visible.get();
+    if showing
+        && !crate::settings::shared()
+            .system
+            .internal_terminal
+            .get_untracked()
+        && relay_terminal(tree, console)
+    {
+        return;
+    }
     let window = active_window.get();
     if !showing && window.is_none() {
         return;
@@ -1451,6 +1581,12 @@ impl Widget for Shell {
                 self.type_in_completions(tree, &event).await;
                 true
             });
+        }
+        if event.downcast_ref::<ShellExited>().is_some() {
+            // A shell that exits while it has the real terminal -- `exit`
+            // typed at it -- can no longer hand it back, so Navigator takes it.
+            end_relay(tree, self.console, self.desktop, true);
+            return handled(true);
         }
         if let Some(finished) = event.downcast_ref::<CommandFinished>() {
             // The command line's command is done: raised by the console from
