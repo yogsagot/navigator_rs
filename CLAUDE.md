@@ -1436,6 +1436,29 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   mutants left: End setting the selection to 0 (stepping back wraps to the last all the same) and `flush_effects`
   (the loop has run the layout effect before the task's call; kept for Python's `arrange()`). The pty
   driver's `bookmarks` mode seeds, adds, shows Remove and removes.
+- Bookmarks enhancements (Python's `3129850c3`): **a `MenuBox` opened shorter than its entries scrolls** (a
+  departure; a box at its measured height never does, so the bar's menus paint as before): `MenuBox::top` (a `Cell`,
+  derived while painting), `rows`, `scroll`, `page`, and Python's `move` as **`move_selection`** (a keyword); the frame
+  carries the scroll bar's `▲`/`▼`, and `entry_at` reads through the window. `PopupMenu` cuts its box to the screen's
+  height too, PgUp/PgDn page and the wheel moves one entry without wrapping, and **`PopupMenu::keys`** (set after
+  `with`) close the box on the selected entry: **`execute` answers a `PopupAnswer { chosen, pressed, selected }`**,
+  where Python reads `pressed` and `selected` off the popup after it is gone. nav: `Bookmark` gained `label`;
+  `crate::bookmarks` gained `Places::run_media` (`/run/media`), `mount_directories` (shared with the first set, now
+  with `/run/media/$USER`), **`mounted_places(mounts, places)`** (`/proc/self/mounts` read as bytes, its octal
+  escapes undone by hand, direct children of the mount directories only, `/media/$USER` itself left out; without the
+  table every mount directory), `mounted_now()` with a thread-local **`bookmarks::hooks::MOUNTED`** where Python's
+  tests monkeypatch `mounted_places` (the box tests set it empty), `label_bookmark` and `move_bookmark` (two `seq`s
+  swapped and saved in a transaction). The box lists what is mounted and not bookmarked below the bookmarks (a line
+  between), opens on whichever entry the panel is at, shows a label in place of the path with the path in the key
+  column; Ctrl+Up/Ctrl+Down (`MOVE_BOOKMARK_KEYS`) move the selected bookmark and reopen on it, F2
+  (`LABEL_BOOKMARK_KEY`) asks markup+Rust **`BookmarkLabelDialog(Dialog)`** (`widgets/manager/bookmark_label_dialog/`,
+  OK answering the stripped label, so `""` takes it away and Cancel keeps it; its text selected), Del
+  (`DELETE_BOOKMARK_KEY`) removes it; on a mount the three pass by. `bookmark_menu` takes the mounts. Tests: navml's
+  `test_menus.rs` gained Python's four; nav's `tests/bookmarks.rs` Python's eleven, and the earlier over-tall-box test
+  now expects the box cut to 24 rows. Beyond Python's (mutations showed them uncaught): a top past the last full window
+  drawn back, a move onto a closing line turning back, PgUp and the wheel up, a mount listed twice, Del on the last
+  bookmark, no line above mounts without bookmarks, typing replacing the label's text. The pty driver's `bookmarks2`
+  mode adds, moves, labels (the dialog shown) and deletes.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1447,7 +1470,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `028ffa553` "Alt+F1/Alt+F2". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `3129850c3` "Bookmarks enhancements". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1458,7 +1481,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `3129850c3` "Bookmarks enhancements". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `0997f4267` "Bookmarks icon". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

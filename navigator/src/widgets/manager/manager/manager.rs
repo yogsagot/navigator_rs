@@ -21,6 +21,8 @@ use navml::widgets::desktop::Desktop;
 use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::control::escape_caption;
 use navml::widgets::dialog::dialog::{Answer, Dialog, DialogError};
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::input_line::InputLine;
 use navml::widgets::dialog::list_viewer::Item;
 use navml::widgets::dialog::tree_view::ChosenEvent;
 use navml::widgets::menu::menu_item::MenuCommand;
@@ -49,6 +51,7 @@ use crate::widgets::file_ops::erase_query::EraseQuery;
 use crate::widgets::file_ops::link_dialog::LinkDialog;
 use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
+use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::commands::{
     ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection,
     MakeDirectory, MakeLink, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel,
@@ -1285,40 +1288,70 @@ pub async fn select_group(waker: Waker, panel: WidgetId, select: bool, invert: b
 /// box had its drive letters, then the letters *Add* and *Remove* leave free.
 pub const BOOKMARK_KEYS: &str = "1234567890bcdefghijklmnopqstuvwxyz";
 
-/// The box's entries for `rows` in a new submenu, and the item that adds or
-/// removes: `(menu, toggle)`.  The rows' items are the menu's first entries.
+/// The keys that move the selected bookmark up and down in the box.
+pub const MOVE_BOOKMARK_KEYS: [&str; 2] = ["ctrl+up", "ctrl+down"];
+
+/// The key that asks for the selected bookmark's label.
+pub const LABEL_BOOKMARK_KEY: &str = "f2";
+
+/// The key that removes the selected bookmark.
+pub const DELETE_BOOKMARK_KEY: &str = "delete";
+
+/// The box's entries for `rows`, then `mounts`, in a new submenu, and the
+/// item that adds or removes: `(menu, toggle)`.
 ///
 /// The home directory `home` is spelled `~`, as a shell would; a file name's
 /// tildes are doubled so the caption shows them rather than marking a key.
-/// A bookmark whose directory is gone -- a drive no longer mounted -- is
-/// greyed.
+/// A labelled bookmark shows its label, and its path where a menu shows an
+/// entry's key.  An entry whose directory is gone -- a drive no longer
+/// mounted -- is greyed.  A line parts the bookmarks from the mounts, and
+/// both from the toggle.
 pub fn bookmark_menu(
     tree: &mut Tree,
     rows: &[Bookmark],
     bookmarked: bool,
+    mounts: &[PathBuf],
     home: &str,
 ) -> (WidgetId, WidgetId) {
     let menu = SubMenu::insert(tree, Frame::default());
     let home = home.trim_end_matches('/');
-    for (index, row) in rows.iter().enumerate() {
-        let mut shown = row.path.clone();
+    let entries: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| (row.path.clone(), row.label.clone()))
+        .chain(
+            mounts
+                .iter()
+                .map(|path| (path.to_string_lossy().into_owned(), String::new())),
+        )
+        .collect();
+    for (index, (path, label)) in entries.iter().enumerate() {
+        if index == rows.len() && !rows.is_empty() {
+            add_line(tree, menu, Place::End).expect("the end is always there");
+        }
+        let mut shown = path.clone();
         if let Some(rest) = shown.strip_prefix(home)
             && (rest.is_empty() || rest.starts_with('/'))
         {
             shown = format!("~{rest}");
         }
-        let caption = escape_caption(&shown);
+        let caption = escape_caption(if label.is_empty() { &shown } else { label });
         let caption = match BOOKMARK_KEYS.chars().nth(index) {
             Some(key) => format!("~{key}~ {caption}"),
             None => format!("  {caption}"),
         };
-        let item = add_item(tree, menu, &caption, MenuCommand::default(), "", Place::End)
-            .expect("the end is always there");
-        tree.geometry(item)
-            .disabled
-            .set(!Path::new(&row.path).is_dir());
+        let key = if label.is_empty() { "" } else { shown.as_str() };
+        let item = add_item(
+            tree,
+            menu,
+            &caption,
+            MenuCommand::default(),
+            key,
+            Place::End,
+        )
+        .expect("the end is always there");
+        tree.geometry(item).disabled.set(!Path::new(path).is_dir());
     }
-    if !rows.is_empty() {
+    if !entries.is_empty() {
         add_line(tree, menu, Place::End).expect("the end is always there");
     }
     let caption = if bookmarked {
@@ -1334,7 +1367,10 @@ pub fn bookmark_menu(
 /// What one round of [`choose_bookmark`] showed.
 struct BookmarkBox {
     popup: WidgetId,
+    /// Every entry of the menu, in order.
     items: Vec<WidgetId>,
+    /// Entry by entry, where each one goes; `None` for a line and the toggle.
+    places: Vec<Option<String>>,
     toggle: WidgetId,
     rows: Vec<Bookmark>,
     path: PathBuf,
@@ -1350,6 +1386,16 @@ struct BookmarkBox {
 /// if it is bookmarked already; removing one opens the box again, without
 /// it, so several can go in a row.  `manager` is whose point of view an
 /// entry is judged from.  A database error panics, as the histories' do.
+///
+/// Ctrl+Up and Ctrl+Down move the selected bookmark one place, and the box
+/// opens again with it still selected (DN's drive letters had an order of
+/// their own; this list has only the one its user gives it).  F2 asks for
+/// the selected one's label, shown in place of its path, and Del removes it,
+/// unasked, as *Remove this folder* does the panel's own.
+///
+/// Below the bookmarks, what is mounted now and not bookmarked
+/// ([`bookmarks::mounted_now`]), read each time the box opens; those entries
+/// are only places to go, and the three keys pass them by.
 pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
     let mut keep: Option<i32> = None;
     loop {
@@ -1361,14 +1407,32 @@ pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
                 navkit::reactive::flush_effects();
                 let path = tree.get::<Panel>(panel)?.path.get_untracked();
                 let rows = bookmarks::bookmarks().expect("the bookmarks");
+                let marked: HashSet<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+                let mounts: Vec<PathBuf> = bookmarks::mounted_now()
+                    .into_iter()
+                    .filter(|mount| !marked.contains(bookmarks::key_of(mount).as_str()))
+                    .collect();
                 let here = bookmarks::find_bookmark(&path).expect("the bookmarks");
                 let home = std::env::home_dir().unwrap_or_default();
-                let (menu, toggle) =
-                    bookmark_menu(tree, &rows, here.is_some(), &home.to_string_lossy());
-                let items = sub_menu::entries(tree, menu)[..rows.len()].to_vec();
+                let (menu, toggle) = bookmark_menu(
+                    tree,
+                    &rows,
+                    here.is_some(),
+                    &mounts,
+                    &home.to_string_lossy(),
+                );
+                let items = sub_menu::entries(tree, menu);
+                let mut places: Vec<Option<String>> =
+                    rows.iter().map(|row| Some(row.path.clone())).collect();
+                if !rows.is_empty() && !mounts.is_empty() {
+                    places.push(None);
+                }
+                places.extend(mounts.iter().map(|mount| Some(bookmarks::key_of(mount))));
+                let own = bookmarks::key_of(&path);
                 let current = keep.unwrap_or_else(|| {
-                    here.as_ref()
-                        .and_then(|here| rows.iter().position(|row| row.path == here.path))
+                    places
+                        .iter()
+                        .position(|place| place.as_deref() == Some(own.as_str()))
                         .map_or(0, |index| index as i32)
                 });
                 let (width, _) = PopupMenu::measure(tree, menu, Some(manager));
@@ -1376,9 +1440,15 @@ pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
                 let frame = tree.frame(panel);
                 let at = (dx + frame.x + (frame.width - width) / 2, dy + frame.y + 1);
                 let popup = PopupMenu::with(tree, menu, at, current, Some(manager));
+                let keys = MOVE_BOOKMARK_KEYS
+                    .iter()
+                    .chain([&LABEL_BOOKMARK_KEY, &DELETE_BOOKMARK_KEY]);
+                tree.get_mut::<PopupMenu>(popup).expect("a PopupMenu").keys =
+                    keys.map(|key| key.to_string()).collect();
                 Some(BookmarkBox {
                     popup,
                     items,
+                    places,
                     toggle,
                     rows,
                     path,
@@ -1392,7 +1462,66 @@ pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
             return;
         };
         let popup = shown.popup;
-        let Ok(Some(chosen)) = PopupMenu::execute(&waker, move |_| popup).await else {
+        let Ok(answer) = PopupMenu::execute(&waker, move |_| popup).await else {
+            return;
+        };
+        // The bookmark the key was pressed on; none for a mount, a line or
+        // the toggle.
+        let selected = usize::try_from(answer.selected)
+            .ok()
+            .and_then(|index| shown.rows.get(index));
+        match answer.pressed.as_deref() {
+            Some(DELETE_BOOKMARK_KEY) => {
+                keep = Some(answer.selected);
+                if let Some(row) = selected {
+                    bookmarks::remove_bookmark(Path::new(&row.path)).expect("the bookmarks");
+                    let last = (shown.rows.len() as i32 - 2).max(0);
+                    keep = Some(answer.selected.min(last));
+                }
+                continue;
+            }
+            Some(LABEL_BOOKMARK_KEY) => {
+                keep = Some(answer.selected);
+                if let Some(row) = selected {
+                    let label = row.label.clone();
+                    let made = Dialog::execute(&waker, move |tree| {
+                        let id = BookmarkLabelDialog::insert(tree, Frame::default());
+                        let field = tree.get::<BookmarkLabelDialog>(id).expect("a dialog").entry;
+                        let field = tree.get::<Field>(field).expect("a Field");
+                        field.value.set(label);
+                        let line = field.entry;
+                        tree.get::<InputLine>(line)
+                            .expect("an InputLine")
+                            .select_all();
+                        id
+                    })
+                    .await;
+                    if let Ok(answer) = made
+                        && let Some(label) = answer.get::<String>()
+                    {
+                        bookmarks::label_bookmark(Path::new(&row.path), label)
+                            .expect("the bookmarks");
+                    }
+                }
+                continue;
+            }
+            Some(pressed) => {
+                keep = Some(answer.selected);
+                if let Some(row) = selected {
+                    let by = if pressed == MOVE_BOOKMARK_KEYS[0] {
+                        -1
+                    } else {
+                        1
+                    };
+                    if bookmarks::move_bookmark(Path::new(&row.path), by).expect("the bookmarks") {
+                        keep = Some(answer.selected + by);
+                    }
+                }
+                continue;
+            }
+            None => {}
+        }
+        let Some(chosen) = answer.chosen else {
             return;
         };
         if chosen == shown.toggle {
@@ -1404,10 +1533,15 @@ pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
             keep = Some(shown.current.min((shown.rows.len() as i32 - 2).max(0)));
             continue;
         }
-        let Some(index) = shown.items.iter().position(|&item| item == chosen) else {
+        let Some(Some(place)) = shown
+            .items
+            .iter()
+            .position(|&item| item == chosen)
+            .and_then(|index| shown.places.get(index))
+        else {
             return;
         };
-        let path = PathBuf::from(&shown.rows[index].path);
+        let path = PathBuf::from(place);
         waker.call(move |context| {
             if let Some(found) = context.tree.get::<Panel>(panel) {
                 found.path.set(path);

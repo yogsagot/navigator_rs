@@ -1014,3 +1014,252 @@ fn the_bar_repaints_when_its_context_changes() {
     // The frame after the assignment is the loop's own, not a forced one.
     assert!(written.contains("Tools"), "{written:?}");
 }
+
+// -- a box shorter than its entries scrolls -------------------------------------
+
+/// Ten entries, a line and `~L~ast`, in a submenu of their own; the ids of
+/// the submenu and of `Last`.
+fn long_menu(tree: &mut Tree, count: usize) -> (WidgetId, WidgetId) {
+    let menu = SubMenu::insert(tree, Frame::default());
+    for index in 0..count {
+        let text = format!("Entry {index}");
+        sub_menu::add_item(tree, menu, &text, MenuCommand::default(), "", Place::End).unwrap();
+    }
+    sub_menu::add_line(tree, menu, Place::End).unwrap();
+    let last =
+        sub_menu::add_item(tree, menu, "~L~ast", MenuCommand::default(), "", Place::End).unwrap();
+    (menu, last)
+}
+
+fn box_of(tree: &Tree, opened: WidgetId) -> &MenuBox {
+    tree.get::<MenuBox>(opened).unwrap()
+}
+
+/// A box for `menu` at the corner, `width` by `height`.
+fn sized_box(tree: &mut Tree, menu: WidgetId, width: i32, height: i32) -> WidgetId {
+    let frame = Frame {
+        width,
+        height,
+        ..Frame::default()
+    };
+    MenuBox::with(tree, frame, Some(menu), None)
+}
+
+/// The box's rows as text, as Python's `painted`.
+fn painted(tree: &Tree, opened: WidgetId) -> Vec<Vec<char>> {
+    let frame = tree.frame(opened);
+    let mut buffer = ScreenBuffer::new(frame.width, frame.height, DEFAULT_STYLE);
+    let menu_box = tree.get::<MenuBox>(opened).unwrap();
+    menu_box.render_in_tree(opened, tree, &frame, &mut buffer);
+    (0..frame.height)
+        .map(|y| {
+            (0..frame.width)
+                .map(|x| buffer.get(x, y).text.chars().next().unwrap_or(' '))
+                .collect()
+        })
+        .collect()
+}
+
+fn text(row: &[char], from: usize, to: usize) -> String {
+    row[from..to].iter().collect()
+}
+
+#[test]
+fn a_short_box_shows_a_window_that_follows_the_selection() {
+    let mut tree = Tree::new();
+    tree.set_glyphs(navkit::glyphs::GLYPHS_UNICODE);
+    let (menu, _) = long_menu(&mut tree, 10);
+    let opened = sized_box(&mut tree, menu, 16, 6);
+    box_of(&tree, opened).current.set(0);
+    let rows = painted(&tree, opened);
+    let shown: Vec<String> = rows[1..5].iter().map(|row| text(row, 3, 10)).collect();
+    assert_eq!(shown, ["Entry 0", "Entry 1", "Entry 2", "Entry 3"]);
+    assert_eq!((rows[0][12], rows[5][12]), ('─', '▼'));
+    box_of(&tree, opened).current.set(6);
+    let rows = painted(&tree, opened);
+    assert_eq!(box_of(&tree, opened).top.get(), 3);
+    assert_eq!(text(&rows[4], 3, 10), "Entry 6");
+    assert_eq!((rows[0][12], rows[5][12]), ('▲', '▼'));
+    let at = |row| box_of(&tree, opened).entry_at(&tree, row);
+    assert_eq!((at(1), at(4), at(5)), (3, 6, -1));
+    box_of(&tree, opened).current.set(11);
+    let rows = painted(&tree, opened);
+    assert_eq!(box_of(&tree, opened).top.get(), 8);
+    assert_eq!(text(&rows[3], 1, 3), "├─");
+    assert_eq!(text(&rows[4], 3, 7), "Last");
+    assert_eq!((rows[0][12], rows[5][12]), ('▲', '─'));
+    box_of(&tree, opened).current.set(9);
+    // Already in view: nothing moves.
+    assert_eq!(box_of(&tree, opened).scroll(&tree), 8);
+}
+
+#[test]
+fn a_box_at_its_measured_height_never_scrolls() {
+    let mut tree = Tree::new();
+    tree.set_glyphs(navkit::glyphs::GLYPHS_UNICODE);
+    let (menu, _) = long_menu(&mut tree, 3);
+    let (width, height) = MenuBox::measure(&tree, menu, None);
+    let opened = sized_box(&mut tree, menu, width, height);
+    tree.get::<MenuBox>(opened).unwrap().current.set(4);
+    let rows = painted(&tree, opened);
+    assert_eq!(tree.get::<MenuBox>(opened).unwrap().top.get(), 0);
+    assert!(!rows[0].contains(&'▲') && !rows.last().unwrap().contains(&'▼'));
+}
+
+#[test]
+fn page_and_move_stop_at_the_ends_and_skip_the_line() {
+    let mut tree = Tree::new();
+    let (menu, _) = long_menu(&mut tree, 10);
+    let opened = sized_box(&mut tree, menu, 16, 6);
+    let menu_box = tree.get::<MenuBox>(opened).unwrap();
+    let current = || menu_box.current.get_untracked();
+    menu_box.current.set(0);
+    menu_box.page(&tree, 1);
+    assert_eq!(current(), 3);
+    menu_box.move_selection(&tree, 7);
+    // Landing on the line at 10 goes on past it.
+    assert_eq!(current(), 11);
+    menu_box.move_selection(&tree, -1);
+    // And back over it the other way.
+    assert_eq!(current(), 9);
+    menu_box.move_selection(&tree, 5);
+    // No wrapping round at the end.
+    assert_eq!(current(), 11);
+    for _ in 0..4 {
+        menu_box.page(&tree, -1);
+    }
+    assert_eq!(current(), 0);
+}
+
+/// The popup's box: its height, top row, selection and first entry shown.
+type Look = (i32, i32, i32, i32);
+
+fn look_again(seen: &Arc<Mutex<Vec<Look>>>) -> Action {
+    use navml::widgets::menu::popup_menu::PopupMenu;
+
+    let seen = seen.clone();
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let popup = tree
+            .children(tree.root().unwrap())
+            .iter()
+            .copied()
+            .find(|&child| tree.get::<PopupMenu>(child).is_some())
+            .unwrap();
+        let opened = tree.get::<PopupMenu>(popup).unwrap().menu_box.unwrap();
+        let menu_box = tree.find::<MenuBox>(opened).unwrap();
+        let frame = tree.frame(opened);
+        seen.lock().unwrap().push((
+            frame.height,
+            frame.y,
+            menu_box.current.get_untracked(),
+            menu_box.top.get(),
+        ));
+    })
+}
+
+#[test]
+fn a_popup_taller_than_the_screen_is_cut_to_it_and_scrolls() {
+    use navml::widgets::menu::popup_menu::{PopupAnswer, PopupMenu};
+
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 8));
+    let root = app.context.tree.insert(Container, Frame::default());
+    app.set_root(Some(root));
+    let answer: Arc<Mutex<Option<(PopupAnswer, WidgetId)>>> = Arc::new(Mutex::new(None));
+    let slot = answer.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = seen.clone();
+    let start = Action::call(move |context| {
+        let waker = context.tree.waker().expect("a running application");
+        let last = Arc::new(Mutex::new(None));
+        let noted = last.clone();
+        let job = async move {
+            let answer = PopupMenu::execute(&waker, move |tree| {
+                let (menu, last) = long_menu(tree, 10);
+                *noted.lock().unwrap() = Some(last);
+                PopupMenu::with(tree, menu, (5, 3), -1, None)
+            })
+            .await
+            .expect("shown");
+            let last = last.lock().unwrap().unwrap();
+            *slot.lock().unwrap() = Some((answer, last));
+        };
+        context.tree.spawn(job).expect("spawned");
+    });
+    run_app(
+        &mut app,
+        vec![
+            start,
+            Action::call(|_| {}),
+            KeyEvent::new("pagedown").into(),
+            KeyEvent::new("pagedown").into(),
+            MouseClickEvent {
+                x: 10,
+                y: 2,
+                button: MouseButton::WheelDown,
+                action: MouseAction::Press,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            }
+            .into(),
+            Action::call(|_| {}),
+            look_again(&look),
+            // Beyond Python's: PgUp a box's height back, the wheel up one.
+            KeyEvent::new("pageup").into(),
+            look_again(&seen),
+            MouseClickEvent {
+                x: 10,
+                y: 2,
+                button: MouseButton::WheelUp,
+                action: MouseAction::Press,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            }
+            .into(),
+            look_again(&seen),
+            KeyEvent::new("end").into(),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0], (8, 0, 11, 6));
+    assert_eq!((seen[1].2, seen[2].2), (6, 5));
+    let (answer, last) = answer.lock().unwrap().take().expect("answered");
+    assert_eq!(answer.chosen, Some(last));
+}
+
+#[test]
+fn a_top_past_the_last_full_window_is_drawn_back_and_move_turns_back_from_a_line() {
+    let mut tree = Tree::new();
+    let (menu, _) = long_menu(&mut tree, 10);
+    let opened = sized_box(&mut tree, menu, 16, 6);
+    let menu_box = tree.get::<MenuBox>(opened).unwrap();
+    // Twelve entries, four rows: no window starts past 8.
+    menu_box.current.set(-1);
+    menu_box.top.set(10);
+    assert_eq!(menu_box.scroll(&tree), 8);
+
+    // A menu ending in a line: moving onto it turns back to the last item.
+    let menu = SubMenu::insert(&mut tree, Frame::default());
+    for text in ["A", "B"] {
+        sub_menu::add_item(
+            &mut tree,
+            menu,
+            text,
+            MenuCommand::default(),
+            "",
+            Place::End,
+        )
+        .unwrap();
+    }
+    sub_menu::add_line(&mut tree, menu, Place::End).unwrap();
+    let opened = sized_box(&mut tree, menu, 16, 5);
+    let menu_box = tree.get::<MenuBox>(opened).unwrap();
+    menu_box.current.set(0);
+    menu_box.move_selection(&tree, 5);
+    assert_eq!(menu_box.current.get_untracked(), 1);
+}

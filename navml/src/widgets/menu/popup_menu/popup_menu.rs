@@ -12,6 +12,15 @@
 //! letter chooses, Esc closes.  A click chooses what it is released on, and a
 //! press outside the box closes it.
 //!
+//! **A box taller than the screen is cut to it and scrolls** ([`MenuBox`] has
+//! how); PgUp and PgDn then move a box's height, and the wheel moves the
+//! selection one entry, without wrapping round.
+//!
+//! **A caller can add keys** ([`PopupMenu::keys`]): one of them closes the
+//! box answering with the entry selected, enabled or not, and the answer's
+//! [`PopupAnswer::pressed`] names the key -- so the caller can act on that
+//! entry and open the box again, as the bookmarks' box does to move one.
+//!
 //! **An entry need not ask for a command.**  A bar's item without one is
 //! greyed until its feature exists; a popup's entries are usually choices its
 //! caller reads off the answer, so here an item is enabled unless it is
@@ -22,7 +31,8 @@
 //! holds once the popup is gone; here its entries are nodes in the arena, so
 //! `execute` discards the menu with the popup.  The answer is the chosen
 //! item's id, which the caller compares with the ids it noted while building
-//! the menu.
+//! the menu.  Python reads `pressed` and `selected` off the popup after
+//! `execute`; here they come back in the [`PopupAnswer`].
 
 use navkit::application::{Waker, is_dispatching};
 use navkit::events::{KeyEvent, MouseAction, MouseButton, MouseClickEvent};
@@ -86,8 +96,21 @@ impl Widget for PopupBox {
     }
 }
 
-/// What `execute` waits for: the popup, and the item chosen.
-type Closed = Result<(WidgetId, Option<WidgetId>), DialogError>;
+/// What [`PopupMenu::execute`] answers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PopupAnswer {
+    /// The item chosen, or `None` for Esc -- or, after one of the caller's
+    /// keys, the entry selected, whatever it is.
+    pub chosen: Option<WidgetId>,
+    /// Which of [`PopupMenu::keys`] closed the box, by its canonical name,
+    /// or `None` if it was not one of them.
+    pub pressed: Option<String>,
+    /// The index of the entry selected when the box closed.
+    pub selected: i32,
+}
+
+/// What `execute` waits for: the popup, and its answer.
+type Closed = Result<(WidgetId, PopupAnswer), DialogError>;
 
 /// `menu`'s entries in a box at `at`, the entry `start` selected.
 pub struct PopupMenu {
@@ -102,6 +125,8 @@ pub struct PopupMenu {
     /// The widget whose point of view decides whether an entry that names a
     /// command is enabled.
     pub behind: Option<WidgetId>,
+    /// Keys that close the box on the entry selected; see the module.
+    pub keys: Vec<String>,
     /// The box, once open.
     pub menu_box: Option<WidgetId>,
     pending: Option<oneshot::Sender<Closed>>,
@@ -145,6 +170,7 @@ impl PopupMenu {
                 at: (x, y),
                 start: current,
                 behind,
+                keys: Vec::new(),
                 menu_box: None,
                 pending: None,
             }
@@ -159,11 +185,11 @@ impl PopupMenu {
     // -- running -----------------------------------------------------------
 
     /// Show the popup `make` builds and answer with the item chosen, or
-    /// `None` for Esc.
+    /// `None` for Esc, and which of its keys closed it.
     pub async fn execute(
         waker: &Waker,
         make: impl FnOnce(&mut Tree) -> WidgetId + Send + 'static,
-    ) -> Result<Option<WidgetId>, DialogError> {
+    ) -> Result<PopupAnswer, DialogError> {
         if is_dispatching() {
             return Err(DialogError::AwaitedFromHandler);
         }
@@ -198,9 +224,27 @@ impl PopupMenu {
 
     /// Come down, answering `result`.
     pub fn close(&mut self, id: WidgetId, tree: &mut Tree, result: Option<WidgetId>) {
+        self.close_with(id, tree, result, None);
+    }
+
+    fn close_with(
+        &mut self,
+        id: WidgetId,
+        tree: &mut Tree,
+        chosen: Option<WidgetId>,
+        pressed: Option<String>,
+    ) {
+        let selected = self
+            .menu_box
+            .map_or(-1, |opened| a_box(tree, opened).current.get_untracked());
         match self.pending.take() {
             Some(pending) => {
-                let _ = pending.send(Ok((id, result)));
+                let answer = PopupAnswer {
+                    chosen,
+                    pressed,
+                    selected,
+                };
+                let _ = pending.send(Ok((id, answer)));
             }
             None => {
                 if let Some(parent) = tree.parent(id) {
@@ -217,6 +261,7 @@ impl PopupMenu {
         let (width, height) = PopupMenu::measure(tree, menu, behind);
         let (layer_width, layer_height) = (layer.width.get(), layer.height.get());
         let width = width.min(layer_width.max(10));
+        let height = height.min(layer_height.max(3));
         let frame = Frame {
             x: x.min(layer_width - width).max(0),
             y: y.min(layer_height - height).max(0),
@@ -258,12 +303,23 @@ impl PopupMenu {
         };
         let menu_box = a_box(tree, opened);
         let current = menu_box.current;
+        let keys: Vec<&str> = self.keys.iter().map(String::as_str).collect();
         if event.matches(&["escape"]) {
             self.close(id, tree, None);
+        } else if !keys.is_empty() && event.matches(&keys) {
+            let entries = menu_box.entries(tree);
+            let selected = usize::try_from(current.get_untracked())
+                .ok()
+                .and_then(|index| entries.get(index).copied());
+            self.close_with(id, tree, selected, Some(event.name()));
         } else if event.matches(&["up"]) {
             menu_box.step(tree, -1);
         } else if event.matches(&["down"]) {
             menu_box.step(tree, 1);
+        } else if event.matches(&["pageup"]) {
+            menu_box.page(tree, -1);
+        } else if event.matches(&["pagedown"]) {
+            menu_box.page(tree, 1);
         } else if event.matches(&["home"]) {
             current.set(-1);
             menu_box.step(tree, 1);
@@ -286,6 +342,15 @@ impl PopupMenu {
         let Some(opened) = self.menu_box else {
             return;
         };
+        if matches!(event.button, MouseButton::WheelUp | MouseButton::WheelDown) {
+            let delta = if event.button == MouseButton::WheelUp {
+                -1
+            } else {
+                1
+            };
+            a_box(tree, opened).move_selection(tree, delta);
+            return;
+        }
         if event.button != MouseButton::Left || event.is_wheel() {
             return;
         }
@@ -326,7 +391,7 @@ impl Widget for PopupMenu {
     /// answers nothing chosen.
     fn unmounting(&mut self, id: WidgetId, _tree: &mut Tree) {
         if let Some(pending) = self.pending.take() {
-            let _ = pending.send(Ok((id, None)));
+            let _ = pending.send(Ok((id, PopupAnswer::default())));
         }
     }
 

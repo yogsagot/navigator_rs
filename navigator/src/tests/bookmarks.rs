@@ -14,7 +14,9 @@ use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
 use navkit::testing::{Action, run_app};
 use navkit::{KeyEvent, Tree, WidgetId};
 use navml::widgets::dialog::control::parse_shortcut;
+use navml::widgets::dialog::field::Field;
 use navml::widgets::menu::menu_box::MenuBox;
+use navml::widgets::menu::menu_item::MenuItem;
 use navml::widgets::menu::popup_menu::PopupMenu;
 use navml::widgets::menu::sub_menu::{Entry, entries, kind_of, text_of};
 use tempfile::TempDir;
@@ -22,10 +24,11 @@ use tempfile::TempDir;
 use super::{ctrl, quiet_navigator, typed};
 use crate::Navigator;
 use crate::bookmarks::{
-    Places, add_bookmark, bookmarks, default_bookmarks, find_bookmark, remove_bookmark,
-    seed_bookmarks,
+    Places, add_bookmark, bookmarks, default_bookmarks, find_bookmark, hooks, label_bookmark,
+    mounted_places, move_bookmark, remove_bookmark, seed_bookmarks,
 };
 use crate::models::bookmark::Bookmark;
+use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::manager::manager::bookmark_menu;
 use crate::widgets::manager::panel::Panel;
 use crate::widgets::{Manager, Shell};
@@ -37,7 +40,15 @@ fn places() -> (TempDir, PathBuf) {
     for name in ["start", "first", "second", "gone"] {
         fs::create_dir(root.join(name)).unwrap();
     }
+    // The machine's own drives stay out of the box; a test that wants some
+    // sets this.
+    mounted(Vec::new());
     (directory, root)
+}
+
+/// What the box is told is mounted now.
+fn mounted(paths: Vec<PathBuf>) {
+    hooks::MOUNTED.with(|mounted| *mounted.borrow_mut() = Some(paths));
 }
 
 fn navigator(path: &Path) -> Application<Navigator> {
@@ -135,6 +146,7 @@ fn the_first_set_is_home_its_desktop_folders_and_the_mounts() {
         mnt: mnt.clone(),
         media: media.clone(),
         user: "me".to_string(),
+        run_media: PathBuf::from("/nowhere/run"),
     });
 
     assert_eq!(
@@ -180,6 +192,7 @@ fn user_dirs_names_the_desktop_folders_and_home_means_none() {
         mnt: root.join("x"),
         media: root.join("y"),
         user: "me".to_string(),
+        run_media: PathBuf::from("/nowhere/run"),
     });
     assert_eq!(
         found,
@@ -223,7 +236,7 @@ fn the_box_offers_add_or_remove_and_greys_a_directory_that_is_gone() {
     add_bookmark(&root.join("gone")).unwrap();
     fs::remove_dir(root.join("gone")).unwrap();
     let mut tree = Tree::new();
-    let (menu, toggle) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, "/nowhere");
+    let (menu, toggle) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], "/nowhere");
     let listed = entries(&tree, menu);
     let disabled: Vec<bool> = listed[..2]
         .iter()
@@ -232,7 +245,7 @@ fn the_box_offers_add_or_remove_and_greys_a_directory_that_is_gone() {
     assert_eq!(disabled, vec![false, true]);
     assert_eq!(parse_shortcut(&text_of(&tree, listed[0])).2, "1");
     assert_eq!(parse_shortcut(&text_of(&tree, toggle)).0, "Add this folder");
-    let (_, toggle) = bookmark_menu(&mut tree, &bookmarks().unwrap(), true, "/nowhere");
+    let (_, toggle) = bookmark_menu(&mut tree, &bookmarks().unwrap(), true, &[], "/nowhere");
     assert_eq!(
         parse_shortcut(&text_of(&tree, toggle)).0,
         "Remove this folder"
@@ -245,7 +258,7 @@ fn the_home_directory_is_spelled_with_a_tilde_that_marks_no_key() {
     let home = directory.path();
     add_bookmark(&home.join("docs")).unwrap();
     let mut tree = Tree::new();
-    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &text(home));
+    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], &text(home));
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, entries(&tree, menu)[0]));
     assert_eq!((caption.as_str(), letter.as_str()), ("1 ~/docs", "1"));
 }
@@ -455,6 +468,7 @@ fn user_dirs_is_read_as_a_shell_would_and_its_last_line_wins() {
         mnt: root.join("x"),
         media: root.join("y"),
         user: "me".to_string(),
+        run_media: PathBuf::from("/nowhere/run"),
     });
     assert_eq!(
         found,
@@ -479,6 +493,7 @@ fn the_mounts_are_offered_sorted() {
         mnt: mnt.clone(),
         media: root.join("none"),
         user: "me".to_string(),
+        run_media: PathBuf::from("/nowhere/run"),
     });
     let mut sorted = names.to_vec();
     sorted.sort();
@@ -500,6 +515,7 @@ fn home_is_spelled_with_a_tilde_only_where_a_name_ends() {
         &mut tree,
         &[row("/x/meadow"), row("/x/me")],
         false,
+        &[],
         "/x/me/",
     );
     let shown: Vec<String> = entries(&tree, menu)[..2]
@@ -519,13 +535,13 @@ fn past_the_marked_keys_a_bookmark_has_none_and_no_bookmarks_no_line() {
             ..Bookmark::default()
         })
         .collect();
-    let (menu, _) = bookmark_menu(&mut tree, &rows, false, "/home/none");
+    let (menu, _) = bookmark_menu(&mut tree, &rows, false, &[], "/home/none");
     let listed = entries(&tree, menu);
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, listed[33]));
     assert_eq!((caption.as_str(), letter.as_str()), ("z /nowhere/33", "z"));
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, listed[34]));
     assert_eq!((caption.as_str(), letter.as_str()), ("  /nowhere/34", ""));
-    let (menu, toggle) = bookmark_menu(&mut tree, &[], false, "/home/none");
+    let (menu, toggle) = bookmark_menu(&mut tree, &[], false, &[], "/home/none");
     assert_eq!(entries(&tree, menu), vec![toggle]);
 }
 
@@ -704,7 +720,8 @@ fn a_box_too_big_for_the_screen_is_cut_to_it_and_kept_on_it() {
     )
     .unwrap();
     let frame = tall.lock().unwrap()[0];
-    assert_eq!((frame.y, frame.height), (0, 35));
+    // Cut to the screen since Python's `3129850c3`, and scrolling.
+    assert_eq!((frame.y, frame.height), (0, 24));
 }
 
 #[test]
@@ -800,4 +817,590 @@ fn alt_c_is_for_the_active_panel() {
     assert_eq!(path_of(&app, right), root.join("first"));
     assert_eq!(path_of(&app, left), root.join("start"));
     assert_eq!(app.context.tree.focused(), Some(right));
+}
+
+// -- Bookmarks enhancements: order, labels, mounts --------------------------------
+
+/// The indices of the popup's lines.
+fn lines(tree: &Tree) -> Vec<usize> {
+    popup_box(tree)
+        .entries(tree)
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, entry)| kind_of(tree, entry) == Some(Entry::Line))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The label dialog up, if one is.
+fn label_dialog(tree: &Tree) -> Option<WidgetId> {
+    let root = tree.root()?;
+    tree.children(root)
+        .iter()
+        .copied()
+        .find(|&child| tree.get::<BookmarkLabelDialog>(child).is_some())
+}
+
+/// The label dialog's field.
+fn label_field(tree: &Tree) -> &Field {
+    let dialog = tree
+        .get::<BookmarkLabelDialog>(label_dialog(tree).unwrap())
+        .unwrap();
+    tree.get::<Field>(dialog.entry).unwrap()
+}
+
+fn ctrl_key(name: &str) -> Action {
+    ctrl(name).into()
+}
+
+fn key(name: &str) -> Action {
+    KeyEvent::new(name).into()
+}
+
+#[test]
+fn a_bookmark_moves_one_place_and_not_past_either_end() {
+    let directory = TempDir::new().unwrap();
+    let root = directory.path();
+    for name in ["a", "b", "c"] {
+        add_bookmark(&root.join(name)).unwrap();
+    }
+    remove_bookmark(&root.join("b")).unwrap();
+    add_bookmark(&root.join("d")).unwrap();
+    let named = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| text(&root.join(name)))
+            .collect::<Vec<_>>()
+    };
+
+    assert!(move_bookmark(&root.join("d"), -1).unwrap());
+    assert_eq!(paths(), named(&["a", "d", "c"]));
+    assert!(move_bookmark(&root.join("a"), 1).unwrap());
+    assert_eq!(paths(), named(&["d", "a", "c"]));
+    assert!(!move_bookmark(&root.join("d"), -1).unwrap());
+    assert!(!move_bookmark(&root.join("c"), 1).unwrap());
+    assert!(!move_bookmark(&root.join("nowhere"), 1).unwrap());
+    assert_eq!(paths(), named(&["d", "a", "c"]));
+}
+
+#[test]
+fn a_label_is_shown_in_place_of_the_path_which_moves_to_the_key_column() {
+    let directory = TempDir::new().unwrap();
+    let home = directory.path();
+    add_bookmark(&home.join("work")).unwrap();
+    add_bookmark(&home.join("play")).unwrap();
+    assert!(label_bookmark(&home.join("work"), "  ~Projects  ").unwrap());
+    assert!(!label_bookmark(&home.join("elsewhere"), "No").unwrap());
+    let mut tree = Tree::new();
+    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], &text(home));
+    let listed = entries(&tree, menu);
+    let item = |entry| tree.get::<MenuItem>(entry).unwrap();
+    let (caption, _, letter) = parse_shortcut(&text_of(&tree, listed[0]));
+    assert_eq!((caption.as_str(), letter.as_str()), ("1 ~Projects", "1"));
+    assert_eq!(item(listed[0]).key.get(), "~/work");
+    assert_eq!(parse_shortcut(&text_of(&tree, listed[1])).0, "2 ~/play");
+    assert_eq!(item(listed[1]).key.get(), "");
+    label_bookmark(&home.join("work"), "").unwrap();
+    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], &text(home));
+    assert_eq!(
+        parse_shortcut(&text_of(&tree, entries(&tree, menu)[0])).0,
+        "1 ~/work"
+    );
+}
+
+#[test]
+fn what_is_mounted_is_read_from_the_mount_table() {
+    let directory = TempDir::new().unwrap();
+    let table = directory.path().join("mounts");
+    fs::write(
+        &table,
+        "/dev/sda1 / ext4 rw 0 0\n\
+         /dev/sdb1 /mnt/usb vfat rw 0 0\n\
+         /dev/sdc1 /media/me/MY\\040DISK exfat rw 0 0\n\
+         /dev/sdd1 /run/media/me/STICK vfat rw 0 0\n\
+         /dev/sde1 /media/cdrom iso9660 ro 0 0\n\
+         /dev/sdf1 /mnt/usb/inner ext4 rw 0 0\n\
+         tmpfs /media/me tmpfs rw 0 0\n\
+         /dev/sdg1 /run/media/other/THEIRS vfat rw 0 0\n",
+    )
+    .unwrap();
+    let places = Places {
+        home: PathBuf::from("/home/me"),
+        config_home: PathBuf::from("/home/me/.config"),
+        mnt: PathBuf::from("/mnt"),
+        media: PathBuf::from("/media"),
+        run_media: PathBuf::from("/run/media"),
+        user: "me".to_string(),
+    };
+    assert_eq!(
+        mounted_places(&table, &places),
+        [
+            "/media/cdrom",
+            "/media/me/MY DISK",
+            "/mnt/usb",
+            "/run/media/me/STICK"
+        ]
+        .map(PathBuf::from)
+    );
+}
+
+#[test]
+fn without_a_mount_table_every_mount_directory_is_offered() {
+    let directory = TempDir::new().unwrap();
+    let root = directory.path();
+    fs::create_dir_all(root.join("mnt").join("empty")).unwrap();
+    fs::create_dir_all(root.join("media").join("me").join("STICK")).unwrap();
+    fs::create_dir_all(root.join("run").join("me").join("DISK")).unwrap();
+    let places = Places {
+        home: root.join("home"),
+        config_home: root.join("config"),
+        mnt: root.join("mnt"),
+        media: root.join("media"),
+        run_media: root.join("run"),
+        user: "me".to_string(),
+    };
+    assert_eq!(
+        mounted_places(&root.join("no-proc"), &places),
+        vec![
+            root.join("mnt").join("empty"),
+            root.join("media").join("me").join("STICK"),
+            root.join("run").join("me").join("DISK"),
+        ]
+    );
+}
+
+#[test]
+fn ctrl_up_and_down_move_the_selected_bookmark_and_keep_it_selected() {
+    let (_directory, root) = places();
+    for name in ["first", "second", "gone"] {
+        add_bookmark(&root.join(name)).unwrap();
+    }
+    let mut app = navigator(&root.join("start"));
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let after = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            key("down"),
+            key("down"),
+            pause(),
+            ctrl_key("up"),
+            pause(),
+            ctrl_key("up"),
+            pause(),
+            ctrl_key("up"),
+            pause(),
+            record(&order, |context| {
+                (paths(), popup_box(&context.tree).current.get_untracked())
+            }),
+            ctrl_key("down"),
+            pause(),
+            record(&after, |_| paths()),
+            key("enter"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    let [first, second, gone] = ["first", "second", "gone"].map(|name| text(&root.join(name)));
+    assert_eq!(
+        order.lock().unwrap()[0],
+        (vec![gone.clone(), first.clone(), second.clone()], 0)
+    );
+    assert_eq!(after.lock().unwrap()[0], vec![first, gone, second]);
+    assert_eq!(path_of(&app, manager(&app).left), root.join("gone"));
+}
+
+#[test]
+fn ctrl_down_on_add_moves_nothing_and_leaves_the_box_open() {
+    let (_directory, root) = places();
+    add_bookmark(&root.join("first")).unwrap();
+    let mut app = navigator(&root.join("start"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            key("end"),
+            pause(),
+            ctrl_key("down"),
+            pause(),
+            record(&seen, |context| {
+                (
+                    popup(&context.tree).is_some(),
+                    popup_box(&context.tree).current.get_untracked(),
+                )
+            }),
+            key("escape"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![(true, 2)]);
+    assert_eq!(paths(), vec![text(&root.join("first"))]);
+}
+
+#[test]
+fn f2_labels_the_selected_bookmark_and_the_box_comes_back() {
+    let (_directory, root) = places();
+    add_bookmark(&root.join("first")).unwrap();
+    add_bookmark(&root.join("second")).unwrap();
+    label_bookmark(&root.join("second"), "Old").unwrap();
+    let mut app = navigator(&root.join("start"));
+    let was = Arc::new(Mutex::new(Vec::new()));
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let note = was.clone();
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            key("down"),
+            key("f2"),
+            pause(),
+            Action::call(move |context| {
+                let field = label_field(&context.tree);
+                note.lock().unwrap().push(field.value.get());
+                field.value.set("Two".to_string());
+            }),
+            key("enter"),
+            pause(),
+            record(&shown, |context| {
+                (
+                    captions(&context.tree),
+                    popup_box(&context.tree).current.get_untracked(),
+                )
+            }),
+            key("escape"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*was.lock().unwrap(), vec!["Old".to_string()]);
+    let (captions, current) = shown.lock().unwrap()[0].clone();
+    assert_eq!(
+        captions[..2],
+        [
+            format!("1 {}", text(&root.join("first"))),
+            "2 Two".to_string()
+        ]
+    );
+    assert_eq!(current, 1);
+    let labels: Vec<String> = bookmarks()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(labels, vec!["", "Two"]);
+}
+
+#[test]
+fn an_emptied_label_goes_and_cancel_keeps_it() {
+    let (_directory, root) = places();
+    add_bookmark(&root.join("first")).unwrap();
+    label_bookmark(&root.join("first"), "One").unwrap();
+    let mut app = navigator(&root.join("start"));
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            key("f2"),
+            pause(),
+            key("escape"),
+            pause(),
+            record(&kept, |_| bookmarks().unwrap()[0].label.clone()),
+            key("f2"),
+            pause(),
+            Action::call(|context| label_field(&context.tree).value.set("  ".to_string())),
+            key("enter"),
+            pause(),
+            key("escape"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*kept.lock().unwrap(), vec!["One".to_string()]);
+    assert_eq!(bookmarks().unwrap()[0].label, "");
+}
+
+/// The bookmarks, the selection, the captions and whether the box is up.
+type BoxState = (Vec<String>, i32, Vec<String>, bool);
+
+#[test]
+fn del_removes_the_selected_bookmark_and_selects_the_next() {
+    let (_directory, root) = places();
+    for name in ["first", "second", "gone"] {
+        add_bookmark(&root.join(name)).unwrap();
+    }
+    let mut app = navigator(&root.join("start"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let state = |seen: &Arc<Mutex<Vec<BoxState>>>| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            (
+                paths(),
+                popup_box(tree).current.get_untracked(),
+                captions(tree),
+                popup(tree).is_some(),
+            )
+        })
+    };
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            key("down"),
+            key("delete"),
+            pause(),
+            state(&seen),
+            key("delete"),
+            pause(),
+            state(&seen),
+            key("delete"),
+            pause(),
+            state(&seen),
+            key("delete"),
+            pause(),
+            state(&seen),
+            key("escape"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    let [first, gone] = ["first", "gone"].map(|name| text(&root.join(name)));
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        (seen[0].0.clone(), seen[0].1),
+        (vec![first.clone(), gone], 1)
+    );
+    assert_eq!((seen[1].0.clone(), seen[1].1), (vec![first], 0));
+    assert_eq!(
+        (seen[2].0.clone(), seen[2].2.clone()),
+        (vec![], vec!["Add this folder".to_string()])
+    );
+    assert_eq!(
+        (seen[3].3, seen[3].2.clone()),
+        (true, vec!["Add this folder".to_string()])
+    );
+    assert_eq!(path_of(&app, manager(&app).left), root.join("start"));
+}
+
+#[test]
+fn mounts_not_bookmarked_follow_the_bookmarks_and_can_be_chosen() {
+    let (_directory, root) = places();
+    for name in ["usb", "disk"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    mounted(vec![
+        root.join("disk"),
+        root.join("first"),
+        root.join("usb"),
+    ]);
+    add_bookmark(&root.join("first")).unwrap();
+    let mut app = navigator(&root.join("start"));
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let went = Arc::new(Mutex::new(Vec::new()));
+    let unplugged = Arc::new(Mutex::new(Vec::new()));
+    let still = Arc::new(Mutex::new(Vec::new()));
+    let (disk, first) = (root.join("disk"), root.join("first"));
+    let mut actions = vec![
+        alt("f1"),
+        pause(),
+        record(&shown, |context| {
+            (captions(&context.tree), lines(&context.tree))
+        }),
+    ];
+    actions.extend(typed("3"));
+    actions.extend([
+        pause(),
+        record(&went, |context| {
+            let root = context.tree.root().unwrap();
+            let manager = context.tree.get::<Shell>(root).unwrap().manager;
+            let left = context.tree.get::<Manager>(manager).unwrap().left;
+            context.tree.get::<Panel>(left).unwrap().path.get()
+        }),
+        Action::call(move |_| mounted(vec![disk, first])),
+        alt("f1"),
+        pause(),
+        record(&unplugged, |context| captions(&context.tree)),
+        key("down"),
+        pause(),
+        key("delete"),
+        pause(),
+        key("f2"),
+        pause(),
+        ctrl_key("up"),
+        pause(),
+        record(&still, |context| {
+            (
+                captions(&context.tree),
+                paths(),
+                popup_box(&context.tree).current.get_untracked(),
+            )
+        }),
+        key("escape"),
+        pause(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let [first, disk, usb] = ["first", "disk", "usb"].map(|name| text(&root.join(name)));
+    let (captions, lines) = shown.lock().unwrap()[0].clone();
+    assert_eq!(
+        captions,
+        [
+            format!("1 {first}"),
+            format!("2 {disk}"),
+            format!("3 {usb}"),
+            "Add this folder".to_string()
+        ]
+    );
+    assert_eq!(lines, vec![1, 4]);
+    assert_eq!(went.lock().unwrap()[0], root.join("usb"));
+    // The panel stood at the drive, which is gone: the box opens on the
+    // first entry.
+    let unplugged = unplugged.lock().unwrap()[0].clone();
+    assert_eq!(
+        unplugged,
+        [
+            format!("1 {first}"),
+            format!("2 {disk}"),
+            "Add this folder".to_string()
+        ]
+    );
+    // On a mount's entry Del, F2 and Ctrl+Up pass by: nothing stored, the
+    // box still open there.
+    assert_eq!(still.lock().unwrap()[0], (unplugged, vec![first], 2));
+}
+
+#[test]
+fn the_box_opens_on_the_mount_the_panel_is_at_and_add_bookmarks_it() {
+    let (_directory, root) = places();
+    fs::create_dir(root.join("usb")).unwrap();
+    mounted(vec![root.join("usb")]);
+    add_bookmark(&root.join("first")).unwrap();
+    let mut app = navigator(&root.join("usb"));
+    let current = Arc::new(Mutex::new(Vec::new()));
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = vec![
+        alt("f1"),
+        pause(),
+        record(&current, |context| {
+            popup_box(&context.tree).current.get_untracked()
+        }),
+    ];
+    actions.extend(typed("a"));
+    actions.extend([
+        pause(),
+        alt("f1"),
+        pause(),
+        record(&shown, |context| {
+            (captions(&context.tree), lines(&context.tree))
+        }),
+        key("escape"),
+        pause(),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*current.lock().unwrap(), vec![2]);
+    let [first, usb] = ["first", "usb"].map(|name| text(&root.join(name)));
+    assert_eq!(paths(), vec![first.clone(), usb.clone()]);
+    let (captions, lines) = shown.lock().unwrap()[0].clone();
+    assert_eq!(
+        captions,
+        [
+            format!("1 {first}"),
+            format!("2 {usb}"),
+            "Remove this folder".to_string()
+        ]
+    );
+    assert_eq!(lines, vec![2]);
+}
+
+// -- beyond Python's, again -------------------------------------------------------
+
+#[test]
+fn a_mount_listed_twice_is_offered_once() {
+    let directory = TempDir::new().unwrap();
+    let table = directory.path().join("mounts");
+    fs::write(
+        &table,
+        "/dev/sdb1 /mnt/usb vfat rw 0 0\n/dev/sdb1 /mnt/usb vfat rw 0 0\n",
+    )
+    .unwrap();
+    let places = Places {
+        home: PathBuf::from("/home/me"),
+        config_home: PathBuf::from("/home/me/.config"),
+        mnt: PathBuf::from("/mnt"),
+        media: PathBuf::from("/media"),
+        run_media: PathBuf::from("/run/media"),
+        user: "me".to_string(),
+    };
+    assert_eq!(
+        mounted_places(&table, &places),
+        vec![PathBuf::from("/mnt/usb")]
+    );
+}
+
+#[test]
+fn del_on_the_last_bookmark_selects_the_one_before() {
+    let (_directory, root) = places();
+    for name in ["first", "second", "gone"] {
+        add_bookmark(&root.join(name)).unwrap();
+    }
+    let mut app = navigator(&root.join("start"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            key("down"),
+            key("down"),
+            key("delete"),
+            pause(),
+            record(&seen, |context| {
+                popup_box(&context.tree).current.get_untracked()
+            }),
+            key("escape"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![1]);
+}
+
+#[test]
+fn with_no_bookmarks_the_mounts_need_no_line_above_them() {
+    let (_directory, root) = places();
+    mounted(vec![root.join("first")]);
+    let mut app = navigator(&root.join("start"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            alt("f1"),
+            pause(),
+            record(&seen, |context| lines(&context.tree)),
+            key("escape"),
+            pause(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![vec![1]]);
+}
+
+#[test]
+fn the_label_dialog_opens_with_its_text_selected_so_typing_replaces_it() {
+    let (_directory, root) = places();
+    add_bookmark(&root.join("first")).unwrap();
+    label_bookmark(&root.join("first"), "Old").unwrap();
+    let mut app = navigator(&root.join("start"));
+    let mut actions = vec![alt("f1"), pause(), key("f2"), pause()];
+    actions.extend(typed("New"));
+    actions.extend([key("enter"), pause(), key("escape"), pause()]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(bookmarks().unwrap()[0].label, "New");
 }

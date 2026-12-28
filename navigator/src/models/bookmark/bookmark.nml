@@ -10,5 +10,7 @@ Bookmark(Model):
     field path: String
     #: Smaller first; a bookmark added goes after every other.
     field seq: i64
+    #: What the box shows in place of the path; empty for the path itself.
+    field label: String
     unique by_path: path
     index by_seq: seq

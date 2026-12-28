@@ -17,11 +17,21 @@
 //!   plus three for a submenu's arrow; never under ten.  Height is one row per
 //!   entry and two for the frame.
 //!
+//! **A box opened shorter than that scrolls** -- a departure: Turbo Vision's
+//! boxes never had more entries than the screen had rows, but a popup listing
+//! the user's own entries (the bookmarks) can.  The rows inside the frame show
+//! a window of the entries that always holds the selection, and the frame
+//! carries the scroll bar's `▲` or `▼` where entries are hidden above or
+//! below.  A box at its measured height never scrolls, so every menu of the
+//! bar is painted exactly as before.
+//!
 //! The frame uses the widget's `border` like any other frame, so a terminal
 //! with no box-drawing characters gets `+-+` rather than replacement boxes.
 //!
 //! What is enabled, and which key a row shows, depend on the rest of the
 //! tree, so the box paints from [`Widget::render_in_tree`].
+
+use std::cell::Cell;
 
 use navkit::commands::{key_for, key_label};
 use navkit::glyphs::{ASCII_SCROLLBAR, DOS_SCROLLBAR, GLYPHS_ASCII, GLYPHS_UNICODE};
@@ -45,6 +55,10 @@ pub struct MenuBox {
     /// Which entry is selected, as an index into [`MenuBox::entries`]; -1
     /// for none.
     pub current: Reactive<i32>,
+    /// The first entry shown, when there are more than the box has rows for.
+    /// Not reactive: [`MenuBox::scroll`] derives it from `current` while
+    /// painting, which is why it is never assigned from outside.
+    pub top: Cell<i32>,
 }
 
 /// The number of characters in `text`, as `MENUS.PAS` counts a caption.
@@ -88,6 +102,7 @@ impl MenuBox {
             menu,
             behind,
             current: Reactive::new(-1).named("MenuBox.current"),
+            top: Cell::new(0),
         }
     }
 
@@ -164,9 +179,68 @@ impl MenuBox {
         }
     }
 
+    /// How many entries fit inside the frame.
+    pub fn rows(&self) -> i32 {
+        (self.geometry.height.get_untracked() - 2).max(0)
+    }
+
+    /// Move [`MenuBox::top`] the least that shows the selection; the new top.
+    ///
+    /// Clamped too, so a box that has room for every entry shows them from
+    /// the first, and one that loses entries does not leave rows empty.
+    pub fn scroll(&self, tree: &Tree) -> i32 {
+        let (count, rows) = (self.entries(tree).len() as i32, self.rows());
+        let current = self.current.get_untracked();
+        let mut top = self.top.get();
+        if 0 <= current && current < count {
+            top = top.min(current).max(current - rows + 1);
+        }
+        self.top.set(top.min(count - rows).max(0));
+        self.top.get()
+    }
+
+    /// PgUp/PgDn: the selection a box's height up (-1) or down (1).
+    pub fn page(&self, tree: &Tree, delta: i32) {
+        self.move_selection(tree, delta * (self.rows() - 1).max(1));
+    }
+
+    /// The selection `delta` entries on, not wrapping round as
+    /// [`MenuBox::step`] does: Python's `move`.
+    ///
+    /// It stops at the first or last entry that can hold it, skipping lines
+    /// towards where it was going and back if there is none that way.
+    pub fn move_selection(&self, tree: &Tree, delta: i32) {
+        let count = self.entries(tree).len() as i32;
+        if count == 0 || delta == 0 {
+            return;
+        }
+        let target = (self.current.get_untracked() + delta).clamp(0, count - 1);
+        let onwards: Vec<i32> = if delta > 0 {
+            (target..count).collect()
+        } else {
+            (0..=target).rev().collect()
+        };
+        let back: Vec<i32> = if delta > 0 {
+            (0..=target).rev().collect()
+        } else {
+            (target..count).collect()
+        };
+        if let Some(index) = onwards
+            .into_iter()
+            .chain(back)
+            .find(|&index| self.selectable(tree, index))
+        {
+            self.current.set(index);
+        }
+    }
+
     /// The entry on `row` of this box, or -1 for the frame.
     pub fn entry_at(&self, tree: &Tree, row: i32) -> i32 {
         let index = row - 1;
+        if !(0..self.rows()).contains(&index) {
+            return -1;
+        }
+        let index = index + self.scroll(tree);
         if 0 <= index && index < self.entries(tree).len() as i32 {
             index
         } else {
@@ -243,8 +317,11 @@ impl MenuBox {
         frame_line(surface, 0, (top_left, top_right), horizontal, normal);
         let entries = self.entries(tree);
         let current = self.current.get();
-        for (index, &entry) in entries.iter().enumerate() {
-            let y = index as i32 + 1;
+        let (top, rows) = (self.scroll(tree), self.rows());
+        let shown = (top..(entries.len() as i32).min(top + rows)).map(|index| index as usize);
+        for index in shown {
+            let entry = entries[index];
+            let y = index as i32 - top + 1;
             let kind = kind_of(tree, entry);
             if kind == Some(Entry::Line) {
                 frame_line(surface, y, (joins[0], joins[1]), horizontal, normal);
@@ -281,13 +358,27 @@ impl MenuBox {
                 }
             }
         }
+        let bottom = (entries.len() as i32).min(rows) + 1;
         frame_line(
             surface,
-            entries.len() as i32 + 1,
+            bottom,
             (bottom_left, bottom_right),
             horizontal,
             normal,
         );
+        if width >= 6 {
+            let bars = if self.geometry.glyphs() >= GLYPHS_UNICODE {
+                DOS_SCROLLBAR
+            } else {
+                ASCII_SCROLLBAR
+            };
+            if top > 0 {
+                surface.draw_text(width - 4, 0, &bars[0].to_string(), normal, None);
+            }
+            if top + rows < entries.len() as i32 {
+                surface.draw_text(width - 4, bottom, &bars[1].to_string(), normal, None);
+            }
+        }
     }
 }
 
