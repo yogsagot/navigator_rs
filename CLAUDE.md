@@ -1510,6 +1510,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   one. `FileEditor::newline` reads it, for the tests. One test beyond Python's: a single line without a break takes
   the setting. The pty driver's `divisor` mode presets CR+LF, adds a line to `one.txt`, saves, shows it with `od -c`
   and puts the fixture back.
+- Shift+F4 new file (Python's `7da73addf`): **Shift+F4 is DN's `cmXEditFile`** (nav's `EditNamed`, now handled by
+  the `Manager`; File > Edit > Edit new file). Markup+Rust **`EditFileDialog(Dialog)`** (`widgets/editor/edit_file_dialog/`,
+  shaped as `MkdirDialog`: one field, history `"editfile"`, OK answering the stripped name or a cancel);
+  `manager::edit_named(waker, manager, desktop, directory)`, spawned with the active panel's directory taken first,
+  joins the name to it after `filecopy::expand_user`, read as Python's `Path` reads it (its components collected: no
+  trailing `/`, no `.`), refuses a directory (*Is a directory*) or a missing parent (*No such directory*) in a
+  *Cannot edit file* box, and opens `open_editor(.., new = true)`, so saving creates the file; with *Internal editor*
+  off it raises `RunExternal` with `$EDITOR` (Python's `run_external(.., path)` is the free `run_external_on`).
+  Tests beyond Python's (mutations showed them uncaught): the menu entry's command, the directory's prompt, `./` and a
+  trailing `/` read away (saved, since `PathBuf` equality already ignores them), `~`, and `$EDITOR`. The pty driver's
+  `editnew` mode is refused on `alpha`, opens and abandons `fresh.txt`, and shows the history.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1521,7 +1532,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1f96aa60e` "Line divisor option". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `7da73addf` "Shift+F4 new file". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1532,7 +1543,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `7da73addf` "Shift+F4 new file". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `984287987` "System clipboard". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

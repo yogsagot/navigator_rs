@@ -2304,6 +2304,31 @@ fn the_panel_menu_carries_ctrl_h() {
     assert_eq!(*seen.lock().unwrap(), [("Ctrl-H".to_string(), true)]);
 }
 
+// Beyond Python's: a mutation showed the entry's command uncaught.
+#[test]
+fn file_edit_new_file_runs_shift_f4() {
+    let (_directory, root) = fixture();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = seen.clone();
+    run_app(
+        &mut app,
+        vec![Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root().unwrap()).unwrap();
+            let left = tree.get::<Manager>(shell.manager).unwrap().left;
+            let item = menu_entry(tree, shell.menu, &["File", "Edit", "Edit new file..."]);
+            let command = tree.get::<MenuItem>(item).unwrap().command.get().unwrap();
+            probe.lock().unwrap().push((
+                key_caption(tree, item, Some(left)),
+                tree.command_enabled_from(command, Some(left)),
+            ));
+        })],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("Shift-F4".to_string(), true)]);
+}
+
 #[test]
 fn the_panel_menu_carries_ctrl_y_and_ctrl_s() {
     let (_directory, root) = fixture();

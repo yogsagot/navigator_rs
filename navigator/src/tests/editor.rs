@@ -925,3 +925,122 @@ fn a_single_line_takes_the_line_divisor() {
     fs::write(&path, b"one line").unwrap();
     assert_eq!(opened_newline(&path, false), Ending::CarriageReturn);
 }
+
+// -- Shift+F4: Edit new file ------------------------------------------------------
+
+/// What Shift+F4 left after `name`, Enter and `after`: the editor window's
+/// path and text, and the title of the modal up.
+struct EditedNamed {
+    path: Option<PathBuf>,
+    text: Option<Vec<u8>>,
+    modal: Option<String>,
+    prompt: Option<String>,
+    ran: Vec<String>,
+}
+
+fn console(tree: &navkit::Tree) -> &crate::widgets::shell::console::Console {
+    tree.get(shell_in(tree).console).unwrap()
+}
+
+fn edit_named(root: &Path, name: &str, after: Vec<Action>) -> EditedNamed {
+    let mut app = navigator(root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = vec![
+        Action::call(|context| *console(&context.tree).ran.borrow_mut() = Some(Vec::new())),
+        KeyEvent {
+            shift: true,
+            ..KeyEvent::new("f4")
+        }
+        .into(),
+        pause(),
+    ];
+    actions.extend(typed(name));
+    actions.extend([press("enter"), pause()]);
+    actions.extend(after);
+    actions.push(pause());
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree);
+        let dialog = tree.modal().and_then(|modal| tree.get::<Dialog>(modal));
+        let ran = console(tree).ran.borrow().clone().unwrap_or_default();
+        EditedNamed {
+            path: window.and_then(|_| editor(tree).path.get_untracked()),
+            text: window.map(|_| editor(tree).encode()),
+            modal: dialog.map(|dialog| dialog.modal().title.get_untracked()),
+            prompt: dialog.map(|dialog| dialog.prompt.get_untracked()),
+            ran: ran.into_iter().map(|(command, _)| command).collect(),
+        }
+    }));
+    run_app(&mut app, actions).unwrap();
+    seen.lock().unwrap().remove(0)
+}
+
+#[test]
+fn shift_f4_edits_a_new_file_that_saving_creates() {
+    let (_directory, root) = files();
+    let mut after = typed("hi");
+    after.extend([press("f2"), pause()]);
+    let seen = edit_named(&root, "fresh.txt", after);
+    assert_eq!(seen.path, Some(root.join("fresh.txt")));
+    assert_eq!(fs::read(root.join("fresh.txt")).unwrap(), b"hi");
+}
+
+#[test]
+fn shift_f4_on_an_existing_name_edits_that_file() {
+    let (_directory, root) = files();
+    let seen = edit_named(&root, "text.txt", Vec::new());
+    assert_eq!(seen.text.as_deref(), Some(ORIGINAL));
+}
+
+#[test]
+fn shift_f4_takes_a_name_under_a_directory_and_refuses_a_missing_one() {
+    let (_directory, root) = files();
+    let seen = edit_named(&root, "dir/inner.txt", Vec::new());
+    assert_eq!(seen.path, Some(root.join("dir").join("inner.txt")));
+    let seen = edit_named(&root, "nowhere/inner.txt", Vec::new());
+    assert_eq!(seen.path, None);
+    assert_eq!(seen.modal.as_deref(), Some("Cannot edit file"));
+    assert!(!root.join("nowhere").exists());
+}
+
+#[test]
+fn shift_f4_on_a_directory_is_refused() {
+    let (_directory, root) = files();
+    let seen = edit_named(&root, "dir", Vec::new());
+    assert_eq!(seen.path, None);
+    assert_eq!(seen.modal.as_deref(), Some("Cannot edit file"));
+    // Beyond Python's: said up front, not left to the load.
+    assert_eq!(seen.prompt.as_deref(), Some("dir: Is a directory"));
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn shift_f4_reads_a_name_as_a_path_does() {
+    let (_directory, root) = files();
+    let mut after = typed("x");
+    after.extend([press("f2"), pause()]);
+    let seen = edit_named(&root, "./dir/inner.txt/", after);
+    assert_eq!(seen.path, Some(root.join("dir").join("inner.txt")));
+    assert_eq!(fs::read(root.join("dir").join("inner.txt")).unwrap(), b"x");
+}
+
+#[test]
+fn shift_f4_expands_the_home_directory() {
+    // Opened, never saved: nothing is written there.
+    let (_directory, root) = files();
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let seen = edit_named(&root, "~/navigator-never-saved.txt", Vec::new());
+    assert_eq!(seen.path, Some(home.join("navigator-never-saved.txt")));
+    assert!(!home.join("navigator-never-saved.txt").exists());
+}
+
+#[test]
+fn without_the_internal_editor_shift_f4_runs_the_editor() {
+    crate::settings::shared().system.internal_editor.set(false);
+    let (_directory, root) = files();
+    let seen = edit_named(&root, "fresh.txt", Vec::new());
+    assert_eq!(seen.path, None);
+    assert_eq!(seen.ran.len(), 1, "{:?}", seen.ran);
+    assert!(seen.ran[0].ends_with("/fresh.txt"), "{:?}", seen.ran);
+}

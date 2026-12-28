@@ -42,6 +42,7 @@ use crate::job::Job;
 use crate::models::bookmark::Bookmark;
 use crate::settings;
 use crate::subshell::shell_quote;
+use crate::widgets::editor::edit_file_dialog::EditFileDialog;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
 use crate::widgets::file_ops::copy_dialog::CopyDialog;
 use crate::widgets::file_ops::copy_progress::CopyProgress;
@@ -53,10 +54,10 @@ use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
 use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::commands::{
-    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, GoParent, InvertSelection,
-    MakeDirectory, MakeLink, QuickView, RenameMove, Rescan, ScrollNames, SelectGroup, SwitchPanel,
-    ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup, View, ViewAsHex,
-    ViewAsText,
+    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, EditNamed, GoParent,
+    InvertSelection, MakeDirectory, MakeLink, QuickView, RenameMove, Rescan, ScrollNames,
+    SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup,
+    View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight};
@@ -484,6 +485,15 @@ impl Manager {
                 self.edit(id, tree);
             } else {
                 self.run_external(id, tree, "EDITOR", "vi");
+            }
+        } else if event.downcast_ref::<EditNamed>().is_some() {
+            // Shift+F4: `cmXEditFile`, a file named in a dialog, new or not.
+            // Started, not awaited, for the dialog's sake.
+            let directory =
+                Manager::path_of(tree, self.active_panel.get_untracked()).get_untracked();
+            if let Some(waker) = tree.waker() {
+                let desktop = Window::desktop_of(tree, id);
+                let _ = tree.spawn(edit_named(waker, id, desktop, directory));
             }
         } else if event.downcast_ref::<ChangeLeft>().is_some() {
             let panel = self.bring_side(tree, Side::Left);
@@ -1023,12 +1033,6 @@ impl Manager {
         }
     }
 
-    /// F4: `cmEditFile`, the selected file in an editor window on this
-    /// window's desktop.
-    ///
-    /// A directory and `..` are passed over, as DN's `cmEditFile` passed
-    /// them; a file that will not open is said so.  Started, not awaited, for
-    /// that dialog's sake.
     /// Run the program `$variable` names (or `fallback`) on the selected
     /// file, as though it had been typed on the command line: on the console
     /// with the keyboard, and the panels look again when it is done.
@@ -1039,16 +1043,15 @@ impl Manager {
         if entry.is_dir {
             return;
         }
-        let program = std::env::var(variable).unwrap_or_default();
-        let program = match program.trim() {
-            "" => fallback.to_string(),
-            program => program.to_string(),
-        };
-        let path = directory.join(&entry.name);
-        let command = format!("{program} {}", shell_quote(&path.to_string_lossy()));
-        tree.emit_soon(id, RunExternal { command });
+        run_external_on(tree, id, variable, fallback, &directory.join(&entry.name));
     }
 
+    /// F4: `cmEditFile`, the selected file in an editor window on this
+    /// window's desktop.
+    ///
+    /// A directory and `..` are passed over, as DN's `cmEditFile` passed
+    /// them; a file that will not open is said so.  Started, not awaited, for
+    /// that dialog's sake.
     fn edit(&self, id: WidgetId, tree: &mut Tree) {
         let Some((directory, entry)) = self.active_entry() else {
             return;
@@ -1179,6 +1182,95 @@ async fn view_file(
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
         dialog.modal().title.set("Cannot view file".to_string());
+        dialog.prompt.set(format!("{name}: {reason}"));
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+/// Run the program `$variable` names (or `fallback`) on `path`, as though
+/// it had been typed on the command line; raised from `manager`.
+fn run_external_on(
+    tree: &mut Tree,
+    manager: WidgetId,
+    variable: &str,
+    fallback: &str,
+    path: &Path,
+) {
+    let program = std::env::var(variable).unwrap_or_default();
+    let program = match program.trim() {
+        "" => fallback.to_string(),
+        program => program.to_string(),
+    };
+    let command = format!("{program} {}", shell_quote(&path.to_string_lossy()));
+    tree.emit_soon(manager, RunExternal { command });
+}
+
+/// Shift+F4: ask for a name and edit that file, which saving creates if it
+/// is new.
+///
+/// A relative name is `directory`'s (the active panel's); `~` is the home
+/// directory.  A directory, or a name whose directory does not exist, is
+/// said so rather than left for the save to fail on.  With *Internal
+/// editor* off the name goes to `$EDITOR`, as F4's file does.
+pub async fn edit_named(
+    waker: Waker,
+    manager: WidgetId,
+    desktop: Option<WidgetId>,
+    directory: PathBuf,
+) {
+    let Ok(answer) = Dialog::execute(&waker, |tree| {
+        EditFileDialog::insert(tree, Frame::default())
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(name) = answer
+        .get::<String>()
+        .filter(|name| !name.is_empty())
+        .cloned()
+    else {
+        return;
+    };
+    // As Python's `Path` reads it: no trailing `/`, no `.` component.
+    let path: PathBuf = directory
+        .join(filecopy::expand_user(&name))
+        .components()
+        .collect();
+    let mut problem = if path.is_dir() {
+        Some("Is a directory".to_string())
+    } else if !path.parent().is_none_or(Path::is_dir) {
+        Some("No such directory".to_string())
+    } else {
+        None
+    };
+    if problem.is_none() && !settings::shared().system.internal_editor.get_untracked() {
+        waker.call(move |context| {
+            run_external_on(&mut context.tree, manager, "EDITOR", "vi", &path);
+        });
+        return;
+    }
+    if problem.is_none()
+        && let Some(desktop) = desktop
+    {
+        problem = waker
+            .ask(move |context| {
+                open_editor(&mut context.tree, desktop, &path, true)
+                    .err()
+                    .map(|error| error_text(&error))
+            })
+            .await
+            .flatten();
+    }
+    let Some(reason) = problem else {
+        return;
+    };
+    let _ = Dialog::execute(&waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Cannot edit file".to_string());
         dialog.prompt.set(format!("{name}: {reason}"));
         dialog.buttons.set("ok".to_string());
         id
@@ -2371,6 +2463,7 @@ impl Widget for Manager {
             EventType::of::<ViewAsText>(),
             EventType::of::<ViewAsHex>(),
             EventType::of::<Edit>(),
+            EventType::of::<EditNamed>(),
             EventType::of::<HideLeft>(),
             EventType::of::<HideRight>(),
             EventType::of::<HideInactive>(),

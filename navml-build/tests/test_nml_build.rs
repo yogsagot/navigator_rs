@@ -336,6 +336,7 @@ fn the_application_s_components_build() {
             "models/marker/marker_nml.rs",
             "models/view_record/view_record_nml.rs",
             "widgets/about_dialog/about_dialog_nml.rs",
+            "widgets/editor/edit_file_dialog/edit_file_dialog_nml.rs",
             "widgets/editor/edit_window/edit_window_nml.rs",
             "widgets/file_ops/attr_dialog/attr_dialog_nml.rs",
             "widgets/file_ops/copy_dialog/copy_dialog_nml.rs",

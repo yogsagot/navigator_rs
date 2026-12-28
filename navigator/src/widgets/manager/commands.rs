@@ -65,6 +65,10 @@ commands! {
     ///
     /// DOS Navigator's `cmSwitchOther`, Manager > Show/hide inactive panel.
     HideInactive => "";
+    /// Shift+F4: edit a file whose name is asked for, new or not.
+    ///
+    /// DOS Navigator's `cmXEditFile`, File > Edit > Edit new file.
+    EditNamed => "Edit...";
 }
 
 // The file panel's modifier rows: the `-` (Alt), `+` (Ctrl) and `:` (Shift)
@@ -117,8 +121,6 @@ commands! {
     ArchiveFiles => "Arc";
     /// Shift+F2, `cmExtractArchive`.
     ExtractArchive => "Ext";
-    /// Shift+F4, `cmXEditFile`: edit a file whose name is asked for.
-    EditNamed => "Edit...";
 }
 
 // -- tagging ------------------------------------------------------------------

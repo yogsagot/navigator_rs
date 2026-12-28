@@ -12,5 +12,6 @@
 //! module, not a component, since a command paints nothing.
 
 pub mod commands;
+pub mod edit_file_dialog;
 pub mod edit_window;
 pub mod file_editor;
