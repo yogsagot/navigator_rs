@@ -32,6 +32,7 @@ use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, 
 use navml::quick_search;
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
+use crate::bookmarks;
 use crate::filetypes;
 use crate::icons;
 use crate::widgets::char_count;
@@ -982,6 +983,26 @@ impl Panel {
 
     // -- tagging ------------------------------------------------------------
 
+    /// The type mark of a bookmarked directory, in place of `/`: CP437's
+    /// `$04`, a character DN could have drawn.  The ASCII tier keeps `/`.
+    pub const BOOKMARK_MARK: char = '♦';
+
+    /// Whether `entry` is a directory on the Alt+F1/Alt+F2 list.
+    ///
+    /// Asked of every directory row painted, through the cached
+    /// [`bookmarks::bookmarked_paths`]; a database error panics, as the
+    /// histories' do.  The panel's path is joined as it is, not resolved
+    /// again, as Python's `os.path.join`.
+    pub fn is_bookmarked(&self, entry: &DirEntry) -> bool {
+        if !entry.is_dir || entry.name == ".." {
+            return false;
+        }
+        let path = self.path.get_untracked().join(&entry.name);
+        bookmarks::bookmarked_paths()
+            .expect("the bookmarks")
+            .contains(path.to_string_lossy().as_ref())
+    }
+
     /// Whether `entry` is tagged.
     pub fn is_marked(&self, entry: &DirEntry) -> bool {
         self.marked.with(|marked| marked.contains(&entry.name))
@@ -1299,7 +1320,11 @@ impl Panel {
             let mark = if self.is_marked(entry) {
                 self.tag_char().to_string()
             } else if show_icons_of(&self.geometry) {
-                icons::icon_for(&entry.name, entry.is_dir, entry.type_mark()).to_string()
+                let bookmarked = self.is_bookmarked(entry);
+                icons::icon_for(&entry.name, entry.is_dir, entry.type_mark(), bookmarked)
+                    .to_string()
+            } else if self.geometry.glyphs() > GLYPHS_ASCII && self.is_bookmarked(entry) {
+                Panel::BOOKMARK_MARK.to_string()
             } else {
                 entry.type_mark().to_string()
             };

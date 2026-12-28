@@ -23,7 +23,10 @@
 //! The rows are [`Bookmark`]s; a path is stored absolute, case and all, as the
 //! file histories store theirs.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use navkit::database::{DatabaseError, Model, shared};
 
@@ -346,33 +349,80 @@ pub fn default_bookmarks(places: &Places) -> Vec<PathBuf> {
 /// Write the first set unless it has been written before; true if it was
 /// now.  `paths` stands for Python's argument; `None` is the first set.
 pub fn seed_bookmarks(paths: Option<&[PathBuf]>) -> Result<bool, DatabaseError> {
-    shared().transaction(|| {
-        if Marker::filter("name", SEEDED).exists()? {
-            return Ok(false);
-        }
-        let defaults;
-        let paths = match paths {
-            Some(paths) => paths,
-            None => {
-                defaults = default_bookmarks(&Places::of_this_user());
-                &defaults
+    shared()
+        .transaction(|| {
+            if Marker::filter("name", SEEDED).exists()? {
+                return Ok(false);
             }
-        };
-        for path in paths {
-            add_bookmark(path)?;
-        }
-        Marker {
-            name: SEEDED.to_string(),
-            ..Marker::default()
-        }
-        .create()?;
-        Ok(true)
-    })
+            let defaults;
+            let paths = match paths {
+                Some(paths) => paths,
+                None => {
+                    defaults = default_bookmarks(&Places::of_this_user());
+                    &defaults
+                }
+            };
+            for path in paths {
+                add_bookmark(path)?;
+            }
+            Marker {
+                name: SEEDED.to_string(),
+                ..Marker::default()
+            }
+            .create()?;
+            Ok(true)
+        })
+        .inspect(|&seeded| {
+            if seeded {
+                forget();
+            }
+        })
 }
 
 /// Every bookmark, in the order the box lists them.
+///
+/// Reading them all refreshes [`bookmarked_paths`] too, so a bookmark
+/// another Navigator added shows in the panels once this one's box opens.
 pub fn bookmarks() -> Result<Vec<Bookmark>, DatabaseError> {
-    Bookmark::query().order("seq").all()
+    let rows = Bookmark::query().order("seq").all()?;
+    let paths = rows.iter().map(|row| row.path.clone()).collect();
+    KNOWN.with(|known| *known.borrow_mut() = Some((shared().generation(), Rc::new(paths))));
+    Ok(rows)
+}
+
+thread_local! {
+    /// The connection [`bookmarked_paths`] was read from
+    /// ([`Database::generation`](navkit::database::Database::generation)), and
+    /// what it said.  Held with the connection, not beside it, so a database
+    /// opened since -- a test's fresh one, `--database` -- is never answered
+    /// from another's.  The thread's, as [`shared`] is.
+    static KNOWN: RefCell<Option<(u64, Rc<HashSet<String>>)>> = const { RefCell::new(None) };
+}
+
+/// Every bookmarked path, as [`key_of`] spells it.
+///
+/// What a panel asks of every directory row it paints, so it is read once
+/// and kept until this process changes the bookmarks: a query per frame
+/// would be cheap, a query per row would not.
+pub fn bookmarked_paths() -> Result<Rc<HashSet<String>>, DatabaseError> {
+    let generation = shared().generation();
+    let kept = KNOWN.with(|known| {
+        known
+            .borrow()
+            .as_ref()
+            .filter(|(read, _)| *read == generation)
+            .map(|(_, paths)| paths.clone())
+    });
+    if let Some(paths) = kept {
+        return Ok(paths);
+    }
+    bookmarks()?;
+    Ok(KNOWN.with(|known| known.borrow().as_ref().expect("just read").1.clone()))
+}
+
+/// What [`bookmarked_paths`] kept, dropped: the bookmarks changed.
+fn forget() {
+    KNOWN.with(|known| known.borrow_mut().take());
 }
 
 pub fn find_bookmark(path: &Path) -> Result<Option<Bookmark>, DatabaseError> {
@@ -387,17 +437,21 @@ pub fn add_bookmark(path: &Path) -> Result<Bookmark, DatabaseError> {
         return Ok(existing);
     }
     let last = Bookmark::query().order("-seq").first()?;
-    Bookmark {
+    let created = Bookmark {
         path: key,
         seq: last.map_or(1, |last| last.seq + 1),
         ..Bookmark::default()
     }
-    .create()
+    .create()?;
+    forget();
+    Ok(created)
 }
 
 /// `path` no longer bookmarked; false if it was not.
 pub fn remove_bookmark(path: &Path) -> Result<bool, DatabaseError> {
-    Ok(Bookmark::delete_where(&[("path", key_of(path).into())])? > 0)
+    let removed = Bookmark::delete_where(&[("path", key_of(path).into())])? > 0;
+    forget();
+    Ok(removed)
 }
 
 /// Show `path` as `label` in the box, or as itself for `""`; false if it is

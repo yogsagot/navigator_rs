@@ -5,13 +5,18 @@
 //! navml's `PopupMenu` and the Manager's `choose_bookmark`.  Each test has
 //! its own thread, so its own empty database.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use navkit::application::{AppContext, Application};
+use navkit::capabilities::{FULL, TerminalInfo};
 use navkit::events::{MouseAction, MouseButton, MouseClickEvent};
-use navkit::testing::{Action, run_app};
+use navkit::glyphs::GLYPHS_UNICODE;
+use navkit::screen::{ScreenBuffer, Surface};
+use navkit::style::DEFAULT_STYLE;
+use navkit::testing::{Action, FakeTerminal, run_app};
 use navkit::{KeyEvent, Tree, WidgetId};
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::field::Field;
@@ -24,8 +29,8 @@ use tempfile::TempDir;
 use super::{ctrl, quiet_navigator, typed};
 use crate::Navigator;
 use crate::bookmarks::{
-    Places, add_bookmark, bookmarks, default_bookmarks, find_bookmark, hooks, label_bookmark,
-    mounted_places, move_bookmark, remove_bookmark, seed_bookmarks,
+    Places, add_bookmark, bookmarked_paths, bookmarks, default_bookmarks, find_bookmark, hooks,
+    label_bookmark, mounted_places, move_bookmark, remove_bookmark, seed_bookmarks,
 };
 use crate::models::bookmark::Bookmark;
 use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
@@ -1403,4 +1408,102 @@ fn the_label_dialog_opens_with_its_text_selected_so_typing_replaces_it() {
     actions.extend([key("enter"), pause(), key("escape"), pause()]);
     run_app(&mut app, actions).unwrap();
     assert_eq!(bookmarks().unwrap()[0].label, "New");
+}
+
+// -- Bookmarks icon ---------------------------------------------------------------
+
+#[test]
+fn bookmarked_paths_follows_every_change_and_never_another_database() {
+    let directory = TempDir::new().unwrap();
+    let root = directory.path();
+    let set = |names: &[&str]| -> HashSet<String> {
+        names.iter().map(|name| text(&root.join(name))).collect()
+    };
+    add_bookmark(&root.join("one")).unwrap();
+    assert_eq!(*bookmarked_paths().unwrap(), set(&["one"]));
+    add_bookmark(&root.join("two")).unwrap();
+    // Beyond Python's: read between the two, so the removal has to forget.
+    assert_eq!(*bookmarked_paths().unwrap(), set(&["one", "two"]));
+    remove_bookmark(&root.join("one")).unwrap();
+    assert_eq!(*bookmarked_paths().unwrap(), set(&["two"]));
+    move_bookmark(&root.join("two"), 1).unwrap();
+    assert_eq!(*bookmarked_paths().unwrap(), set(&["two"]));
+    // What the next test gets.
+    navkit::database::shared().open_in_memory().unwrap();
+    assert_eq!(*bookmarked_paths().unwrap(), set(&[]));
+    seed_bookmarks(Some(&[root.join("three")])).unwrap();
+    assert_eq!(*bookmarked_paths().unwrap(), set(&["three"]));
+}
+
+#[test]
+fn adding_from_the_box_marks_the_row_in_the_other_panel_at_once() {
+    let (_directory, root) = places();
+    let info = TerminalInfo {
+        glyphs: GLYPHS_UNICODE,
+        ..FULL
+    };
+    let mut app = navigator(&root).with_terminal(FakeTerminal::with_info(80, 24, info));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let gutter = |seen: &Arc<Mutex<Vec<String>>>| {
+        record(seen, |context| {
+            let tree = &mut context.tree;
+            let shell = tree.root().unwrap();
+            let mut buffer = ScreenBuffer::new(80, 24, DEFAULT_STYLE);
+            tree.render_tree(shell, &mut buffer);
+            let manager = tree.get::<Shell>(shell).unwrap().manager;
+            let left = tree.get::<Manager>(manager).unwrap().left;
+            let row = tree
+                .get::<Panel>(left)
+                .unwrap()
+                .entries()
+                .iter()
+                .position(|entry| entry.name == "first")
+                .unwrap();
+            buffer.get(1, 2 + row as i32).text.to_string()
+        })
+    };
+    let first = root.join("first");
+    let mut actions = vec![
+        Action::call(move |context| {
+            let tree = &context.tree;
+            let shell = tree.root().unwrap();
+            let manager = tree.get::<Shell>(shell).unwrap().manager;
+            let right = tree.get::<Manager>(manager).unwrap().right;
+            tree.get::<Panel>(right).unwrap().path.set(first);
+        }),
+        pause(),
+        gutter(&seen),
+        alt("f2"),
+        pause(),
+    ];
+    actions.extend(typed("a"));
+    actions.extend([pause(), gutter(&seen)]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["/".to_string(), Panel::BOOKMARK_MARK.to_string()]
+    );
+}
+
+/// Beyond Python's: `..` is never marked, even where a bookmark spells the
+/// parent so -- a key keeps a path's `..` as Python's `Path.absolute` does.
+#[test]
+fn the_parent_row_is_never_marked() {
+    let (_directory, root) = places();
+    add_bookmark(&root.join("start").join("..")).unwrap();
+    let info = TerminalInfo {
+        glyphs: GLYPHS_UNICODE,
+        ..FULL
+    };
+    let mut app =
+        navigator(&root.join("start")).with_terminal(FakeTerminal::with_info(80, 24, info));
+    run_app(&mut app, vec![]).unwrap();
+    let left = manager(&app).left;
+    let panel = app.context.tree.get::<Panel>(left).unwrap();
+    let parent = panel
+        .entries()
+        .into_iter()
+        .find(|entry| entry.name == "..")
+        .unwrap();
+    assert!(!panel.is_bookmarked(&parent));
 }

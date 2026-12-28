@@ -1459,6 +1459,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   drawn back, a move onto a closing line turning back, PgUp and the wheel up, a mount listed twice, Del on the last
   bookmark, no line above mounts without bookmarks, typing replacing the label's text. The pty driver's `bookmarks2`
   mode adds, moves, labels (the dialog shown) and deletes.
+- Bookmarks icon (Python's `0997f4267`): **a bookmarked directory is marked in the panel's gutter** -- the Nerd
+  tier's `icons::BOOKMARKED_FOLDER` (U+F02E, `nf-fa-bookmark`; `icon_for` gained `bookmarked`, beating the type and
+  the hidden folder, never `..`; callers without one pass false), else `Panel::BOOKMARK_MARK` `♦` in place of the
+  type mark, the ASCII tier keeping its marks; a tag still wins. `Panel::is_bookmarked` joins the panel's path and
+  the name as they are and asks **`bookmarks::bookmarked_paths()`**, a thread-local set kept with the connection it
+  was read from -- navkit's new **`Database::generation`** (bumped by `close`, so by every `open`; Python compares the
+  connection object) -- refreshed by `bookmarks()` and forgotten by add, remove and a seed. Tests beyond Python's
+  (mutations showed them uncaught): the set read between an add and a remove, and `..` unmarked under a bookmark
+  spelling the parent with `..` (a key keeps it, as `Path.absolute` does). Equivalent mutant left: the seed's own
+  forget (its `add_bookmark` calls forget already). The pty driver passes `NAVKIT_GLYPHS` through; its
+  `bookmarkicon` mode bookmarks the right panel's `alpha` and the left row shows the mark, under both tiers.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1470,7 +1481,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `3129850c3` "Bookmarks enhancements". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `0997f4267` "Bookmarks icon". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1481,7 +1492,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `0997f4267` "Bookmarks icon". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `1f3a701ec` "Setting to store view/edit position". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

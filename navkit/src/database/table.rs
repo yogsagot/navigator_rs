@@ -405,6 +405,7 @@ pub struct Database {
     ensured: RefCell<HashSet<String>>,
     path: RefCell<Option<PathBuf>>,
     savepoints: Cell<u64>,
+    generation: Cell<u64>,
 }
 
 thread_local! {
@@ -464,10 +465,19 @@ impl Database {
     }
 
     pub fn close(&self) {
+        self.generation.set(self.generation.get() + 1);
         self.connection.borrow_mut().take();
         self.schemas.borrow_mut().clear();
         self.ensured.borrow_mut().clear();
         self.path.borrow_mut().take();
+    }
+
+    /// Which connection is open: a number every [`Database::close`] changes
+    /// -- and so every [`Database::open`], which closes first -- so what was read from one connection is
+    /// never answered from another's.  Python compares the connection object
+    /// itself; here the connection is borrowed only per statement.
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
     }
 
     /// The file open now; `None` before anything was, or for `:memory:`.

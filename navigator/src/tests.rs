@@ -3757,7 +3757,11 @@ fn the_icon_table_reads_a_name() {
         ("thing.unheardof", false, icons::FILE),
     ];
     for (name, is_dir, expected) in cases {
-        assert_eq!(icons::icon_for(name, is_dir, ' '), expected, "{name}");
+        assert_eq!(
+            icons::icon_for(name, is_dir, ' ', false),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -3780,11 +3784,106 @@ fn the_type_mark_picks_the_icon() {
     ]);
     for (name, is_dir, mark, expected) in cases {
         assert_eq!(
-            icons::icon_for(name, is_dir, mark),
+            icons::icon_for(name, is_dir, mark, false),
             expected,
             "{name} {mark:?}"
         );
     }
+}
+
+#[test]
+fn a_bookmark_beats_the_type_and_the_hidden_folder() {
+    for (name, is_dir, mark, expected) in [
+        ("src", true, '/', icons::BOOKMARKED_FOLDER),
+        (".cache", true, '/', icons::BOOKMARKED_FOLDER),
+        // The place named, wherever it leads.
+        ("lib", true, '~', icons::BOOKMARKED_FOLDER),
+        ("..", true, '/', icons::PARENT),
+        ("main.py", false, ' ', icons::by_extension("py").unwrap()),
+    ] {
+        assert_eq!(
+            icons::icon_for(name, is_dir, mark, true),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_bookmarked_directory_has_a_gutter_glyph_of_its_own() {
+    use crate::bookmarks::add_bookmark;
+    use std::os::unix::fs::symlink;
+
+    // None: every type mark as it was.
+    for (tier, bookmarked, plain) in [
+        (GLYPHS_NERD, Some(icons::BOOKMARKED_FOLDER), icons::FOLDER),
+        (GLYPHS_UNICODE, Some('\u{2666}'), '/'),
+        (GLYPHS_ASCII, None, '/'),
+    ] {
+        navkit::database::shared().open_in_memory().unwrap();
+        let directory = TempDir::new().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        for name in ["marked", "plain", ".hidden"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        symlink("marked", root.join("to_marked")).unwrap();
+        fs::write(root.join("file"), "x").unwrap();
+        add_bookmark(&root.join("marked")).unwrap();
+        add_bookmark(&root.join(".hidden")).unwrap();
+        add_bookmark(&root.join("to_marked")).unwrap();
+        // Not a directory: no mark.
+        add_bookmark(&root.join("file")).unwrap();
+        // The panel's own: no row stands for it.
+        add_bookmark(&root).unwrap();
+        let mut app = navigator_with(&root, tier);
+        run_app(&mut app, vec![]).unwrap();
+        let buffer = desktop(&mut app);
+        let drawn: BTreeMap<String, String> = left(&app)
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(row, entry)| (entry.name.clone(), char_at(&buffer, 1, 2 + row as i32)))
+            .collect();
+        match bookmarked {
+            None => assert_eq!(
+                (&*drawn["marked"], &*drawn[".hidden"], &*drawn["to_marked"]),
+                ("/", "/", "~")
+            ),
+            Some(glyph) => {
+                let glyph = glyph.to_string();
+                for name in ["marked", ".hidden", "to_marked"] {
+                    assert_eq!(drawn[name], glyph, "{name}");
+                }
+                assert_ne!(drawn["file"], glyph);
+                assert_ne!(drawn[".."], glyph);
+            }
+        }
+        assert_eq!(drawn["plain"], plain.to_string());
+    }
+}
+
+#[test]
+fn a_tag_still_wins_over_the_bookmark_glyph() {
+    let directory = TempDir::new().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::create_dir(root.join("marked")).unwrap();
+    crate::bookmarks::add_bookmark(&root.join("marked")).unwrap();
+    let mut app = navigator_with(&root, GLYPHS_NERD);
+    run_app(&mut app, vec![key("down").into(), key("insert").into()]).unwrap();
+    assert_eq!(
+        left(&app).marked.get(),
+        BTreeSet::from(["marked".to_string()])
+    );
+    let row = left(&app)
+        .entries()
+        .iter()
+        .position(|entry| entry.name == "marked")
+        .unwrap();
+    let buffer = desktop(&mut app);
+    assert_eq!(
+        char_at(&buffer, 1, 2 + row as i32),
+        Panel::TAG_CHAR.to_string()
+    );
 }
 
 #[test]

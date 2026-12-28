@@ -30,6 +30,11 @@ pub const FILE: char = '\u{F15B}'; // nf-fa-file
 pub const HIDDEN_FILE: char = '\u{F016}'; // nf-fa-file_o
 pub const HIDDEN_FOLDER: char = '\u{F114}'; // nf-fa-folder_o
 
+/// A directory on the Alt+F1/Alt+F2 list.  Font Awesome 4's bookmark, at the
+/// same codepoint in Nerd Fonts 2 and 3 -- Material Design's `folder_star`
+/// would say "folder" too, but it moved between the two.
+pub const BOOKMARKED_FOLDER: char = '\u{F02E}'; // nf-fa-bookmark
+
 /// Extension -> glyph.  Deliberately short: an icon set that guesses at a
 /// hundred extensions is mostly wrong in ways nobody notices, and the ones
 /// below are the kinds a file manager is actually pointed at.  Keys are
@@ -136,10 +141,16 @@ pub fn by_extension(extension: &str) -> Option<char> {
 /// Takes the fields it needs rather than a `DirEntry` so that it stays
 /// testable on its own and imposes nothing on the entry type.  `mark` is
 /// `DirEntry::type_mark` (`' '` for a plain file, Python's default); one in
-/// [`BY_TYPE`] beats the directory and the extension.
-pub fn icon_for(name: &str, is_dir: bool, mark: char) -> char {
+/// [`BY_TYPE`] beats the directory and the extension.  A `bookmarked`
+/// directory beats both, a link to one included: it is the place the user
+/// named, wherever it leads.  Rust has no default argument, so a caller with
+/// no bookmark to say passes false.
+pub fn icon_for(name: &str, is_dir: bool, mark: char, bookmarked: bool) -> char {
     if name == ".." {
         return PARENT;
+    }
+    if bookmarked && is_dir {
+        return BOOKMARKED_FOLDER;
     }
     if let Some(glyph) = by_type(mark) {
         return glyph;
