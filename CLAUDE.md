@@ -1371,6 +1371,35 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   lookup answers the same, only slower), `order` in the bulk-delete test, an upsert re-writing its own key, an
   `f64` decoded from an integer. The pty driver's `history` mode runs each side twice in one HOME: F7's history
   survives the restart. `nav` now links libm (SQLite's), which glibc is and `build.sh` already allows.
+- View/Edit history (Python's `ab1f02144`): **Alt+PgDn / Alt+PgUp are DN's *File View History* and *File Edit
+  History*** (nav's `ViewHistory`/`EditHistory` in `widgets/shell/commands.rs`, the application's table, Utilities >
+  File View/Edit History). nav's first models, `navigator/src/models/` (`view_record/`, `edit_record/`: path, pin,
+  seq, the window's rectangle on its desktop's size, and each window's own state); Python's `FileRecord(Model)` base
+  is **`models::file_record::FileRecord`, a trait over `Model`** -- a Rust model's base is the trait the generated
+  half implements -- whose hand-written halves say where `path`/`pinned`/`seq` are and give a `Placement`, and get
+  `ordered`, `find`, `store(path, values)` (`MAX_RECORDS` 20, a pin kept), `toggle_pin`, `forget`, `swap`; `key_of` is
+  `std::path::absolute`. **`crate::file_history`** (Python's module): `Placement`, `window_values(&Window)` (a zoomed
+  window records the rectangle its zoom set aside: navml's new `Window::restore`/`set_restore`), `scaled`
+  (`AdjustToDesktopSize`, `MIN_WIDTH`/`MIN_HEIGHT`), `place_window`, `open_viewer(tree, desktop, path,
+  Option<ViewMode>)`, `open_editor`, `remember_windows`, and `recorded` (a database error panics, as
+  `HistoryStore`'s). `FileWindow`/`EditWindow` gained `remember_history(&self, tree)` and `recall_history(tree, id,
+  ..)`; **Python's overridden `close` is each window's `unmounting`** (every route ends in the desktop removing it,
+  before the parent is cleared), and Alt+X is `Navigator::on_stop`'s `remember_windows`, since stopping unmounts
+  nothing. `FileWindow::insert_for` takes an `Option<ViewMode>` (none is the viewer's *Hex mode*; F3 passes none,
+  As Text/As Hex theirs, which win over the record's); `ViewMode::name`/`named`/`ALL` are Python's mode strings.
+  Rust-only **`FileRecordList`** (`widgets/shell/file_record_list/`, a `ListViewer` embedder; Python's model class
+  is a `HistoryKind` enum; `■`/`+` for a pin; Space/Insert, Delete, Shift+Up/Down, Left/Right; Enter emits
+  `ChosenEvent` with the path as data) and markup+Rust **`FileHistoryDialog(Dialog)`** (`insert_for(tree, frame,
+  kind, title)`, OK answers `Answer::of(String)`, *Delete record* ending it with the last record); the `Shell`'s
+  `file_history` task refuses with *Set the interface option "Track ... history" ON first*, shows nothing for an
+  empty history, and opens the answer on the shell's desktop. Interface's `track_editing`/`track_viewing` are on and
+  honoured. Tests: `navigator/src/tests/file_history.rs`; beyond Python's (mutations showed them uncaught) the tab
+  order and Open's answer, Shift+Up/Down, Left/Right and the pin mark, *Delete record* on the last record, `swap`,
+  the minimum size, a zoomed viewer unzooming to its old rectangle, a too-wide one cut to the desktop, an editor
+  recorded on quit, vertical blocks and the sideways scroll, and what a viewer gets back (wrap; a bad filter and hex's
+  `x_delta` reset). Equivalent mutants left: the cursor clamp (`seek` clamps it), `scaled`'s `width <= 0` guard
+  (the minimum refuses it), the list's inert guard (an inert list loses the keyboard). The pty driver's `filehist`
+  mode runs twice in one HOME: the second run opens each file from its list as it was left.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1382,7 +1411,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `301ea04a8` "SQLite database integration, model, query and history". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `ab1f02144` "View/Edit history". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1393,8 +1422,8 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `ab1f02144` "View/Edit history". (`c9b684dc4` and `4007bd6e6`, both "SQLite database integration, model, query
-and history" again, touch only skills, CLAUDE.md and `navkit/DESIGN.md`, and are skipped.)
+Next: `1117760b3` "View/Edit history limit setting". (`c9b684dc4` and `4007bd6e6`, both "SQLite database
+integration, model, query and history" again, touch only skills, CLAUDE.md and `navkit/DESIGN.md`, and were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

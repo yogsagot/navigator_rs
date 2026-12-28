@@ -25,12 +25,14 @@ use navkit::{
 };
 
 use crate::commands::{Help, Quit, ToggleConsole};
+use crate::file_history::remember_windows;
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::settings::{Settings, config_path, database_path};
 use crate::widgets::manager::commands::{HideLeft, HideRight};
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::commands::{
-    CommandLineEnd, CommandLineHome, CompleteCommandLine, ExecuteCommandLine, NewManager,
+    CommandLineEnd, CommandLineHome, CompleteCommandLine, EditHistory, ExecuteCommandLine,
+    NewManager, ViewHistory,
 };
 use crate::widgets::shell::console::Console;
 use crate::widgets::shell::exit_dialog::{ExitAnswer, ExitDialog};
@@ -162,6 +164,11 @@ impl Hooks for Navigator {
     }
 
     async fn on_stop(&mut self, context: &mut AppContext) {
+        // Every viewer and editor still open is recorded, as `cmQuit` went
+        // through each window's `Valid` -- whatever way Navigator is left.
+        // Stopping unmounts nothing, so their `unmounting` does not.
+        let desktop = self.shell(&context.tree).desktop;
+        remember_windows(&context.tree, desktop);
         // The shell would otherwise outlive the terminal it was talking to.
         let console = self.shell(&context.tree).console;
         if let Some(console) = context.tree.get::<Console>(console) {
@@ -213,6 +220,8 @@ impl Hooks for Navigator {
         vec![
             ("ctrl+o", binding(ToggleConsole)),
             ("ctrl+f3", binding(NewManager)),
+            ("alt+pageup", binding(EditHistory)),
+            ("alt+pagedown", binding(ViewHistory)),
             ("ctrl+f1", binding(HideLeft)),
             ("ctrl+f2", binding(HideRight)),
             ("f1", binding(Help)),
@@ -745,6 +754,7 @@ fn run(arguments: &[String], inside: bool) -> ExitCode {
 mod about;
 mod commands;
 mod editor;
+mod file_history;
 mod fileattr;
 mod filecopy;
 mod fileerase;
@@ -752,6 +762,7 @@ mod filelink;
 mod filetypes;
 mod icons;
 mod job;
+mod models;
 mod scheme;
 mod settings;
 mod subshell;

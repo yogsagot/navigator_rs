@@ -20,7 +20,12 @@ use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
-use crate::viewer::{Finder, SearchJob, ViewSearch, ViewSource, last_search, set_last_search};
+use crate::file_history::{place_window, recorded, window_values};
+use crate::models::file_record::FileRecord;
+use crate::models::view_record::ViewRecord;
+use crate::viewer::{
+    FILTER_TAGS, Finder, SearchJob, ViewSearch, ViewSource, last_search, set_last_search,
+};
 use crate::widgets::viewer::commands::{
     AddFilter, CloseViewer, ContinueSearch, GotoAddress, HexMode, ReverseSearch, SearchAgain,
     SearchFor, SetViewFilter, SetViewMode, Unwrap,
@@ -69,7 +74,8 @@ impl FileWindow {
         tree.insert_building(frame, FileWindow::build)
     }
 
-    /// `path` in a viewer window, in `mode`.
+    /// `path` in a viewer window, in `mode`; none asked for is the
+    /// Editor/Viewer setup's *Hex mode*.
     ///
     /// An error if `path` cannot be read, before anything is built, so the
     /// caller can say so rather than open a window that shows nothing --
@@ -78,9 +84,15 @@ impl FileWindow {
         tree: &mut Tree,
         frame: Frame,
         path: &Path,
-        mode: ViewMode,
+        mode: Option<ViewMode>,
     ) -> io::Result<WidgetId> {
         let source = ViewSource::new(path)?;
+        let settings = crate::settings::shared();
+        let mode = mode.unwrap_or(if settings.viewer.hex_mode.get_untracked() {
+            ViewMode::Hex
+        } else {
+            ViewMode::Text
+        });
         let id = tree.insert_building(frame, FileWindow::build);
         let window = tree.get::<FileWindow>(id).expect("a FileWindow");
         let (viewer, title) = (window.viewer, window.base.title);
@@ -88,9 +100,7 @@ impl FileWindow {
         // Seeded, never bound: the viewer navigates both.
         viewer.show(source);
         viewer.mode.set(mode);
-        viewer
-            .wrap
-            .set(crate::settings::shared().viewer.wrap_lines.get_untracked());
+        viewer.wrap.set(settings.viewer.wrap_lines.get_untracked());
         if mode == ViewMode::Hex {
             viewer.cursor.set(0);
         }
@@ -121,6 +131,91 @@ impl FileWindow {
             tree.focus(viewer);
         });
         FileWindow { markup }
+    }
+
+    // -- the File View History ------------------------------------------------
+
+    /// `StoreViewInfo`: this file's record, as the viewer is now.
+    ///
+    /// `&self`, so it can run while the window is out of the tree, as it is
+    /// while it unmounts.
+    pub fn remember_history(&self, tree: &Tree) {
+        let Some(viewer) = tree.get::<FileViewer>(self.viewer) else {
+            return;
+        };
+        let Some(path) = viewer.path.get_untracked() else {
+            return;
+        };
+        if !crate::settings::shared()
+            .interface
+            .track_viewing
+            .get_untracked()
+        {
+            return;
+        }
+        let mut values = window_values(&self.markup.base).values();
+        values.extend([
+            ("mode", viewer.mode.get_untracked().name().into()),
+            ("wrap", viewer.wrap.get_untracked().into()),
+            ("filter", i64::from(viewer.filter.get_untracked()).into()),
+            ("top", viewer.top.get_untracked().into()),
+            ("x_delta", i64::from(viewer.x_delta.get_untracked()).into()),
+            ("cursor", viewer.cursor.get_untracked().into()),
+        ]);
+        recorded(ViewRecord::store(&path, &values));
+    }
+
+    /// `ViewFile`: put window `id` and its viewer back as the record says.
+    ///
+    /// Called once the window is on its desktop, whose size the rectangle is
+    /// scaled to.  A file with no record gets one now.  A position past the
+    /// end of a file that has since shrunk starts it from the top, as DN's
+    /// `fPos+fBufPos > FileSize` did.  With `keep_mode` -- As Text / As Hex
+    /// asked for one -- the record's mode gives way.
+    pub fn recall_history(tree: &mut Tree, id: WidgetId, keep_mode: bool) {
+        let Some(window) = tree.get::<FileWindow>(id) else {
+            return;
+        };
+        let Some(viewer) = tree.get::<FileViewer>(window.viewer) else {
+            return;
+        };
+        let Some(path) = viewer.path.get_untracked() else {
+            return;
+        };
+        if !crate::settings::shared()
+            .interface
+            .track_viewing
+            .get_untracked()
+        {
+            return;
+        }
+        let Some(record) = recorded(ViewRecord::find(&path)) else {
+            window.remember_history(tree);
+            return;
+        };
+        let viewer = viewer.clone();
+        place_window(tree, id, &record.placement());
+        if !keep_mode && let Some(mode) = ViewMode::named(&record.mode) {
+            viewer.mode.set(mode);
+        }
+        viewer.wrap.set(record.wrap);
+        if (0..FILTER_TAGS.len() as i64).contains(&record.filter) {
+            viewer.filter.set(record.filter as u8);
+        }
+        let size = viewer.size.get_untracked();
+        let fits = record.top <= size;
+        let x_delta = if fits && viewer.mode.get_untracked() == ViewMode::Text {
+            record.x_delta
+        } else {
+            0
+        };
+        viewer.x_delta.set(i32::try_from(x_delta).unwrap_or(0));
+        viewer.cursor.set(if fits {
+            record.cursor.min((size - 1).max(0))
+        } else {
+            0
+        });
+        viewer.seek(if fits { record.top } else { 0 });
     }
 
     fn viewer<'a>(&self, tree: &'a Tree) -> &'a FileViewer {
@@ -361,7 +456,10 @@ impl Widget for FileWindow {
         self.markup.base.mounted(id, tree);
     }
 
+    /// `TFileViewer.Valid(cmClose)`: the record is written on the way out,
+    /// whichever way out it is.
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.remember_history(tree);
         self.markup.base.unmounting(id, tree);
     }
 

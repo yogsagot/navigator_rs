@@ -51,6 +51,12 @@ commands! {
     ///
     /// DOS Navigator's `cmCreatePanel`, Manager > New.
     NewManager => "New Manager";
+    /// Alt+PgDn: *File View History*, DOS Navigator's `cmViewHistory`.
+    ///
+    /// The files viewed, newest first; *Open* views one again as it was left.
+    ViewHistory => "View History";
+    /// Alt+PgUp: *File Edit History*, DOS Navigator's `cmEditHistory`.
+    EditHistory => "Edit History";
     /// Disk > Directory tree: a *Directory Tree* window on the desktop.
     ///
     /// DOS Navigator's `cmCreateTree` -- here opening the `TTreeWindow` that

@@ -1,4 +1,4 @@
-use crate::widgets::shell::commands::{About, EditorDefaults, FileManagerDefaults, FileManagerSetup, InterfaceSetup, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup};
+use crate::widgets::shell::commands::{About, EditHistory, EditorDefaults, FileManagerDefaults, FileManagerSetup, InterfaceSetup, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup, ViewHistory};
 use crate::widgets::manager::commands::{Calculator, ChangeAttributes, Copy, Delete, DeleteSingle, Edit, MakeDirectory, MakeLink, RenameMove, UserMenu, View, ViewAsHex, ViewAsText, HideInactive, HideLeft, HideRight};
 use crate::commands::{Quit, ToggleConsole};
 use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
@@ -197,9 +197,11 @@ MainMenu(MenuBar):
             key: "Alt-F8"
         MenuItem:
             text: "File ~E~dit History"
+            command: EditHistory
             key: "Alt-PgUp"
         MenuItem:
             text: "File ~V~iew History"
+            command: ViewHistory
             key: "Alt-PgDn"
     SubMenu:
         id: manager

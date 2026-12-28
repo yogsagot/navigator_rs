@@ -54,6 +54,8 @@ mod copy_dialog;
 mod delete_dialog;
 /// Python's `tests/test_editor.py`.
 mod editor;
+/// Python's `tests/test_file_history.py`.
+mod file_history;
 /// Python's `tests/test_fileattr.py`.
 mod fileattr;
 /// Python's `tests/test_filecopy.py`.
@@ -661,7 +663,7 @@ fn every_part_the_sheet_names_is_one_a_widget_paints() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("f");
     std::fs::write(&file, "text").unwrap();
-    let window = FileWindow::insert_for(&mut tree, Frame::default(), &file, ViewMode::Text)
+    let window = FileWindow::insert_for(&mut tree, Frame::default(), &file, Some(ViewMode::Text))
         .expect("a viewer");
     let edit_window =
         EditWindow::insert_for(&mut tree, Frame::default(), &file, false).expect("an editor");
@@ -4382,11 +4384,22 @@ fn the_application_keeps_only_what_is_global() {
     assert_eq!(
         keys,
         BTreeSet::from([
-            "ctrl+o", "ctrl+f3", "f1", "f10", "alt+x",
+            "ctrl+o",
+            "ctrl+f3",
+            "f1",
+            "f10",
+            "alt+x",
             // Show/hide a side: the console's too, as DN's user screen took them.
-            "ctrl+f1", "ctrl+f2",
+            "ctrl+f1",
+            "ctrl+f2",
+            // File Edit History and File View History: Utilities, nobody's panel's.
+            "alt+pageup",
+            "alt+pagedown",
             // The command line's, while it has text; the panel's otherwise.
-            "enter", "home", "end", "tab",
+            "enter",
+            "home",
+            "end",
+            "tab",
         ])
     );
     assert!(bound::<ToggleConsole>(&table["ctrl+o"]).is_some());

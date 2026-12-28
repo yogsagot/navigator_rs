@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use navkit::application::Waker;
 use navkit::commands::{Binding, Command};
+use navkit::database::Value;
 use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
@@ -24,6 +25,9 @@ use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
+use crate::file_history::{place_window, recorded, window_values};
+use crate::models::edit_record::EditRecord;
+use crate::models::file_record::FileRecord;
 use crate::widgets::editor::commands::SaveText;
 use crate::widgets::editor::file_editor::FileEditor;
 use crate::widgets::manager::panel::panel::error_text;
@@ -118,6 +122,77 @@ impl EditWindow {
             tree.focus(editor);
         });
         EditWindow { markup }
+    }
+
+    // -- the File Edit History ------------------------------------------------
+
+    /// `StoreEditInfo`: this file's record, as the editor is now.
+    ///
+    /// `&self`, so it can run while the window is out of the tree, as it is
+    /// while it unmounts.
+    pub fn remember_history(&self, tree: &Tree) {
+        let Some(editor) = tree.get::<FileEditor>(self.editor) else {
+            return;
+        };
+        let Some(path) = editor.path.get_untracked() else {
+            return;
+        };
+        if !crate::settings::shared()
+            .interface
+            .track_editing
+            .get_untracked()
+        {
+            return;
+        }
+        let number = |value: usize| Value::from(i64::try_from(value).unwrap_or(i64::MAX));
+        let mut values = window_values(&self.markup.base).values();
+        values.extend([
+            ("line", number(editor.line.get_untracked())),
+            ("col", number(editor.col.get_untracked())),
+            ("top", number(editor.top.get_untracked())),
+            ("left", number(editor.left.get_untracked())),
+            ("overwrite", editor.overwrite.get_untracked().into()),
+            (
+                "vertical_blocks",
+                editor.vertical_blocks.get_untracked().into(),
+            ),
+        ]);
+        recorded(EditRecord::store(&path, &values));
+    }
+
+    /// `EditFile`: put window `id` and its editor back as the record says.
+    ///
+    /// Called once the window is on its desktop.  A file with no record gets
+    /// one now.  A cursor past the end of a text that has since got shorter
+    /// lands on its last line, which `ScrollTo` and `Pos` clamped too.
+    pub fn recall_history(tree: &mut Tree, id: WidgetId) {
+        let Some(window) = tree.get::<EditWindow>(id) else {
+            return;
+        };
+        let editor = EditWindow::editor_of(tree, window.editor).clone();
+        let Some(path) = editor.path.get_untracked() else {
+            return;
+        };
+        if !crate::settings::shared()
+            .interface
+            .track_editing
+            .get_untracked()
+        {
+            return;
+        }
+        let Some(record) = recorded(EditRecord::find(&path)) else {
+            window.remember_history(tree);
+            return;
+        };
+        place_window(tree, id, &record.placement());
+        editor.overwrite.set(record.overwrite);
+        editor.vertical_blocks.set(record.vertical_blocks);
+        let last = editor.line_count.get_untracked().saturating_sub(1);
+        editor
+            .top
+            .set((record.top.max(0) as u64).min(last as u64) as usize);
+        editor.left.set(record.left.max(0) as usize);
+        editor.go_column(record.line, record.col);
     }
 
     fn editor_of(tree: &Tree, editor: WidgetId) -> &FileEditor {
@@ -235,7 +310,10 @@ impl Widget for EditWindow {
         self.markup.base.mounted(id, tree);
     }
 
+    /// `TFileEditor.Valid(cmClose)`: the record is written once closing has
+    /// been agreed to, which is when the window comes off its desktop.
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
+        self.remember_history(tree);
         self.markup.base.unmounting(id, tree);
     }
 

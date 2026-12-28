@@ -598,8 +598,11 @@ section! {
         block_insert_cursor: bool = false, "Block cursor on the command line";
         store_editor_position: bool = false, "Store the editor's position", honoured = false;
         store_viewer_position: bool = false, "Store the viewer's position", honoured = false;
-        track_editing: bool = false, "Track editing history", honoured = false;
-        track_viewing: bool = false, "Track viewing history", honoured = false;
+        /// On by default, a departure from the option's place in the setup
+        /// dialog's original record: a history nobody turned on is one nobody
+        /// knows exists.
+        track_editing: bool = true, "Track editing history: Alt+PgUp, positions restored";
+        track_viewing: bool = true, "Track viewing history: Alt+PgDn, positions restored";
         track_directories: bool = false, "Track directories", honoured = false;
     }
 }

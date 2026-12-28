@@ -331,6 +331,8 @@ fn the_application_s_components_build() {
     assert_eq!(
         written,
         [
+            "models/edit_record/edit_record_nml.rs",
+            "models/view_record/view_record_nml.rs",
             "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/editor/edit_window/edit_window_nml.rs",
             "widgets/file_ops/attr_dialog/attr_dialog_nml.rs",
@@ -353,6 +355,7 @@ fn the_application_s_components_build() {
             "widgets/setup/system_setup_dialog/system_setup_dialog_nml.rs",
             "widgets/shell/clock/clock_nml.rs",
             "widgets/shell/exit_dialog/exit_dialog_nml.rs",
+            "widgets/shell/file_history_dialog/file_history_dialog_nml.rs",
             "widgets/shell/main_menu/main_menu_nml.rs",
             "widgets/shell/shell/shell_nml.rs",
             "widgets/tree/change_dir_dialog/change_dir_dialog_nml.rs",

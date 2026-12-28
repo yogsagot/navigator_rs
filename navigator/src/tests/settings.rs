@@ -353,9 +353,10 @@ fn an_unreadable_file_leaves_the_defaults() {
 fn check_boxes_map_to_fields_in_the_dialogs_order() {
     let section = InterfaceData::new();
     section.reset();
-    // Clock (bit 0) on by default, Hide status line (bit 2) set here.
+    // Clock (bit 0) and the two histories (bits 9, 10) on by default, Hide
+    // status line (bit 2) set here.
     section.hide_status_line.set(true);
-    assert_eq!(section.to_bits(InterfaceData::OPTIONS), 0b101);
+    assert_eq!(section.to_bits(InterfaceData::OPTIONS), 0b110_0000_0101);
     let values = from_bits(InterfaceData::OPTIONS, 0b10);
     assert_eq!(values[0], ("clock", Value::Bool(false)));
     assert_eq!(values[1], ("hide_menu_bar", Value::Bool(true)));

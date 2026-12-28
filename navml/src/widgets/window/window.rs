@@ -104,7 +104,7 @@ const MOVES: [(&str, i32, i32); 4] = [
 ];
 
 /// `x`, `y`, `width`, `height`.
-type Rect = (i32, i32, i32, i32);
+pub type Rect = (i32, i32, i32, i32);
 
 /// What a cell of chrome does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,6 +451,17 @@ impl Window {
         geometry.y.set(y);
         geometry.width.set(self.min_width.get().max(width));
         geometry.height.set(self.min_height.get().max(height));
+    }
+
+    /// The rectangle a zoom set aside, to come back to: Python's `_restore`,
+    /// which nav's file histories record and put back.
+    pub fn restore(&self) -> Option<Rect> {
+        self.restore
+    }
+
+    /// Say what unzooming goes back to.
+    pub fn set_restore(&mut self, rect: Option<Rect>) {
+        self.restore = rect;
     }
 
     /// Fill the desktop, or go back to the rectangle that filling it replaced.

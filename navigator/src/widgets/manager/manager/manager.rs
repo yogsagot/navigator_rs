@@ -27,6 +27,7 @@ use navml::widgets::window::Window;
 use tokio::sync::oneshot;
 
 use crate::commands::ToggleConsole;
+use crate::file_history::{open_editor, open_viewer};
 use crate::fileattr::{self, AttrJob, AttrRequest};
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
@@ -34,7 +35,6 @@ use crate::filelink::{self, LinkRequest};
 use crate::job::Job;
 use crate::settings;
 use crate::subshell::shell_quote;
-use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
 use crate::widgets::file_ops::copy_dialog::CopyDialog;
 use crate::widgets::file_ops::copy_progress::CopyProgress;
@@ -60,7 +60,6 @@ use crate::widgets::tree::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::tree::directory_tree::DirectoryTree;
 use crate::widgets::tree::directory_tree::directory_tree::{path_of, show_path};
 use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
-use crate::widgets::viewer::file_window::FileWindow;
 use crate::widgets::viewer::file_window::file_window::{PROGRESS_DELAY, PROGRESS_TICK, close_box};
 use crate::widgets::viewer::quick_viewer::QuickViewer;
 use crate::widgets::viewer::quick_viewer::quick_viewer::show_in;
@@ -457,20 +456,17 @@ impl Manager {
             self.toggle_inactive_side(tree);
         } else if event.downcast_ref::<View>().is_some() {
             // F3: or `$PAGER` on the console, with *Internal viewer* off in
-            // System Setup; and in hex from the start with the viewer's *Hex
-            // mode* on.
-            let settings = settings::shared();
-            if !settings.system.internal_viewer.get_untracked() {
+            // System Setup.  No mode asked for: the record's, else the
+            // viewer's *Hex mode*.
+            if !settings::shared().system.internal_viewer.get_untracked() {
                 self.run_external(id, tree, "PAGER", "less");
-            } else if settings.viewer.hex_mode.get_untracked() {
-                self.view(id, tree, ViewMode::Hex);
             } else {
-                self.view(id, tree, ViewMode::Text);
+                self.view(id, tree, None);
             }
         } else if event.downcast_ref::<ViewAsText>().is_some() {
-            self.view(id, tree, ViewMode::Text);
+            self.view(id, tree, Some(ViewMode::Text));
         } else if event.downcast_ref::<ViewAsHex>().is_some() {
-            self.view(id, tree, ViewMode::Hex);
+            self.view(id, tree, Some(ViewMode::Hex));
         } else if event.downcast_ref::<Edit>().is_some() {
             // F4: or `$EDITOR` on the console, with *Internal editor* off in
             // System Setup -- where DN ran the editor its Options > Editors
@@ -965,7 +961,7 @@ impl Manager {
     /// is not written yet, and `..` has nothing to show.  A file that will
     /// not open is said so, as a directory that will not be made is.
     /// Started, not awaited, for that dialog's sake.
-    fn view(&self, id: WidgetId, tree: &mut Tree, mode: ViewMode) {
+    fn view(&self, id: WidgetId, tree: &mut Tree, mode: Option<ViewMode>) {
         let Some((directory, entry)) = self.active_entry() else {
             return;
         };
@@ -1119,19 +1115,14 @@ async fn view_file(
     desktop: WidgetId,
     directory: PathBuf,
     name: String,
-    mode: ViewMode,
+    mode: Option<ViewMode>,
 ) {
     let (sender, receiver) = oneshot::channel();
     let path = directory.join(&name);
     waker.call(move |context| {
-        let tree = &mut context.tree;
-        let refused = match FileWindow::insert_for(tree, Frame::default(), &path, mode) {
-            Ok(window) => {
-                Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
-                None
-            }
-            Err(error) => Some(error_text(&error)),
-        };
+        let refused = open_viewer(&mut context.tree, desktop, &path, mode)
+            .err()
+            .map(|error| error_text(&error));
         let _ = sender.send(refused);
     });
     let Ok(Some(reason)) = receiver.await else {
@@ -1153,14 +1144,9 @@ async fn edit_file(waker: Waker, desktop: WidgetId, directory: PathBuf, name: St
     let path = directory.join(&name);
     let refused = waker
         .ask(move |context| {
-            let tree = &mut context.tree;
-            match EditWindow::insert_for(tree, Frame::default(), &path, false) {
-                Ok(window) => {
-                    Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
-                    None
-                }
-                Err(error) => Some(error_text(&error)),
-            }
+            open_editor(&mut context.tree, desktop, &path, false)
+                .err()
+                .map(|error| error_text(&error))
         })
         .await
         .flatten();

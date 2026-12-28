@@ -25,6 +25,7 @@ use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
+use crate::file_history::{open_editor, open_viewer};
 use crate::scheme::default_scheme;
 use crate::settings::Changes;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
@@ -46,14 +47,16 @@ use crate::widgets::setup::system_setup_dialog::SystemSetupDialog;
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::command_line::command_line::HISTORY_ID;
 use crate::widgets::shell::commands::{
-    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, EditorDefaults,
+    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, EditHistory, EditorDefaults,
     ExecuteCommandLine, FileManagerDefaults, FileManagerSetup, InsertName, InsertPath,
     InterfaceSetup, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup,
-    ToggleMarkBySpace,
+    ToggleMarkBySpace, ViewHistory,
 };
 use crate::widgets::shell::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::shell::console::Console;
 use crate::widgets::shell::console::console::{Asked, ShellExited};
+use crate::widgets::shell::file_history_dialog::FileHistoryDialog;
+use crate::widgets::shell::file_record_list::HistoryKind;
 use crate::widgets::tree::directory_tree::directory_tree::path_of;
 use crate::widgets::tree::tree_window::TreeWindow;
 
@@ -1035,6 +1038,84 @@ impl Shell {
 /// them, and each section is written back to `navigator.ini` -- that section
 /// alone, over whatever the file holds now.  A file that cannot be written is
 /// said so, and the values stay applied for this session.
+/// A message box over everything: `title`, `prompt` and OK.
+async fn tell(waker: &navkit::application::Waker, title: &'static str, prompt: String) {
+    let _ = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set(title.to_string());
+        dialog.prompt.set(prompt);
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+/// `ViewHistoryMenu`/`EditHistoryMenu`: pick a file, open it as it was left,
+/// on `desktop`.
+///
+/// With the Interface option off the list is not shown, and DN's
+/// `dlSetViewHistory`/`dlSetEditHistory` says why; an empty history shows
+/// nothing at all, as `Count = 0` did.
+async fn file_history(waker: navkit::application::Waker, kind: HistoryKind, desktop: WidgetId) {
+    let viewing = kind == HistoryKind::View;
+    let interface = &crate::settings::shared().interface;
+    let tracking = if viewing {
+        interface.track_viewing.get_untracked()
+    } else {
+        interface.track_editing.get_untracked()
+    };
+    if !tracking {
+        let option = if viewing {
+            "Track viewing history"
+        } else {
+            "Track editing history"
+        };
+        let prompt = format!("Set the interface option\n\"{option}\" ON first");
+        tell(&waker, "Error", prompt).await;
+        return;
+    }
+    if kind.count() == 0 {
+        return;
+    }
+    let title = if viewing {
+        "File View History"
+    } else {
+        "File Edit History"
+    };
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        FileHistoryDialog::insert_for(tree, Frame::default(), kind, title)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(path) = answer.get::<String>().cloned() else {
+        return;
+    };
+    let opened = PathBuf::from(&path);
+    let refused = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            let result = if viewing {
+                open_viewer(tree, desktop, &opened, None)
+            } else {
+                open_editor(tree, desktop, &opened, false)
+            };
+            result.err().map(|error| error_text(&error))
+        })
+        .await
+        .flatten();
+    if let Some(reason) = refused {
+        let title = if viewing {
+            "Cannot view file"
+        } else {
+            "Cannot edit file"
+        };
+        tell(&waker, title, format!("{path}: {reason}")).await;
+    }
+}
+
 async fn setup_dialog(waker: navkit::application::Waker, make: fn(&mut Tree, Frame) -> WidgetId) {
     let Ok(answer) = Dialog::execute(&waker, move |tree| make(tree, Frame::default())).await else {
         return;
@@ -1333,6 +1414,8 @@ impl Widget for Shell {
             EventType::of::<HideLeft>(),
             EventType::of::<HideRight>(),
             EventType::of::<About>(),
+            EventType::of::<ViewHistory>(),
+            EventType::of::<EditHistory>(),
             EventType::of::<SystemSetup>(),
             EventType::of::<StartupSetup>(),
             EventType::of::<InterfaceSetup>(),
@@ -1490,6 +1573,20 @@ impl Widget for Shell {
             // Started, not awaited: a handler never waits on a dialog.
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(setup_dialog(waker, make));
+            }
+            return handled(true);
+        }
+        // File View History, File Edit History: started, not awaited.
+        let history = if event.is::<ViewHistory>() {
+            Some(HistoryKind::View)
+        } else if event.is::<EditHistory>() {
+            Some(HistoryKind::Edit)
+        } else {
+            None
+        };
+        if let Some(kind) = history {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(file_history(waker, kind, self.desktop));
             }
             return handled(true);
         }

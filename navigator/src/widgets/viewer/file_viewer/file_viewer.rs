@@ -45,6 +45,24 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
+    /// Every mode, in F4's order: Python's `MODES`.
+    pub const ALL: [ViewMode; 3] = [ViewMode::Text, ViewMode::Hex, ViewMode::Dump];
+
+    /// The mode's name, as Python's `mode` strings spell it and the File
+    /// View History stores it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewMode::Text => "text",
+            ViewMode::Hex => "hex",
+            ViewMode::Dump => "dump",
+        }
+    }
+
+    /// The mode `name` spells, if any.
+    pub fn named(name: &str) -> Option<ViewMode> {
+        ViewMode::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
     fn next(self) -> ViewMode {
         match self {
             ViewMode::Text => ViewMode::Hex,

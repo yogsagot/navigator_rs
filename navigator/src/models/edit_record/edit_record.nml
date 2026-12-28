@@ -1,0 +1,33 @@
+use navkit::database::Model;
+
+#: A file once edited, and how its editor was left: DN's `TEditRecord`.
+#:
+#: `StoreEditInfo` (`HISTRIES.PAS`) wrote one when an editor closed and
+#: `EditFile` read it back.  `fPos` is the cursor (`line`, `col`),
+#: `fDelta` the scroll (`top`, `left`), `InsMode` the opposite of
+#: `overwrite` and `VertBlock` `vertical_blocks`.  The marks, the block,
+#: highlighting, auto-indent and the margins have no editor feature to stand
+#: for yet, and get their columns when they do.
+EditRecord(Model):
+    table: "edit_history"
+    #: The absolute path: the record's `fName` without its flag.
+    field path: String
+    #: The flag: a pinned record is never evicted or deleted.
+    field pinned: bool = false
+    field seq: i64
+    #: The window, `fOrigin`/`fSize`, on a desktop `fDeskSize` big.
+    field zoomed: bool = true
+    field x: i64
+    field y: i64
+    field width: i64
+    field height: i64
+    field desk_width: i64
+    field desk_height: i64
+    field line: i64
+    field col: i64
+    field top: i64
+    field left: i64
+    field overwrite: bool = false
+    field vertical_blocks: bool = false
+    unique by_path: path
+    index by_seq: seq
