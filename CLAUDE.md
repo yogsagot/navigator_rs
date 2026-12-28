@@ -1487,6 +1487,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   can return it beside the directory. Tests beyond Python's (mutations showed them uncaught): Shift+Backspace still
   goes up, an empty sign and the ASCII tier, the heading not painted. Equivalent mutant left: the heading's
   `header > 0` guard (the first row paints over it). The pty driver's `wired` mode presets six of them.
+- Copy flush buffer (Python's `81ab3c4b1`): System Setup's *Flush buffers* is honoured. `CopyRequest` gained `flush`
+  (`CopyDialog::accept` reads `system.flush_buffers`; `CopyRequest::new` is false), and the copier `fsync`s each file it
+  wrote (`File::sync_all`) before it counts as copied -- so before a move deletes its source; a failed sync fails the
+  file, as a failed write does, and `EINVAL`/`ENOTSUP` (a file system with nothing to flush) is no failure. Python's
+  monkeypatched `os.fsync` is `filecopy::hooks::SYNC` (calls counted, an errno answered instead); the tests' `copy` is
+  `copy_flushing(.., flush)` with false. One test beyond Python's (a mutation showed it uncaught): `ENOTSUP` as well as
+  `EINVAL`. The pty driver's `copyflush` mode copies `one.txt` into `alpha` and erases the copy again.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1498,7 +1505,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `69d1ea639` "Wiring inactive settings". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `81ab3c4b1` "Copy flush buffer". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1509,7 +1516,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `81ab3c4b1` "Copy flush buffer". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `6296d29a1` "Backspace unindent". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

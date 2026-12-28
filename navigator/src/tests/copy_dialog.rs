@@ -207,12 +207,26 @@ fn ok_answers_a_request_and_is_remembered() {
             target: "/tmp/b/".to_string(),
             mode: OVERWRITE,
             options: CHECK_FREE | MOVE,
+            flush: true,
         })
     );
     // The next F5 opens as this one closed, less F6's *Remove source*.
     let (again, id) = dialog(&[file("f.txt")], here, there, false);
     assert_eq!(mode_value(&again, id).get(), OVERWRITE);
     assert_eq!(options_value(&again, id).get(), CHECK_FREE);
+}
+
+#[test]
+fn the_request_flushes_as_system_setup_says() {
+    crate::settings::shared().system.flush_buffers.set(false);
+    let (tree, id) = dialog(
+        &[file("f.txt")],
+        Path::new("/tmp/a"),
+        Path::new("/tmp/b"),
+        false,
+    );
+    let request = tree.get::<CopyDialog>(id).unwrap().accept().unwrap();
+    assert!(!request.flush);
 }
 
 #[test]

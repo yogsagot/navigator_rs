@@ -204,6 +204,10 @@ impl CopyDialog {
                 target,
                 mode,
                 options,
+                flush: crate::settings::shared()
+                    .system
+                    .flush_buffers
+                    .get_untracked(),
             })
         });
         id

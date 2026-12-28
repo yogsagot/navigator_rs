@@ -46,6 +46,20 @@ fn copy(
     options: i64,
     answers: Answers,
 ) -> (Vec<PathBuf>, Vec<Question>, CopyJob) {
+    copy_flushing(sources, target, cwd, mode, options, answers, false)
+}
+
+/// [`copy`] with System Setup's *Flush buffers* as `flush` says (Python's
+/// `flush=` keyword).
+fn copy_flushing(
+    sources: &[PathBuf],
+    target: impl AsRef<str>,
+    cwd: &Path,
+    mode: i64,
+    options: i64,
+    answers: Answers,
+    flush: bool,
+) -> (Vec<PathBuf>, Vec<Question>, CopyJob) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = asked.clone();
     let mut queue: VecDeque<Reply> = match &answers {
@@ -68,6 +82,7 @@ fn copy(
         target: target.as_ref().to_string(),
         mode,
         options,
+        flush,
     };
     let done = run(&request, &job, cwd);
     let asked = asked.lock().unwrap().clone();
@@ -471,6 +486,79 @@ fn move_across_filesystems_copies_then_deletes() {
     assert_eq!(read(&dst.join("sub").join("c.txt")), "gamma");
 }
 
+/// The syncs counted from now, and the errno a sync answers instead.
+fn syncs(error: Option<i32>) {
+    hooks::SYNC.with(|slot| *slot.borrow_mut() = hooks::Sync { calls: 0, error });
+}
+
+fn synced() -> usize {
+    hooks::SYNC.with(|slot| slot.borrow().calls)
+}
+
+#[test]
+fn flush_syncs_each_file_written_and_only_when_asked() {
+    let (_directory, root, src, dst) = tree();
+    syncs(None);
+    copy(
+        &[src.join("a.txt")],
+        dst.to_str().unwrap(),
+        &root,
+        ASK,
+        PRESERVE,
+        none(),
+    );
+    assert_eq!(synced(), 0);
+    let sources = [src.join("b.txt"), src.join("sub")];
+    copy_flushing(
+        &sources,
+        dst.to_str().unwrap(),
+        &root,
+        ASK,
+        PRESERVE,
+        none(),
+        true,
+    );
+    assert_eq!(synced(), 2);
+}
+
+#[test]
+fn a_failed_sync_fails_the_file_and_a_move_keeps_its_source() {
+    let (_directory, root, src, dst) = tree();
+    hooks::CROSS_DEVICE.with(|slot| slot.set(true));
+    syncs(Some(libc::EIO));
+    let (done, asked, _) = copy_flushing(
+        &[src.join("a.txt")],
+        dst.to_str().unwrap(),
+        &root,
+        ASK,
+        MOVE,
+        Answers::Always(Reply::Yes),
+        true,
+    );
+    assert!(done.is_empty());
+    assert!(matches!(asked[0], Question::Failure { .. }));
+    assert!(src.join("a.txt").exists() && !dst.join("a.txt").exists());
+}
+
+#[test]
+fn a_file_system_that_cannot_sync_still_copies() {
+    let (_directory, root, src, dst) = tree();
+    for errno in [libc::EINVAL, libc::ENOTSUP] {
+        syncs(Some(errno));
+        let (done, asked, _) = copy_flushing(
+            &[src.join("a.txt")],
+            dst.to_str().unwrap(),
+            &root,
+            OVERWRITE,
+            PRESERVE,
+            none(),
+            true,
+        );
+        assert_eq!(done, [src.join("a.txt")]);
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+}
+
 #[test]
 fn move_keeps_a_source_that_was_skipped() {
     let (_directory, root, src, dst) = clash();
@@ -619,6 +707,7 @@ fn stop_leaves_no_partial_file() {
         target: dst.display().to_string(),
         mode: OVERWRITE,
         options: 0,
+        flush: false,
     };
     let done = run(&request, &job, &root);
     assert!(done.is_empty());
@@ -677,6 +766,7 @@ fn a_paused_job_holds_the_worker() {
         target: dst.display().to_string(),
         mode: OVERWRITE,
         options: 0,
+        flush: false,
     };
     let (worker_job, worker_root) = (job.clone(), root.clone());
     let worker = std::thread::spawn(move || run(&request, &worker_job, &worker_root));

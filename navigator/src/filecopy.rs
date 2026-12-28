@@ -64,6 +64,9 @@ pub struct CopyRequest {
     pub target: String,
     pub mode: i64,
     pub options: i64,
+    /// System Setup's *Flush buffers*: each file written is synced to disk
+    /// before it counts as copied -- and before a move deletes its source.
+    pub flush: bool,
 }
 
 impl CopyRequest {
@@ -75,6 +78,7 @@ impl CopyRequest {
             target: target.into(),
             mode: ASK,
             options: PRESERVE,
+            flush: false,
         }
     }
 
@@ -508,6 +512,26 @@ fn free_space(directory: &Path) -> Option<u64> {
     Some(stat.f_bavail as u64 * stat.f_frsize as u64)
 }
 
+/// `fsync` the file; a write-back error fails the copy, as a failed write
+/// would.
+///
+/// A file system that cannot sync at all (`EINVAL`, `ENOTSUP`) has nothing
+/// to flush, which is not a failure of the copy.
+fn sync(file: &fs::File) -> io::Result<()> {
+    #[cfg(test)]
+    let synced = hooks::SYNC.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.calls += 1;
+        slot.error.map(io::Error::from_raw_os_error)
+    });
+    #[cfg(not(test))]
+    let synced = None;
+    match synced.map_or_else(|| file.sync_all(), Err) {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) => Ok(()),
+        other => other,
+    }
+}
+
 /// `rename(2)`, which a test can make fail across devices.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(test)]
@@ -543,6 +567,7 @@ struct Copier<'a> {
     follow: bool,
     preserve: bool,
     check_free: bool,
+    flush: bool,
     is_move: bool,
     is_root: bool,
     /// The directories being copied, by identity: a loop through a followed
@@ -571,6 +596,7 @@ impl<'a> Copier<'a> {
             follow: request.options & FOLLOW_LINKS != 0,
             preserve: request.options & PRESERVE != 0,
             check_free: request.options & CHECK_FREE != 0,
+            flush: request.flush,
             is_move: request.is_move(),
             is_root: is_root(),
             walking: HashSet::new(),
@@ -1025,6 +1051,7 @@ impl<'a> Copier<'a> {
         let job = self.job;
         let start_done = job.done_bytes();
         let mut created = false;
+        let flush = self.flush;
         let copied = (|| -> Result<Result<(), (PathBuf, io::Error)>, Stopped> {
             let mut reader = match fs::File::open(source) {
                 Ok(reader) => reader,
@@ -1063,6 +1090,9 @@ impl<'a> Copier<'a> {
                 job.add_file_done(read as u64);
                 job.add_done(read as u64);
             }
+            if flush && let Err(error) = sync(&writer) {
+                return Ok(Err((dest.to_path_buf(), error)));
+            }
             Ok(Ok(()))
         })();
         match copied {
@@ -1097,13 +1127,22 @@ impl<'a> Copier<'a> {
     }
 }
 
-/// Python's tests monkeypatch `os.rename`, `_free_space`, `CHUNK` and
-/// `open`; these are the same seams, for the copy run on the test's thread.
+/// Python's tests monkeypatch `os.rename`, `_free_space`, `CHUNK`, `open`
+/// and `os.fsync`; these are the same seams, for the copy run on the test's
+/// thread.
 #[cfg(test)]
 pub(crate) mod hooks {
     use std::cell::{Cell, RefCell};
 
+    /// The syncs asked for, and the error a sync answers instead.
+    #[derive(Default)]
+    pub struct Sync {
+        pub calls: usize,
+        pub error: Option<i32>,
+    }
+
     thread_local! {
+        pub static SYNC: RefCell<Sync> = RefCell::new(Sync::default());
         pub static CROSS_DEVICE: Cell<bool> = const { Cell::new(false) };
         pub static FREE_SPACE: Cell<Option<u64>> = const { Cell::new(None) };
         pub static CHUNK: Cell<Option<usize>> = const { Cell::new(None) };

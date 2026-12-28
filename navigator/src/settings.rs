@@ -545,7 +545,7 @@ section! {
         /// DN's default was off; Navigator's panels have always shown them.
         show_hidden: bool = true, "A new panel shows hidden files (Ctrl+H toggles one)";
         /// DN flushed DOS's disk caches; on POSIX that is an fsync of what was written.
-        flush_buffers: bool = true, "Sync files to disk after copying", honoured = false;
+        flush_buffers: bool = true, "Sync each file to disk as it is copied";
         /// Not DN's: Midnight Commander's Ctrl+O, for whoever prefers it.
         internal_terminal: bool = true,
             "Ctrl+O shows the console inside Navigator; off hands the real terminal to the shell, as mc does";

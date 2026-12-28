@@ -2167,7 +2167,9 @@ fn without_column_titles_no_heading_is_painted() {
         let seen = seen.clone();
         Action::call(move |context| {
             let screen = screen_text(context);
-            seen.lock().unwrap().push(screen.lines().nth(2).unwrap().to_string());
+            seen.lock()
+                .unwrap()
+                .push(screen.lines().nth(2).unwrap().to_string());
         })
     };
     run_app(
