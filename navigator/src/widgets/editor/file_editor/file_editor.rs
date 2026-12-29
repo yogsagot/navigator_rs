@@ -59,8 +59,9 @@ use crate::widgets::editor::commands::{
     LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
     MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock,
     Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch,
-    SwitchBlock, SwitchBrackets, SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart,
-    Undo, UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
+    SwitchBack, SwitchBlock, SwitchBrackets, SwitchIndent, SwitchInsert, SwitchSave, SwitchWrap,
+    TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft, WordRight,
+    movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -533,6 +534,11 @@ pub struct FileEditor {
     pub justify_on_wrap: Reactive<bool>,
     /// `AutoBrackets`: an opening bracket typed with its partner after it.
     pub auto_brackets: Reactive<bool>,
+    /// `AutoIndent`: Enter indents the new line; `BackIndent`: Backspace on a
+    /// line's first character goes back to an indent above.  Seeded from the
+    /// Editor setup, switched for this editor alone from Editor > Options.
+    pub auto_indent: Reactive<bool>,
+    pub back_indent: Reactive<bool>,
     /// The marked stream block, its start before its end, or None: from one
     /// place in the text to another.  It stays when the cursor moves, as
     /// DN's *Persistent blocks* kept it, and follows the edits made around it
@@ -649,6 +655,10 @@ impl FileEditor {
             justify_on_wrap,
             auto_brackets: Reactive::new(settings.editor.auto_brackets.get_untracked())
                 .named("FileEditor.auto_brackets"),
+            auto_indent: Reactive::new(settings.editor.auto_indent.get_untracked())
+                .named("FileEditor.auto_indent"),
+            back_indent: Reactive::new(settings.editor.backspace_unindents.get_untracked())
+                .named("FileEditor.back_indent"),
             path: Reactive::new(None).named("FileEditor.path"),
             revision,
             line,
@@ -2387,36 +2397,86 @@ impl FileEditor {
         }
     }
 
-    /// `MakeEnter`: split the line, and indent the new one as this one is.
+    /// `MakeEnter`.
     ///
-    /// The indent only under the Editor setup's *Auto indent*.
+    /// In overwrite, no split: the cursor to the next line's start, a line
+    /// added past the last.  Inserting, the line is split at the cursor, the
+    /// part kept losing its trailing blanks and the part moved down the line's
+    /// last ones.  With *Autoindent* the moved part's leading blanks give way
+    /// to the indent of the part kept -- of the whole line, if that part is
+    /// blank -- and the cursor goes to it; without, it moves as it is and the
+    /// cursor to its start.  A new line with nothing after its indent is left
+    /// empty, the cursor waiting at the indent, as DN's trimmed it once left.
     fn new_line(&self) {
+        let line = self.line.get_untracked();
+        if self.overwrite.get_untracked() {
+            self.moved();
+            let (count, text_end, newline) = {
+                let buffer = self.buffer.borrow();
+                (
+                    buffer.document.len(),
+                    buffer.document.end(),
+                    buffer.document.newline.text(),
+                )
+            };
+            if line + 1 == count {
+                self.begin(None);
+                self.insert_at(text_end, &newline);
+                self.end();
+            }
+            self.go_column(line as i64 + 1, 0);
+            return;
+        }
         self.begin_replacing(None);
+        // Again: a block replaced has moved the cursor to where it began.
+        let line = self.line.get_untracked();
         let (index, _) = self.index();
         let text = self.current();
-        let at = Pos::new(self.line.get_untracked(), index.min(text.len()));
+        let at = index.min(text.len());
         let blank = |code: &Code| code.is(' ') || code.is('\t');
-        let mut indent: Text = text.iter().copied().take_while(blank).collect();
-        let tail = &text[at.index..];
-        let tail_blank = tail
-            .iter()
-            .all(|code| code.char().is_some_and(char::is_whitespace));
-        let auto_indent = crate::settings::shared().editor.auto_indent.get_untracked();
-        if at.index <= indent.len() || !auto_indent {
-            indent.clear();
+        let space = |code: &Code| code.is(' ');
+        let trimmed = |part: &[Code]| {
+            part.iter()
+                .rposition(|code| !space(code))
+                .map_or(0, |last| last + 1)
+        };
+        let kept = trimmed(&text[..at]);
+        let mut moved = text[at..at + trimmed(&text[at..])].to_vec();
+        let mut indent = Text::new();
+        let mut lead = 0;
+        if self.auto_indent.get_untracked() {
+            lead = moved.iter().take_while(|code| blank(code)).count();
+            moved.drain(..lead);
+            let source: &[Code] = if text[..kept].iter().all(blank) {
+                &text
+            } else {
+                &text[..kept]
+            };
+            indent = source.iter().copied().take_while(blank).collect();
+        }
+        // Right to left, so each edit leaves the places of the next alone.
+        let end = trimmed(&text);
+        let line_end = Pos::new(line, text.len());
+        if end > at {
+            self.delete_range(Pos::new(line, end), line_end);
+        } else {
+            self.delete_range(Pos::new(line, at), line_end);
+        }
+        if lead > 0 {
+            self.delete_range(Pos::new(line, at), Pos::new(line, at + lead));
         }
         let mut inserted = self.buffer.borrow().document.newline.text();
-        if !tail_blank {
+        if !moved.is_empty() {
             inserted.extend(&indent);
         }
-        let end = self.insert_at(at, &inserted);
-        self.go(end);
-        if tail_blank && !indent.is_empty() {
-            // Nothing follows: the new line stays empty and the cursor waits
-            // at the indent, as DN's did, rather than leaving blanks behind.
-            self.col.set(columns::width(&indent, self.tab_size));
-            self.follow();
+        self.insert_at(Pos::new(line, at), &inserted);
+        if kept < at {
+            self.delete_range(Pos::new(line, kept), Pos::new(line, at));
         }
+        self.go_column(
+            line as i64 + 1,
+            columns::width(&indent, self.tab_size) as i64,
+        );
         self.end();
     }
 
@@ -2453,63 +2513,56 @@ impl FileEditor {
         self.end();
     }
 
-    /// *Backspace unindents*: back to the indent of the line above that is
-    /// shallower.
+    /// `MakeBack`'s `BackIndent`: back to the indent of a line above.
     ///
-    /// Only with nothing but blanks before the cursor, and the cursor on a
-    /// character's start rather than inside a tab.  The nearest line above
-    /// with text and an indent narrower than the cursor's column says where
-    /// to go, or column 0 if none does; the blanks between are deleted, and
-    /// spaces make up the width where a tab would overshoot.  Past the end of
-    /// an all-blank line it is the same; past the end of one with text it is
-    /// not this.  The Borland IDEs' option: DN's source was not to hand.
+    /// Only on a line's first character -- blanks before the cursor and none
+    /// under it -- or anywhere on an all-blank line, and not on the first
+    /// line.  The nearest line above with text and a narrower indent says how
+    /// far; the blanks before the cursor become that many spaces, as DN wrote
+    /// them.  No such line, and Backspace is the plain one.  A departure, as
+    /// Python's: a tab counts as indentation by its width, where DN had
+    /// expanded tabs on loading and met only spaces.
     fn unindent(&self) -> bool {
         let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
-        let enabled = crate::settings::shared()
-            .editor
-            .backspace_unindents
-            .get_untracked();
-        if !enabled || col == 0 {
+        if !self.back_indent.get_untracked() || line == 0 {
             return false;
         }
         let blank = |code: &Code| code.is(' ') || code.is('\t');
         let text = self.current();
         let (index, past) = self.index();
-        let index = index.min(text.len());
-        let before = &text[..index];
-        if !before.iter().all(blank) || (past > 0 && !text.iter().all(blank)) {
+        let before = &text[..index.min(text.len())];
+        let blank_line = text.iter().all(blank);
+        if !before.iter().all(blank) {
+            return false;
+        }
+        if !blank_line && (past > 0 || index >= text.len() || blank(&text[index])) {
             return false;
         }
         if past == 0 && columns::column_of(&text, index, self.tab_size) != col {
             return false;
         }
-        let mut target = 0;
+        let mut target = None;
         for above in (0..line).rev() {
             let above = self.line_text(above);
             if !above.iter().all(blank) {
                 let lead = above.iter().take_while(|code| blank(code)).count();
                 let indent = columns::width(&above[..lead], self.tab_size);
                 if indent < col {
-                    target = indent;
+                    target = Some(indent);
                     break;
                 }
             }
         }
-        if columns::width(before, self.tab_size) <= target {
-            // Only blanks past the end of the line: nothing to delete.
-            self.moved();
-            self.go_column(line as i64, target as i64);
-            return true;
-        }
-        let mut keep = 0;
-        while keep < index && columns::width(&before[..keep + 1], self.tab_size) <= target {
-            keep += 1;
-        }
-        let pad = target - columns::width(&before[..keep], self.tab_size);
+        let Some(target) = target else {
+            return false;
+        };
         self.begin(Some(Merge::Back));
-        self.delete_range(Pos::new(line, keep), Pos::new(line, index));
-        if pad > 0 {
-            self.insert_at(Pos::new(line, keep), &vec![Code::of(' '); pad]);
+        let cut = index.min(text.len());
+        if cut > 0 {
+            self.delete_range(Pos::new(line, 0), Pos::new(line, cut));
+        }
+        if target > 0 && !blank_line {
+            self.insert_at(Pos::new(line, 0), &vec![Code::of(' '); target]);
         }
         self.go_column(line as i64, target as i64);
         self.end();
@@ -2518,8 +2571,8 @@ impl FileEditor {
 
     /// `MakeBack`: the character before the cursor, or the line break.
     ///
-    /// In the line's leading blanks, under the Editor setup's *Backspace
-    /// unindents*, [`FileEditor::unindent`] instead; with *Persistent
+    /// On a line's first character, under *Backspace indents*,
+    /// [`FileEditor::unindent`] instead; with *Persistent
     /// blocks* off and a block marked, the block alone.
     fn delete_back(&self) {
         if self.deleting_block() || self.unindent() {
@@ -2742,6 +2795,12 @@ impl FileEditor {
             self.undo();
         } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
+        } else if command.is::<SwitchIndent>() {
+            // `AutoIndent := not AutoIndent`.
+            self.auto_indent.update(|on| !on);
+        } else if command.is::<SwitchBack>() {
+            // `BackIndent := not BackIndent`.
+            self.back_indent.update(|on| !on);
         } else if command.is::<SwitchBrackets>() {
             // `AutoBrackets := not AutoBrackets`.
             self.auto_brackets.update(|on| !on);
@@ -3008,6 +3067,8 @@ impl Widget for FileEditor {
             EventType::of::<SwitchBlock>(),
             EventType::of::<SwitchSave>(),
             EventType::of::<SwitchBrackets>(),
+            EventType::of::<SwitchIndent>(),
+            EventType::of::<SwitchBack>(),
             EventType::of::<SwitchWrap>(),
             EventType::of::<SortBlock>(),
             EventType::of::<BracketPair>(),
@@ -3078,7 +3139,8 @@ impl Widget for FileEditor {
     /// Editor > Options ticks *Vertical blocks* while column blocks are in
     /// force.
     /// Editor > Options ticks *Vertical blocks*, *Auto wrap*, *Justify on
-    /// wrap* and *AutoBrackets* while they are on (`SetM`).
+    /// wrap*, *AutoBrackets*, *Autoindent* and *Backspace indents* while they
+    /// are on (`SetM`).
     fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
         let command = command as &dyn Any;
         if command.is::<SwitchBlock>() {
@@ -3087,6 +3149,10 @@ impl Widget for FileEditor {
             Some(self.autowrap.get())
         } else if command.is::<SwitchBrackets>() {
             Some(self.auto_brackets.get())
+        } else if command.is::<SwitchIndent>() {
+            Some(self.auto_indent.get())
+        } else if command.is::<SwitchBack>() {
+            Some(self.back_indent.get())
         } else if command.is::<SwitchWrap>() {
             Some(self.justify_on_wrap.get())
         } else {

@@ -1,5 +1,5 @@
 use crate::commands::PrintFile;
-use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, SwitchBrackets, SwitchSave, SwitchWrap, FCenter, FJustify, FLeft, FRight, SetMargins, GotoLineNumber, ContSearch, Replace, ReverseSearch, StartSearch, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
+use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, SwitchBack, SwitchIndent, SwitchBrackets, SwitchSave, SwitchWrap, FCenter, FJustify, FLeft, FRight, SetMargins, GotoLineNumber, ContSearch, Replace, ReverseSearch, StartSearch, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -320,11 +320,13 @@ EditWindow(Window):
             text: "~O~ptions"
             MenuItem:
                 text: "~B~ackspace indents"
+                command: SwitchBack
             MenuItem:
                 text: "AutoB~r~ackets"
                 command: SwitchBrackets
             MenuItem:
                 text: "Auto~i~ndent"
+                command: SwitchIndent
             MenuItem:
                 text: "~A~uto wrap"
                 command: SwitchSave

@@ -818,24 +818,19 @@ fn a_blank_line_above_says_nothing_of_the_indent() {
 }
 
 #[test]
-fn unindenting_where_nothing_goes_leaves_the_text_unmodified() {
-    let (_directory, root) = files();
-    fs::write(root.join("text.txt"), "    a\n    \n").unwrap();
-    let mut app = navigator(&root);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut actions = edit_text();
-    actions.push(Action::call(|context| {
-        let editor = editor(&context.tree);
-        editor.line.set(1);
-        editor.col.set(8);
-    }));
-    actions.push(press("backspace"));
-    actions.push(record(&seen, |context| {
-        let editor = editor(&context.tree);
-        (editor.col.get(), editor.modified.get())
-    }));
-    run_app(&mut app, actions).unwrap();
-    assert_eq!(seen.lock().unwrap()[0], (4, false));
+fn unindenting_a_blank_line_empties_it_and_waits_at_the_indent() {
+    // Since Python's `b3c199afa` a blank line's blanks go and the cursor
+    // waits at the indent above, as Enter leaves a new line.
+    let seen = text_editor(
+        b"    a\n        \n",
+        then(vec![
+            vec![press("down")],
+            rights(8),
+            vec![press("backspace")],
+        ]),
+    );
+    assert_eq!(seen.text, b"    a\n\n");
+    assert_eq!(seen.cursor, (1, 4));
 }
 
 #[test]
@@ -5602,4 +5597,178 @@ fn a_brace_is_paired_too() {
     let mut keys = vec![press("end")];
     keys.extend(typed("{"));
     assert_eq!(text_editor(b"f\n", keys).text, b"f{}\n");
+}
+
+// -- DN's MakeEnter and MakeBack: the rest of autoindent --------------------------------------------
+
+/// Keys putting the cursor on `line`, `col` from the top-left.
+fn at(line: usize, col: usize) -> Vec<Action> {
+    let mut keys: Vec<Action> = (0..line).map(|_| press("down")).collect();
+    keys.extend(rights(col));
+    keys
+}
+
+/// `at` then `keys`.
+fn at_then(line: usize, col: usize, keys: &[&str]) -> Vec<Action> {
+    let mut all = at(line, col);
+    all.extend(keys.iter().map(|key| press(key)));
+    all
+}
+
+#[test]
+fn enter_inside_the_indent_gives_the_whole_lines_indent() {
+    let seen = text_editor(b"    foo\n", at_then(0, 2, &["enter"]));
+    assert_eq!(seen.text, b"\n    foo\n");
+    assert_eq!(seen.cursor, (1, 4));
+}
+
+#[test]
+fn enter_drops_the_moved_parts_blanks_and_the_lines_trailing_ones() {
+    let seen = text_editor(b"    a   b   \n", at_then(0, 5, &["enter"]));
+    assert_eq!(seen.text, b"    a\n    b\n");
+    assert_eq!(seen.cursor, (1, 4));
+}
+
+#[test]
+fn without_autoindent_the_moved_part_keeps_its_blanks_and_the_cursor_starts_the_line() {
+    crate::settings::shared().editor.auto_indent.set(false);
+    let seen = text_editor(b"  a  b\n", at_then(0, 3, &["enter"]));
+    assert_eq!(seen.text, b"  a\n  b\n");
+    assert_eq!(seen.cursor, (1, 0));
+}
+
+#[test]
+fn enter_in_overwrite_goes_to_the_next_line_and_adds_one_at_the_end() {
+    let seen = text_editor(
+        b"ab\ncd",
+        vec![press("insert"), press("right"), press("enter")],
+    );
+    assert_eq!(seen.text, b"ab\ncd");
+    assert_eq!(seen.cursor, (1, 0));
+    let seen = text_editor(
+        b"ab\ncd",
+        vec![press("insert"), press("down"), press("enter")],
+    );
+    assert_eq!(seen.text, b"ab\ncd\n");
+    assert_eq!(seen.cursor, (2, 0));
+}
+
+#[test]
+fn backspace_mid_indent_deletes_one_blank() {
+    let seen = text_editor(b"a\n    b\n", at_then(1, 2, &["backspace"]));
+    assert_eq!(seen.text, b"a\n   b\n");
+    assert_eq!(seen.cursor.1, 1);
+}
+
+#[test]
+fn backspace_with_no_shallower_line_above_or_on_the_first_line_is_plain() {
+    let seen = text_editor(b"    a\n    b\n", at_then(1, 4, &["backspace"]));
+    assert_eq!(seen.text, b"    a\n   b\n");
+    let seen = text_editor(b"    a\n", at_then(0, 4, &["backspace"]));
+    assert_eq!(seen.text, b"   a\n");
+}
+
+#[test]
+fn the_indent_backspace_leaves_is_written_in_spaces() {
+    let seen = text_editor(
+        b"  x\n\t\tb\n",
+        vec![
+            press("down"),
+            press("end"),
+            press("home"),
+            press("right"),
+            press("right"),
+            press("backspace"),
+        ],
+    );
+    assert_eq!(seen.text, b"  x\n  b\n");
+    assert_eq!(seen.cursor.1, 2);
+}
+
+#[test]
+fn autoindent_and_backspace_indents_switch_and_are_ticked() {
+    use crate::widgets::editor::commands::{SwitchBack, SwitchIndent};
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"x\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    type Ticks = Arc<Mutex<Vec<(Option<bool>, Option<bool>)>>>;
+    let seen: Ticks = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Ticks| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            let editor = tree.get::<FileEditor>(id).unwrap();
+            (
+                editor.checks(id, tree, &SwitchIndent),
+                editor.checks(id, tree, &SwitchBack),
+            )
+        })
+    };
+    let mut actions = edit_text();
+    actions.push(look(&seen));
+    actions.extend([
+        run_command(SwitchIndent),
+        pause(),
+        run_command(SwitchBack),
+        pause(),
+    ]);
+    actions.push(look(&seen));
+    // Beyond Python's: a second switch turns them on again.
+    actions.extend([
+        run_command(SwitchIndent),
+        pause(),
+        run_command(SwitchBack),
+        pause(),
+    ]);
+    actions.push(look(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (Some(true), Some(true)),
+            (Some(false), Some(false)),
+            (Some(true), Some(true))
+        ]
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn enter_keeps_a_tab_before_the_cursor() {
+    // Only trailing spaces go, as DN's `DelSpaces`; a tab stays.
+    let seen = text_editor(b"a\tb\n", at_then(0, 2, &["enter"]));
+    assert_eq!(seen.text, b"a\t\nb\n");
+}
+
+#[test]
+fn a_moved_part_of_a_tab_alone_leaves_the_new_line_empty() {
+    let seen = text_editor(b"    a\t\n", at_then(0, 5, &["enter"]));
+    assert_eq!(seen.text, b"    a\n\n");
+    assert_eq!(seen.cursor, (1, 4));
+}
+
+#[test]
+fn enter_at_an_indented_line_s_end_waits_at_the_indent() {
+    let seen = text_editor(b"    a\n", at_then(0, 5, &["enter"]));
+    assert_eq!(seen.text, b"    a\n\n");
+    assert_eq!(seen.cursor, (1, 4));
+}
+
+#[test]
+fn backspace_inside_a_tab_of_a_blank_line_is_the_plain_one() {
+    // Inside the first tab: the plain Backspace takes it, where the indent's
+    // would have gone back to column 0 and deleted nothing.
+    let keys = vec![
+        Action::call(|context| {
+            let editor = editor(&context.tree);
+            editor.line.set(1);
+            editor.col.set(2);
+        }),
+        press("backspace"),
+    ];
+    let seen = text_editor(b"a\n\t\t\n", keys);
+    assert_eq!(seen.text, b"a\n\t\n");
 }

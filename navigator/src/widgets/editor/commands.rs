@@ -185,6 +185,10 @@ commands! {
     /// `cmFCenter`: Alt+C, ^B^C -- the block one paragraph, centred between
     /// the margins.
     FCenter => "Center";
+    /// `cmSwitchIndent`: Editor > Options > *Autoindent* (`AutoIndent`).
+    SwitchIndent => "Autoindent";
+    /// `cmSwitchBack`: Editor > Options > *Backspace indents* (`BackIndent`).
+    SwitchBack => "Backspace indents";
     /// `cmSwitchBrackets`: Editor > Options > *AutoBrackets* -- `(`, `{` and
     /// `[` typed with their closing partner (`AutoBrackets`).
     SwitchBrackets => "AutoBrackets";

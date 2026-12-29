@@ -1910,6 +1910,24 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   it off. Equivalent mutant left: the `past > 0` half of the test (a cursor past the end has the line's length as
   its index). The pty driver's `autobrackets` mode pairs, stays single before a word and switches it off from the
   menu.
+- Indents (Python's `b3c199afa`): **Enter and Backspace are DN's `MakeEnter` and `MakeBack`**, and Editor >
+  Options > *Autoindent* and *Backspace indents* switch them per editor (nav's `SwitchIndent`, `SwitchBack`;
+  `FileEditor::auto_indent`/`back_indent`, `Reactive<bool>` seeded from `auto_indent` and `backspace_unindents`,
+  handled and ticked by the editor). `new_line`: in overwrite no split -- the cursor to the next line's start, a
+  line added past the last; inserting, the kept part loses its trailing spaces and the moved part the line's last
+  ones (spaces only, a tab stays); with *Autoindent* the moved part's leading blanks give way to the kept part's
+  indent (the whole line's, if that part is blank) and the cursor goes there, without it the part moves as it is
+  and the cursor to column 0; a new line with nothing after its indent stays empty. `unindent`: only on a line's
+  first character or anywhere on an all-blank line, never inside a tab or on the first line; the nearest line
+  above with text and a narrower indent says how far, the blanks before the cursor becoming that many spaces (a
+  blank line emptied, the cursor waiting there); no such line, the plain Backspace. So the earlier
+  `unindenting_where_nothing_goes_leaves_the_text_unmodified` became `unindenting_a_blank_line_empties_it_..`.
+  Tests beyond Python's (mutations showed them uncaught): a tab kept before the cursor, a moved part of a tab
+  alone, the indented line's end, Backspace inside a blank line's tab, a second switch. Equivalent mutants left:
+  `unindent`'s `line == 0` (no line above gives no target), the `past > 0` half (past the end is `index >= len`),
+  `target > 0` (no spaces to insert), and the moved part's own trim (it is asked only whether it is empty, and
+  the indent's drain empties an all-blank one). The pty driver's `indents` mode splits, indents, unindents and
+  overwrites in a new file, ticks both in the menu and turns *Autoindent* off.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1921,7 +1939,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9182bb0e0` "Autobrackets". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `b3c199afa` "Indents". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1932,7 +1950,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `b3c199afa` "Indents". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `16295d2c5` "Right-click handling fix". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
