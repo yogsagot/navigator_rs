@@ -333,6 +333,49 @@ fn a_press_on_a_background_window_raises_it_and_still_reaches_the_child() {
     assert!(!of(&app, front).active.get());
 }
 
+/// A press or release of `button` at `x`, `y`.
+fn button_mouse(x: i32, y: i32, action: MouseAction, button: MouseButton) -> Event {
+    let Event::MouseClick(event) = mouse(x, y, action) else {
+        unreachable!()
+    };
+    Event::MouseClick(MouseClickEvent { button, ..event })
+}
+
+#[test]
+fn a_click_nothing_claims_does_not_fall_through_to_the_window_behind() {
+    let (mut app, desktop) = desk();
+    open_bare(&mut app, desktop, at(0, 0, 30, 10));
+    let front = open_bare(&mut app, desktop, at(0, 0, 30, 10));
+    // Nothing in either window takes a right click; it used to reach `back`
+    // and raise it, so each right click swapped the two.
+    for _ in 0..2 {
+        handle(
+            &mut app,
+            [
+                button_mouse(5, 6, MouseAction::Press, MouseButton::Right),
+                button_mouse(5, 6, MouseAction::Release, MouseButton::Right),
+            ],
+        );
+        assert_eq!(active_window(&app, desktop), Some(front));
+    }
+}
+
+/// Beyond Python's (a mutation showed it uncaught): a double click is claimed
+/// too, so one on the front window's body does not zoom the window whose
+/// title lies under it.
+#[test]
+fn a_double_click_nothing_claims_does_not_fall_through_either() {
+    let (mut app, desktop) = desk();
+    let back = open_bare(&mut app, desktop, at(0, 2, 30, 10));
+    open_bare(&mut app, desktop, at(0, 0, 30, 10));
+    // Desktop row 2, screen row 3: `back`'s title, under `front`'s body.
+    handle(
+        &mut app,
+        [press(5, 3), release(5, 3), press(5, 3), release(5, 3)],
+    );
+    assert!(!app.context.tree.get::<Window>(back).unwrap().zoomed.get());
+}
+
 #[test]
 fn activation_hands_back_the_focus_a_window_had() {
     let (mut app, desktop) = desk();

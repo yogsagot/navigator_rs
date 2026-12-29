@@ -921,7 +921,13 @@ impl Widget for Window {
         handled(event.button == MouseButton::Left && self.title_double_click(id, tree, event))
     }
 
-    /// A drag in progress -- delivered here by the capture, not by position.
+    /// A drag in progress -- delivered here by the capture, not by position
+    /// -- else whatever the window's children left.
+    ///
+    /// **Always claimed**: a window is opaque, as a Turbo Vision one was, so
+    /// an action nothing inside it wants -- a right click, say -- stops here
+    /// rather than falling through to the window underneath, which would
+    /// raise that one on any press and so swap the two on every click.
     fn on_mouse_click<'a>(
         &'a mut self,
         _id: WidgetId,
@@ -929,7 +935,7 @@ impl Widget for Window {
         event: &'a MouseClickEvent,
     ) -> Handled<'a> {
         let Some((kind, dx, dy)) = self.drag else {
-            return handled(false);
+            return handled(true);
         };
         match event.action {
             MouseAction::Release => self.drag = None,
@@ -955,7 +961,9 @@ impl Widget for Window {
         tree: &'a mut Tree,
         event: &'a DoubleClickEvent,
     ) -> Handled<'a> {
-        handled(self.title_double_click(id, tree, event))
+        // Claimed whatever the title says, as a press is (`on_mouse_click`).
+        self.title_double_click(id, tree, event);
+        handled(true)
     }
 
     fn on_key<'a>(
