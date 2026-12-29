@@ -712,7 +712,7 @@ section! {
         create_backup: bool = false, "Create backup files", honoured = false;
         backspace_unindents: bool = true,
             "Backspace in the leading blanks goes back to the indent of a line above";
-        auto_brackets: bool = false, "Close brackets as they are typed", honoured = false;
+        auto_brackets: bool = false, "A new editor types ( { [ with their partner after them";
         auto_indent: bool = true, "Enter indents the new line as the one above";
         autowrap: bool = false, "A new editor wraps a line typed past the right margin";
         justify_on_wrap: bool = false, "A new editor widens the line a wrap leaves to the margin";

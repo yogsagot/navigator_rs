@@ -185,6 +185,9 @@ commands! {
     /// `cmFCenter`: Alt+C, ^B^C -- the block one paragraph, centred between
     /// the margins.
     FCenter => "Center";
+    /// `cmSwitchBrackets`: Editor > Options > *AutoBrackets* -- `(`, `{` and
+    /// `[` typed with their closing partner (`AutoBrackets`).
+    SwitchBrackets => "AutoBrackets";
     /// `cmSwitchSave`: Editor > Options > *Auto wrap* -- DN's name for the
     /// switch that wraps a line typed past the right margin (`AutoWrap`).
     SwitchSave => "Auto wrap";

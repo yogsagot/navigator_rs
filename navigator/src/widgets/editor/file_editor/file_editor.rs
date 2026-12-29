@@ -59,8 +59,8 @@ use crate::widgets::editor::commands::{
     LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
     MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock,
     Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch,
-    SwitchBlock, SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo,
-    UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
+    SwitchBlock, SwitchBrackets, SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart,
+    Undo, UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -531,6 +531,8 @@ pub struct FileEditor {
     /// setup, switched for this editor alone from Editor > Options.
     pub autowrap: Reactive<bool>,
     pub justify_on_wrap: Reactive<bool>,
+    /// `AutoBrackets`: an opening bracket typed with its partner after it.
+    pub auto_brackets: Reactive<bool>,
     /// The marked stream block, its start before its end, or None: from one
     /// place in the text to another.  It stays when the cursor moves, as
     /// DN's *Persistent blocks* kept it, and follows the edits made around it
@@ -645,6 +647,8 @@ impl FileEditor {
             margins,
             autowrap,
             justify_on_wrap,
+            auto_brackets: Reactive::new(settings.editor.auto_brackets.get_untracked())
+                .named("FileEditor.auto_brackets"),
             path: Reactive::new(None).named("FileEditor.path"),
             revision,
             line,
@@ -2246,19 +2250,45 @@ impl FileEditor {
     /// `LastX >= RightSide`.
     pub fn type_text(&self, typed: &[Code]) {
         let column = self.col.get_untracked();
+        let pair = self.closing_pair(typed);
         self.begin_replacing(Some(Merge::Type));
         let at = self.pad();
         if self.overwrite.get_untracked() {
             let stop = self.current().len().min(at.index + typed.len());
             self.delete_range(at, Pos::new(at.line, stop));
         }
-        let end = self.insert_at(at, typed);
-        self.go(end);
+        let end = self.insert_at(at, pair.as_deref().unwrap_or(typed));
+        self.go(if pair.is_some() {
+            Pos::new(at.line, at.index + 1)
+        } else {
+            end
+        });
         self.end();
         let right = self.margins.get().1;
         if self.autowrap.get_untracked() && i64::try_from(column).unwrap_or(i64::MAX) >= right {
             self.wrap();
         }
+    }
+
+    /// The pair *AutoBrackets* types for `typed`, or None: `InputChar`'s
+    /// three pairs.
+    ///
+    /// Only in insert mode -- overwrite put the character alone -- and only at
+    /// the line's end or before a blank (`LastX >= WL` or a `' '` there), so a
+    /// bracket typed in front of a word stays single.
+    fn closing_pair(&self, typed: &[Code]) -> Option<Text> {
+        if !self.auto_brackets.get_untracked() || self.overwrite.get_untracked() {
+            return None;
+        }
+        let pair = match typed {
+            [one] if one.is('(') => "()",
+            [one] if one.is('{') => "{}",
+            [one] if one.is('[') => "[]",
+            _ => return None,
+        };
+        let (index, past) = self.index();
+        let line = self.current();
+        (past > 0 || index >= line.len() || line[index].is(' ')).then(|| text(pair))
     }
 
     /// `SplitString`: the cursor's line split at the margin, an undo step of
@@ -2712,6 +2742,9 @@ impl FileEditor {
             self.undo();
         } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
+        } else if command.is::<SwitchBrackets>() {
+            // `AutoBrackets := not AutoBrackets`.
+            self.auto_brackets.update(|on| !on);
         } else if command.is::<SwitchSave>() {
             // `AutoWrap := not AutoWrap`.
             self.autowrap.update(|on| !on);
@@ -2974,6 +3007,7 @@ impl Widget for FileEditor {
             EventType::of::<Clear>(),
             EventType::of::<SwitchBlock>(),
             EventType::of::<SwitchSave>(),
+            EventType::of::<SwitchBrackets>(),
             EventType::of::<SwitchWrap>(),
             EventType::of::<SortBlock>(),
             EventType::of::<BracketPair>(),
@@ -3043,14 +3077,16 @@ impl Widget for FileEditor {
 
     /// Editor > Options ticks *Vertical blocks* while column blocks are in
     /// force.
-    /// Editor > Options ticks *Vertical blocks*, *Auto wrap* and *Justify on
-    /// wrap* while they are on (`SetM`).
+    /// Editor > Options ticks *Vertical blocks*, *Auto wrap*, *Justify on
+    /// wrap* and *AutoBrackets* while they are on (`SetM`).
     fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
         let command = command as &dyn Any;
         if command.is::<SwitchBlock>() {
             Some(self.vertical_blocks.get())
         } else if command.is::<SwitchSave>() {
             Some(self.autowrap.get())
+        } else if command.is::<SwitchBrackets>() {
+            Some(self.auto_brackets.get())
         } else if command.is::<SwitchWrap>() {
             Some(self.justify_on_wrap.get())
         } else {

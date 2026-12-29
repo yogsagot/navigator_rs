@@ -5516,3 +5516,90 @@ fn a_wrap_can_leave_the_cursor_on_its_line() {
     );
     assert_eq!(seen.cursor.0, 0);
 }
+
+// -- AutoBrackets ---------------------------------------------------------------------------------
+
+fn auto_brackets() {
+    crate::settings::shared().editor.auto_brackets.set(true);
+}
+
+#[test]
+fn auto_brackets_types_the_pair_with_the_cursor_between() {
+    auto_brackets();
+    let mut keys = vec![press("end")];
+    keys.extend(typed("("));
+    keys.extend(typed("x"));
+    assert_eq!(text_editor(b"f\n", keys).text, b"f(x)\n");
+    let mut keys = vec![press("right")];
+    keys.extend(typed("["));
+    keys.extend(typed("{"));
+    // Before a blank, a pair; then before its own "]", which is no blank, "{"
+    // alone -- DN's rule.
+    assert_eq!(text_editor(b"a b\n", keys).text, b"a[{] b\n");
+}
+
+#[test]
+fn before_a_word_or_in_overwrite_the_bracket_stays_single() {
+    auto_brackets();
+    assert_eq!(text_editor(b"word\n", typed("(")).text, b"(word\n");
+    let mut keys = vec![press("insert")];
+    keys.extend(typed("("));
+    assert_eq!(text_editor(b"ab\n", keys).text, b"(b\n");
+}
+
+#[test]
+fn without_auto_brackets_nothing_is_added() {
+    let mut keys = vec![press("end")];
+    keys.extend(typed("("));
+    assert_eq!(text_editor(b"f\n", keys).text, b"f(\n");
+}
+
+#[test]
+fn auto_brackets_switches_and_is_ticked() {
+    use crate::widgets::editor::commands::SwitchBrackets;
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"x\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<Option<bool>>>>| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            tree.get::<FileEditor>(id)
+                .unwrap()
+                .checks(id, tree, &SwitchBrackets)
+        })
+    };
+    let mut actions = edit_text();
+    actions.push(look(&seen));
+    actions.extend([run_command(SwitchBrackets), pause()]);
+    actions.push(look(&seen));
+    // Beyond Python's: a second switch turns it off again.
+    actions.extend([run_command(SwitchBrackets), pause()]);
+    actions.push(look(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Some(false), Some(true), Some(false)]
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn overwrite_at_a_line_s_end_types_the_bracket_alone() {
+    auto_brackets();
+    let mut keys = vec![press("end"), press("insert")];
+    keys.extend(typed("("));
+    assert_eq!(text_editor(b"ab\n", keys).text, b"ab(\n");
+}
+
+#[test]
+fn a_brace_is_paired_too() {
+    auto_brackets();
+    let mut keys = vec![press("end")];
+    keys.extend(typed("{"));
+    assert_eq!(text_editor(b"f\n", keys).text, b"f{}\n");
+}
