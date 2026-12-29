@@ -24,7 +24,7 @@ use navkit::{
     AppContext, Application, Frame, Hooks, MouseButton, MouseClickEvent, Tree, Waker, WidgetId,
 };
 
-use crate::commands::{Help, Quit, ToggleConsole};
+use crate::commands::{AsciiTable, Help, Quit, ToggleConsole};
 use crate::file_history::remember_windows;
 use crate::scheme::{DEFAULT_THEME, load_scheme, theme_names};
 use crate::settings::{Settings, config_path, database_path};
@@ -226,6 +226,9 @@ impl Hooks for Navigator {
             ("ctrl+f2", binding(HideRight)),
             ("f1", binding(Help)),
             ("f10", binding(OpenMenu)),
+            // Utilities > *Character table*, DN's `kbCtrlB`.  An editor's
+            // ^B^V chord keeps Ctrl+B for itself, as DN's editor table did.
+            ("ctrl+b", binding(AsciiTable)),
             ("alt+x", binding(Quit { desktop: true })),
             ("enter", binding(ExecuteCommandLine)),
             ("home", binding(CommandLineHome)),

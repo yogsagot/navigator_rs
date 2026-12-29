@@ -8,6 +8,9 @@
 //! the BIOS (`BMarking`); a key table says it with a second binding.
 
 use navkit::commands::Command;
+// Shared with the shell, which answers it too; named here as well for the
+// key table and the menu that bind it.
+pub use crate::commands::AsciiTable;
 use navkit::events::CustomEvent;
 
 use crate::commands::commands;
@@ -164,11 +167,6 @@ commands! {
     /// or a click on the info line's line and column -- the cursor to a line
     /// asked for.
     GotoLineNumber => "Go to line";
-    /// `cmASCIITable`: Ctrl+P, Editor > Misc > *Character table*, or a
-    /// click on the info line's character code (`cmSpecChar`, which DN
-    /// answered the same way) -- *ASCII Chart*, and the character picked
-    /// typed at the cursor.
-    AsciiTable => "Character table";
     /// `cmMarkWord`: ^K^T -- the word at the cursor, marked.
     MarkWord => "Mark word";
     /// `cmMarkLine`: ^K^L -- the cursor's line, marked.

@@ -1,6 +1,6 @@
 use crate::widgets::shell::commands::{About, EditHistory, EditorDefaults, FileManagerDefaults, FileManagerSetup, InterfaceSetup, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup, ViewHistory};
 use crate::widgets::manager::commands::{Calculator, ChangeAttributes, ChangeLeft, ChangeRight, Copy, Delete, DeleteSingle, Edit, EditNamed, MakeDirectory, MakeLink, RenameMove, UserMenu, View, ViewAsHex, ViewAsText, HideInactive, HideLeft, HideRight};
-use crate::commands::{Quit, ToggleConsole};
+use crate::commands::{AsciiTable, Quit, ToggleConsole};
 use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_item::MenuItem;
@@ -186,6 +186,7 @@ MainMenu(MenuBar):
             key: "Ctrl-F6"
         MenuItem:
             text: "Character ta~b~le"
+            command: AsciiTable
             key: "Ctrl-B"
         MenuLine:
         MenuItem:

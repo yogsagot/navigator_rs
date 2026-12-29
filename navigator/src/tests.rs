@@ -4525,6 +4525,8 @@ fn the_application_keeps_only_what_is_global() {
             // File Edit History and File View History: Utilities, nobody's panel's.
             "alt+pageup",
             "alt+pagedown",
+            // Utilities > Character table, for the command line.
+            "ctrl+b",
             // The command line's, while it has text; the panel's otherwise.
             "enter",
             "home",

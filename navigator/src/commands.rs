@@ -38,6 +38,11 @@ commands! {
     /// has it -- the editor's F8 prints its text, the file manager's Ctrl+F9
     /// the file under the cursor.
     PrintFile => "Print";
+    /// `cmASCIITable`: *ASCII Chart*, and the character picked typed where
+    /// the keyboard is -- Ctrl+B and Utilities > *Character table* for the
+    /// command line, Ctrl+P (and the info line's code, `cmSpecChar`) in the
+    /// editor, which answers it nearer the keyboard.
+    AsciiTable => "Character table";
     /// Ctrl+O: put the windows away to show the console, or bring them back.
     ToggleConsole => "";
 }

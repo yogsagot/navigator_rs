@@ -25,6 +25,7 @@ use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
+use crate::commands::AsciiTable;
 use crate::file_history::{open_editor, open_viewer};
 use crate::models::file_record::history_limit;
 use crate::scheme::default_scheme;
@@ -45,6 +46,8 @@ use crate::widgets::setup::fm_setup_dialog::FMSetupDialog;
 use crate::widgets::setup::interface_dialog::InterfaceDialog;
 use crate::widgets::setup::startup_dialog::StartupDialog;
 use crate::widgets::setup::system_setup_dialog::SystemSetupDialog;
+use crate::widgets::shell::ascii_chart::AsciiChart;
+use crate::widgets::shell::char_table::char_table::glyph;
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::command_line::command_line::HISTORY_ID;
 use crate::widgets::shell::commands::{
@@ -1430,6 +1433,7 @@ impl Widget for Shell {
             EventType::of::<HideLeft>(),
             EventType::of::<HideRight>(),
             EventType::of::<About>(),
+            EventType::of::<AsciiTable>(),
             EventType::of::<ViewHistory>(),
             EventType::of::<EditHistory>(),
             EventType::of::<SystemSetup>(),
@@ -1462,6 +1466,13 @@ impl Widget for Shell {
             return false;
         }
         let command = command as &dyn std::any::Any;
+        if command.is::<AsciiTable>() {
+            // `ouiHideCmdline`: a hidden line takes no character either.
+            return !crate::settings::shared()
+                .interface
+                .hide_command_line
+                .get_untracked();
+        }
         let line_keys = command.is::<ExecuteCommandLine>()
             || command.is::<CommandLineHome>()
             || command.is::<CommandLineEnd>()
@@ -1619,6 +1630,13 @@ impl Widget for Shell {
                         Dialog::execute(&waker, |tree| AboutDialog::insert(tree, Frame::default()))
                             .await;
                 });
+            }
+            return handled(true);
+        }
+        if event.downcast_ref::<AsciiTable>().is_some() {
+            // Ctrl+B, Utilities > *Character table*: DN's `ASCIITable`.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(ascii_table(waker, self.command_line));
             }
             return handled(true);
         }
@@ -1801,4 +1819,23 @@ fn escape(text: &str) -> String {
         escaped.push(c);
     }
     escaped
+}
+
+/// *ASCII Chart*, then the character picked on the command line `line`.
+///
+/// DN put it back as a key press (`PutEvent`), which reached the command line
+/// wherever the panels had the keyboard; here it goes into the line directly.
+/// Code 0 is no key, and nothing.  The character is the one the chart shows
+/// (`│` for 179), the line being Unicode.
+async fn ascii_table(waker: navkit::application::Waker, line: WidgetId) {
+    let answer = Dialog::execute(&waker, |tree| AsciiChart::insert(tree, Frame::default())).await;
+    let code = answer.ok().and_then(|answer| answer.get::<u8>().copied());
+    let Some(code) = code.filter(|&code| code != 0) else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<CommandLine>(line) {
+            found.type_text(&glyph(code).to_string());
+        }
+    });
 }
