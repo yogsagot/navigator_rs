@@ -1,5 +1,5 @@
 use crate::commands::PrintFile;
-use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, GotoLineNumber, LoadText, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
+use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, GotoLineNumber, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -30,6 +30,7 @@ EditWindow(Window):
         f2: SaveText
         f3: LoadText
         shift+f2: SaveTextAs
+        ctrl+f2: SaveAll
         #: `StatusDef hcEditor`'s `:~F8~ Print Block`.
         #: `~F8~ Print`: the text the editor holds.
         f8: PrintFile
@@ -113,6 +114,7 @@ EditWindow(Window):
                 key: "Shift-F2"
             MenuItem:
                 text: "Save a~l~l..."
+                command: SaveAll
                 key: "Ctrl-F2"
             MenuLine:
             MenuItem:

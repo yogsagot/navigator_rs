@@ -38,7 +38,8 @@ use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
 use crate::widgets::editor::commands::{
-    AsciiTable, BlockRead, BlockWrite, GotoLineNumber, LoadText, PrintBlock, SaveText, SaveTextAs,
+    AsciiTable, BlockRead, BlockWrite, GotoLineNumber, LoadText, PrintBlock, SaveAll, SaveText,
+    SaveTextAs,
 };
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
@@ -599,6 +600,36 @@ async fn print_lines(waker: &Waker, lines: Vec<crate::editor::document::Text>) {
     }
 }
 
+// -- Ctrl+F2 -------------------------------------------------------------------
+
+/// `cmSaveAll`: `GlobalMessage(evCommand, cmSaveText)`, every editor saving.
+///
+/// `editors` are every editor window's on the desktop, the window the command
+/// came from first and the rest front to back, each saving as F2 does and
+/// saying why if it cannot -- the others go on.  A departure: only a text that
+/// has changed is written, where DN's `SaveFile` rewrote every one, unchanged
+/// or not, and moved each file's time for nothing.
+pub async fn save_all(waker: Waker, editors: Vec<WidgetId>) {
+    for editor in editors {
+        let modified = waker
+            .ask(move |context| {
+                Some(
+                    context
+                        .tree
+                        .get::<FileEditor>(editor)?
+                        .modified
+                        .get_untracked(),
+                )
+            })
+            .await
+            .flatten()
+            .unwrap_or(false);
+        if modified {
+            save(waker.clone(), editor).await;
+        }
+    }
+}
+
 // -- F3 and Shift+F2 -----------------------------------------------------------
 
 /// The file's name for the *was modified* question: `Untitled` without one.
@@ -875,6 +906,7 @@ impl Widget for EditWindow {
     fn handles(&self) -> Vec<EventType> {
         vec![
             EventType::of::<SaveText>(),
+            EventType::of::<SaveAll>(),
             EventType::of::<LoadText>(),
             EventType::of::<SaveTextAs>(),
             EventType::of::<BlockRead>(),
@@ -908,6 +940,25 @@ impl Widget for EditWindow {
         if event.is::<SaveText>() {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(save(waker, self.editor));
+            }
+            return handled(true);
+        }
+        // Ctrl+F2: the editors are listed now, while this window is the one
+        // lifted out (its own editor is named here, the rest found).
+        if event.is::<SaveAll>() {
+            if let Some(waker) = tree.waker() {
+                let mut editors = vec![self.editor];
+                if let Some(desktop) = tree.parent(id) {
+                    editors.extend(
+                        navml::widgets::desktop::Desktop::windows(tree, desktop)
+                            .into_iter()
+                            .rev()
+                            .filter(|&window| window != id)
+                            .filter_map(|window| tree.get::<EditWindow>(window))
+                            .map(|window| window.editor),
+                    );
+                }
+                let _ = tree.spawn(save_all(waker, editors));
             }
             return handled(true);
         }

@@ -4360,3 +4360,126 @@ fn a_file_left_by_f3_comes_back_where_it_was_left() {
     run_app(&mut app, all).unwrap();
     assert_eq!(*seen.lock().unwrap(), [(4, true)]);
 }
+
+// -- Ctrl+F2: save all ------------------------------------------------------------------------------
+
+/// Opens an editor on `root/name` on the shell's desktop.
+fn open_editor_on(root: &Path, name: &str) -> Action {
+    let path = root.join(name);
+    Action::call(move |context| {
+        let desktop = shell_in(&context.tree).desktop;
+        crate::file_history::open_editor(&mut context.tree, desktop, &path, false).unwrap();
+    })
+}
+
+#[test]
+fn ctrl_f2_saves_every_changed_editor_and_leaves_the_rest() {
+    let (_directory, root) = files();
+    fs::write(root.join("one.txt"), b"one\n").unwrap();
+    fs::write(root.join("two.txt"), b"two\n").unwrap();
+    fs::write(root.join("three.txt"), b"three\n").unwrap();
+    let stamp = fs::metadata(root.join("three.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    crate::settings::shared()
+        .interface
+        .store_editor_position
+        .set(false);
+    let mut app = navigator(&root);
+    let mut actions = vec![open_editor_on(&root, "one.txt"), pause()];
+    actions.extend(typed("1"));
+    actions.extend([open_editor_on(&root, "two.txt"), pause()]);
+    actions.extend(typed("2"));
+    actions.extend([open_editor_on(&root, "three.txt"), pause()]);
+    actions.extend([with("f2", true, false), pause(), pause()]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(fs::read(root.join("one.txt")).unwrap(), b"1one\n");
+    assert_eq!(fs::read(root.join("two.txt")).unwrap(), b"2two\n");
+    // Unchanged, not rewritten.
+    let now = fs::metadata(root.join("three.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(now, stamp);
+}
+
+#[test]
+fn ctrl_f2_in_an_editor_is_not_hide_right() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"abc\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(typed("x"));
+    actions.extend([with("f2", true, false), pause()]);
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let manager = shell_in(tree).manager;
+        tree.get::<crate::widgets::Manager>(manager)
+            .unwrap()
+            .hidden_side
+            .get_untracked()
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [None]);
+    assert_eq!(fs::read(root.join("text.txt")).unwrap(), b"xabc\n");
+}
+
+// Beyond Python's: a mutation showed this uncaught.
+
+#[test]
+fn ctrl_f2_says_each_failure_front_to_back_and_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, root) = files();
+    // Read-only files in read-only directories: no temporary to rename over
+    // them, and no writing in place.
+    for (directory, name) in [("a", "one.txt"), ("b", "two.txt")] {
+        fs::create_dir(root.join(directory)).unwrap();
+        let path = root.join(directory).join(name);
+        fs::write(&path, b"text\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    fs::write(root.join("three.txt"), b"three\n").unwrap();
+    crate::settings::shared()
+        .interface
+        .store_editor_position
+        .set(false);
+    let mut app = navigator(&root);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = vec![open_editor_on(&root, "a/one.txt"), pause()];
+    actions.extend(typed("1"));
+    actions.extend([open_editor_on(&root, "b/two.txt"), pause()]);
+    actions.extend(typed("2"));
+    actions.extend([open_editor_on(&root, "three.txt"), pause()]);
+    actions.extend(typed("3"));
+    actions.extend([with("f2", true, false), pause()]);
+    for _ in 0..2 {
+        actions.push(record(&said, |context| {
+            modal_look(context).map(|(_, prompt)| prompt)
+        }));
+        actions.extend([press("enter"), pause()]);
+    }
+    run_app(&mut app, actions).unwrap();
+    for directory in ["a", "b"] {
+        fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let said = said.lock().unwrap().clone();
+    assert!(
+        said[0]
+            .as_ref()
+            .unwrap()
+            .ends_with("two.txt: Permission denied"),
+        "{said:?}"
+    );
+    assert!(
+        said[1]
+            .as_ref()
+            .unwrap()
+            .ends_with("one.txt: Permission denied"),
+        "{said:?}"
+    );
+    assert_eq!(fs::read(root.join("three.txt")).unwrap(), b"3three\n");
+}

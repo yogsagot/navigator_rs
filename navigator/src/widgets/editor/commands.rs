@@ -199,6 +199,9 @@ commands! {
     /// `cmSaveTextAs`: Shift+F2, Editor > File > *Save as...* -- the text
     /// under a new name.
     SaveTextAs => "Save as";
+    /// `cmSaveAll`: Ctrl+F2, Editor > File > *Save all* -- every editor's
+    /// text saved.
+    SaveAll => "Save all";
     /// `cmSaveText`: F2.
     SaveText => "Save";
 }
