@@ -54,8 +54,9 @@ use crate::widgets::editor::commands::{
     DeleteWordLeft, DeleteWordRight, GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine,
     InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd,
     MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker,
-    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, SwitchBlock, SwitchInsert, TabKey,
-    TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
+    PrintBlock, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, SwitchBlock,
+    SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
+    WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -1398,7 +1399,7 @@ impl FileEditor {
 
     /// The lines the block touches; a stream block ending at a line's start
     /// does not touch that line.
-    fn block_lines(&self) -> std::ops::Range<usize> {
+    fn block_line_range(&self) -> std::ops::Range<usize> {
         if let Some((top, _, bottom, _)) = untracked(|| self.rectangle()) {
             return top..bottom.min(self.line_total() - 1) + 1;
         }
@@ -1426,7 +1427,7 @@ impl FileEditor {
         let block = self.block.get_untracked();
         self.moved();
         self.begin(None);
-        for number in self.block_lines() {
+        for number in self.block_line_range() {
             let text = self.line_text(number);
             let (index, past) = columns::index_at(&text, left, self.tab_size);
             if past == 0 && index < text.len() {
@@ -1450,7 +1451,7 @@ impl FileEditor {
         let tab = self.tab_size;
         self.moved();
         self.begin(None);
-        for number in self.block_lines() {
+        for number in self.block_line_range() {
             let text = self.line_text(number);
             let (index, past) = columns::index_at(&text, left, tab);
             if past > 0 || index >= text.len() || !(text[index].is(' ') || text[index].is('\t')) {
@@ -1471,7 +1472,7 @@ impl FileEditor {
         self.begin(None);
         if let Some((_, left, _, right)) = untracked(|| self.rectangle()) {
             let corners = self.column_block.get_untracked();
-            for number in self.block_lines() {
+            for number in self.block_line_range() {
                 let text = self.line_text(number);
                 let (i, j) = columns::span(&text, left, right, self.tab_size);
                 let new = recased(&text[i..j], change);
@@ -1518,26 +1519,47 @@ impl FileEditor {
     /// Text, not a string, so an undecodable byte is written back as it was
     /// read.
     pub fn block_file_text(&self) -> Text {
-        let divisor = line_divisor();
+        let divisor = line_divisor().text();
+        let mut out = Text::new();
+        for (number, line) in self.block_lines().into_iter().enumerate() {
+            if number > 0 {
+                out.extend(&divisor);
+            }
+            out.extend(line);
+        }
+        out
+    }
+
+    /// The block line by line, DN's `GetSelection`: a stream block's lines
+    /// from its start to its end, a column block's columns of each line,
+    /// unpadded.
+    pub fn block_lines(&self) -> Vec<Text> {
         if let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) {
             let buffer = self.buffer.borrow();
             let lines = &buffer.document.lines;
             let empty = Text::new();
-            let mut out = Text::new();
-            for number in top..=bottom {
-                if number > top {
-                    out.extend(divisor.text());
-                }
-                let text = lines.get(number).unwrap_or(&empty);
-                let (i, j) = columns::span(text, left, right, self.tab_size);
-                out.extend_from_slice(&text[i..j]);
-            }
-            return out;
+            return (top..=bottom)
+                .map(|number| {
+                    let text = lines.get(number).unwrap_or(&empty);
+                    let (i, j) = columns::span(text, left, right, self.tab_size);
+                    text[i..j].to_vec()
+                })
+                .collect();
         }
         let Some((first, last)) = self.block.get_untracked() else {
-            return Text::new();
+            return Vec::new();
         };
-        with_breaks(&self.buffer.borrow().document.text(first, last), divisor)
+        let text = self.buffer.borrow().document.text(first, last);
+        let break_ = Code::of('\n');
+        with_breaks(&text, Ending::LineFeed)
+            .split(|&code| code == break_)
+            .map(<[Code]>::to_vec)
+            .collect()
+    }
+
+    /// Every line of the text as it stands, saved or not: DN's `FileLines`.
+    pub fn text_lines(&self) -> Vec<Text> {
+        self.buffer.borrow().document.lines.clone()
     }
 
     /// ^K R's text at the cursor: DN's `BlockRead`, which turned column
@@ -2459,6 +2481,7 @@ impl Widget for FileEditor {
             "t" => MarkWord,
             "l" => MarkLine,
             "s" => SortBlock,
+            "p" => PrintBlock,
             "r" => BlockRead,
             "w" => BlockWrite,
             // ^K'1' to ^K'9': the digit alone, as DN's table has it.

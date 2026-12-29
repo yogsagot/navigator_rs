@@ -14,6 +14,9 @@ use navkit::commands::Command;
 use navkit::events::CustomEvent;
 
 use crate::commands::commands;
+// Shared with the editor, which answers it too; named here as well for the
+// key table and the menu that bind it.
+pub use crate::commands::PrintFile;
 
 commands! {
     UserMenu => "User";
@@ -99,8 +102,6 @@ commands! {
     FindFile => "Find";
     /// Ctrl+F6, `cmCalculator`.
     Calculator => "Calc";
-    /// Ctrl+F9, `cmPrintFile`.
-    PrintFile => "Print";
     /// Ctrl+L, `cmDiskInfo`.
     DiskInfo => "Info";
     /// Ctrl+Q, `cmQuickView`.

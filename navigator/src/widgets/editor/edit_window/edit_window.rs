@@ -29,13 +29,15 @@ use navml::widgets::dialog::file_dialog::{FileDialog, FileDialogSetup};
 use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
+use crate::commands::PrintFile;
 use crate::editor::document::{decode, encode_into};
 use crate::editor::save::write_file;
 use crate::file_history::{place_window, recorded, window_values};
 use crate::fileerase::writable;
 use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
-use crate::widgets::editor::commands::{BlockRead, BlockWrite, SaveText};
+use crate::printing::Spooler;
+use crate::widgets::editor::commands::{BlockRead, BlockWrite, PrintBlock, SaveText};
 use crate::widgets::editor::file_editor::FileEditor;
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::{Manager, Shell};
@@ -318,10 +320,11 @@ async fn say(waker: &Waker, message: String) {
     .await;
 }
 
-/// A *Warning* box asking `prompt` with `buttons`; `no`, if given, the No
+/// A `title` box asking `prompt` with `buttons`; `no`, if given, the No
 /// button's caption.
 async fn ask(
     waker: &Waker,
+    title: &'static str,
     prompt: String,
     buttons: &'static str,
     no: Option<&'static str>,
@@ -329,7 +332,7 @@ async fn ask(
     Dialog::execute(waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
-        dialog.modal().title.set("Warning".to_string());
+        dialog.modal().title.set(title.to_string());
         dialog.prompt.set(prompt);
         dialog.buttons.set(buttons.to_string());
         if let Some(no) = no {
@@ -377,7 +380,7 @@ pub async fn write_block(waker: Waker, editor: WidgetId) {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let prompt = format!("File {name}\nalready exists.\nOK to overwrite it?");
-        let Some(&replace) = ask(&waker, prompt, "yes-no-cancel", Some("A~p~pend"))
+        let Some(&replace) = ask(&waker, "Warning", prompt, "yes-no-cancel", Some("A~p~pend"))
             .await
             .get::<bool>()
         else {
@@ -386,7 +389,11 @@ pub async fn write_block(waker: Waker, editor: WidgetId) {
         append = !replace;
         if !writable(&path) {
             let prompt = format!("File {name}\nis marked as Read-Only.\nModify it anyway?");
-            if ask(&waker, prompt, "ok-cancel", None).await.get::<bool>() != Some(&true) {
+            if ask(&waker, "Warning", prompt, "ok-cancel", None)
+                .await
+                .get::<bool>()
+                != Some(&true)
+            {
                 return;
             }
             let made_writable = std::fs::metadata(&path).and_then(|metadata| {
@@ -449,6 +456,68 @@ pub async fn read_block(waker: Waker, editor: WidgetId) {
             on.read_block(&decode(&data));
         }
     });
+}
+
+// -- ^K P / Shift+F8 and F8 ---------------------------------------------------
+
+/// `Print(On)` (`EDITOR.PAS`), Shift+F8: the block, as `GetSelection` gave
+/// it; or `Print(Off)`, F8: the whole text as it stands, saved or not --
+/// what the editor holds, `FileLines`, not what is on disk.  A text ending in
+/// a line break has no empty line after it to print.
+pub async fn print(waker: Waker, editor: WidgetId, block: bool) {
+    let Some(lines) = waker
+        .ask(move |context| {
+            let on = context.tree.get::<FileEditor>(editor)?;
+            if block {
+                return Some(on.block_lines());
+            }
+            let mut lines = on.text_lines();
+            if lines.len() > 1 && lines.last().is_some_and(Vec::is_empty) {
+                lines.pop();
+            }
+            Some(lines)
+        })
+        .await
+        .flatten()
+    else {
+        return;
+    };
+    print_lines(&waker, lines).await;
+}
+
+/// `Print`: *Print N lines?* (`dlED_PrintQuery`), then `lines` to the
+/// printer.
+///
+/// The spooler stands for DN's print manager ([`crate::printing`]); a line
+/// ends in LF rather than DN's CR LF, which is what it expects.  A spooler
+/// that refuses -- no printer, no default destination -- says why.
+async fn print_lines(waker: &Waker, lines: Vec<crate::editor::document::Text>) {
+    if lines.is_empty() {
+        return;
+    }
+    let count = lines.len();
+    let plural = if count != 1 { "s" } else { "" };
+    let prompt = format!("Print {count} line{plural}?");
+    if ask(waker, "Confirmation", prompt, "yes-no", None)
+        .await
+        .get::<bool>()
+        != Some(&true)
+    {
+        return;
+    }
+    let mut data = Vec::new();
+    for line in &lines {
+        encode_into(line, &mut data);
+        data.push(b'\n');
+    }
+    let spooler = Spooler::new();
+    let problem = spooler
+        .run_off_loop(move |spooler| spooler.spool(&data))
+        .await
+        .flatten();
+    if let Some(problem) = problem {
+        say(waker, format!("Cannot print: {problem}")).await;
+    }
 }
 
 /// `dlQueryModified`: save, lose, or stay open.  True when the window may
@@ -597,12 +666,15 @@ impl Widget for EditWindow {
             EventType::of::<SaveText>(),
             EventType::of::<BlockRead>(),
             EventType::of::<BlockWrite>(),
+            EventType::of::<PrintBlock>(),
+            EventType::of::<PrintFile>(),
         ]
     }
 
-    /// ^K W waits for a block.
+    /// ^K W and Shift+F8 wait for a block.
     fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
-        if (command as &dyn std::any::Any).is::<BlockWrite>() {
+        let command_any = command as &dyn std::any::Any;
+        if command_any.is::<BlockWrite>() || command_any.is::<PrintBlock>() {
             return tree
                 .get::<FileEditor>(self.editor)
                 .is_some_and(FileEditor::has_block);
@@ -633,6 +705,13 @@ impl Widget for EditWindow {
                 } else {
                     tree.spawn(write_block(waker, editor))
                 };
+            }
+            return handled(true);
+        }
+        // F8 and Shift+F8: tasks, since they ask first.
+        if event.is::<PrintBlock>() || event.is::<PrintFile>() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(print(waker, self.editor, event.is::<PrintBlock>()));
             }
             return handled(true);
         }

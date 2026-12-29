@@ -767,6 +767,7 @@ mod filetypes;
 mod icons;
 mod job;
 mod models;
+mod printing;
 mod scheme;
 mod settings;
 mod subshell;

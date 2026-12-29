@@ -40,6 +40,7 @@ use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
 use crate::filelink::{self, LinkRequest};
 use crate::job::Job;
 use crate::models::bookmark::Bookmark;
+use crate::printing::Spooler;
 use crate::settings;
 use crate::subshell::shell_quote;
 use crate::widgets::editor::edit_file_dialog::EditFileDialog;
@@ -55,9 +56,9 @@ use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
 use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::commands::{
     ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, EditNamed, GoParent,
-    InvertSelection, MakeDirectory, MakeLink, QuickView, RenameMove, Rescan, ScrollNames,
-    SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree, UnselectGroup,
-    View, ViewAsHex, ViewAsText,
+    InvertSelection, MakeDirectory, MakeLink, PrintFile, QuickView, RenameMove, Rescan,
+    ScrollNames, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree,
+    UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight};
@@ -509,6 +510,14 @@ impl Manager {
                 let found = tree.get::<Panel>(panel).expect("a Panel");
                 let (path, hidden) = (found.path.get(), found.show_hidden.get());
                 let _ = tree.spawn(change_directory(waker, panel, path, hidden));
+            }
+        } else if event.downcast_ref::<PrintFile>().is_some() {
+            // Ctrl+F9 `cmPrintFile`, DN's `CM_Print` -> `PrintFiles`
+            // (`GAUGES.PAS`).  Started, for the reason `MakeDirectory` gives.
+            let entries = Manager::selection(tree, panel);
+            if let Some(waker) = tree.waker() {
+                let here = tree.get::<Panel>(panel).expect("a Panel").path.get();
+                let _ = tree.spawn(print_files(waker, panel, entries, here));
             }
         } else if event.downcast_ref::<ChangeAttributes>().is_some() {
             // Alt+E `cmSetFAttr`: the File Attributes dialog over the
@@ -2144,6 +2153,63 @@ pub async fn change_attributes(waker: Waker, change: DeleteFiles) {
     forget_done(&waker, panel, other, &done);
 }
 
+// -- printing ----------------------------------------------------------------
+
+/// The selection's files to the printer, untagged as each is queued.
+///
+/// Directories are passed over, and a selection of nothing else prints
+/// nothing.  The question is DN's *Print file NAME?* or *Print N files?*, N
+/// counting what was selected, directories included, as DN's did.  The
+/// spooler ([`crate::printing`]) stands for DN's print manager; one that
+/// refuses stops the run and says why.
+pub async fn print_files(waker: Waker, panel: WidgetId, entries: Vec<DirEntry>, here: PathBuf) {
+    let files: Vec<String> = entries
+        .iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| entry.name.clone())
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let what = if entries.len() == 1 {
+        format!("file {}", entries[0].name)
+    } else {
+        format!("{} files", entries.len())
+    };
+    if !ask_yes_no(&waker, format!("Print {what}?"), "Confirmation").await {
+        return;
+    }
+    let spooler = Spooler::new();
+    for name in files {
+        let path = here.join(&name);
+        let problem = spooler
+            .run_off_loop(move |spooler| spooler.spool_file(&path))
+            .await
+            .flatten();
+        if let Some(problem) = problem {
+            let prompt = format!("Cannot print {name}: {problem}");
+            let _ = Dialog::execute(&waker, move |tree| {
+                let id = Dialog::insert(tree, Frame::default());
+                let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+                dialog.modal().title.set("Error".to_string());
+                dialog.prompt.set(prompt);
+                dialog.buttons.set("ok".to_string());
+                id
+            })
+            .await;
+            return;
+        }
+        // `cmCopyUnselect`: what has gone to the printer is untagged.
+        waker.call(move |context| {
+            if let Some(found) = context.tree.get::<Panel>(panel) {
+                let mut marked = found.marked.get_untracked();
+                marked.remove(&name);
+                found.marked.set(marked);
+            }
+        });
+    }
+}
+
 // -- symbolic links -----------------------------------------------------------
 
 /// Ask where, link each entry there, and let both panels look again.
@@ -2380,6 +2446,7 @@ impl Widget for Manager {
             || command.is::<MakeLink>()
             || command.is::<Delete>()
             || command.is::<ChangeAttributes>()
+            || command.is::<PrintFile>()
         {
             // DN's `GetSelection` answering nil: nothing tagged and the
             // cursor on `..`, or a listing that is not a panel's.
@@ -2442,6 +2509,7 @@ impl Widget for Manager {
             EventType::of::<RenameMove>(),
             EventType::of::<MakeLink>(),
             EventType::of::<ChangeAttributes>(),
+            EventType::of::<PrintFile>(),
             EventType::of::<Delete>(),
             EventType::of::<DeleteSingle>(),
             EventType::of::<ToggleTree>(),

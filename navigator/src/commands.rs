@@ -34,6 +34,10 @@ pub(crate) use commands;
 
 commands! {
     Help => "Help";
+    /// `cmPrintFile`: one command, as in DN, answered by whichever window
+    /// has it -- the editor's F8 prints its text, the file manager's Ctrl+F9
+    /// the file under the cursor.
+    PrintFile => "Print";
     /// Ctrl+O: put the windows away to show the console, or bring them back.
     ToggleConsole => "";
 }

@@ -66,6 +66,8 @@ mod filecopy;
 mod fileerase;
 /// Python's `tests/test_link_dialog.py`.
 mod link_dialog;
+/// Python's `tests/test_print_file.py`.
+mod print_file;
 /// Python's `tests/test_settings.py`.
 mod settings;
 /// Python's `tests/test_viewer.py`.

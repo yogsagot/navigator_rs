@@ -155,6 +155,8 @@ commands! {
     /// numbers added up, the sum to the clipboard.  (DN's table also gave it
     /// ^K^U, which `cmUnindentBlock` had first and its menu shows.)
     CalcBlock => "Calculate sum";
+    /// `cmPrintBlock`: ^K^P, Shift+F8 -- the block to the printer.
+    PrintBlock => "Print Block";
     /// `cmMarkWord`: ^K^T -- the word at the cursor, marked.
     MarkWord => "Mark word";
     /// `cmMarkLine`: ^K^L -- the cursor's line, marked.

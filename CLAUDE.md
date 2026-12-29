@@ -1701,6 +1701,30 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   mutants left: the clamps of a rectangle to the last line (a rectangle never lies past it), `index_at`'s `min`
   (its index never passes the line), and the carry's dropped nought (the value prints the same). The pty driver's
   `sortcalc` mode sorts, sums and pastes, hides and shows, in a new file.
+- Print (Python's `a13a1f016`): nav's **`crate::printing`** hands a job to the system's spooler, `lp` or else
+  `lpr` (`print_command`, `NO_SPOOLER`, `TIMEOUT` 10 s; Python's `subprocess.run` by hand: stdin fed and stderr
+  drained on threads, polled to the deadline, killed past it). A **`Spooler`** is made on the loop's thread, which
+  is where a test's stand-in is read (`printing::hooks::SPOOLER`: a `Which` and a `Run`, both `Arc` closures,
+  Python's monkeypatched `shutil.which` and `subprocess.run`), then runs off the loop with
+  `Spooler::run_off_loop` (a `std::thread` and a oneshot, Python's `run_in_executor`); `spool(data)` and
+  `spool_file(path)` (the name made absolute, so it is never an option) answer None or why not -- stderr trimmed,
+  else `lp failed (N)`. **`PrintFile` is now the application's command** (`crate::commands`; re-exported from
+  `widgets/manager/commands.rs` for Ctrl+F9's `keys:` line), answered by whichever window has it. The editor: nav's
+  `PrintBlock` (^K P; Shift+F8 in `EditWindow`'s `keys:`, F8 `PrintFile`; File > Print / Print block),
+  `FileEditor::block_lines` (DN's `GetSelection`: a stream block split at its breaks, a column block's columns
+  unpadded; `block_file_text` joins them with the divisor, and the old private range is `block_line_range`) and
+  `text_lines`; `edit_window::print` asks *Print N line(s)?* under *Confirmation* (the window's `ask` now takes a
+  title) and sends the lines LF-ended, an escaped byte as it was, or says *Cannot print: ...*; a text ending in a
+  break prints no empty line after it. The `Manager`: `PrintFile` enabled as Copy is, `manager::print_files(waker,
+  panel, entries, here)` -- directories passed over (none left, nothing asked), *Print file NAME?* / *Print N
+  files?* counting the whole selection, each file untagged once queued, a refusal saying *Cannot print NAME: ...*
+  and stopping. Tests: `navigator/src/tests/print_file.rs` (Python's `test_print_file.py`, whose `spooler()` the
+  editor's tests share) and `printing.rs`'s own. Tests beyond Python's (mutations showed them uncaught): the real
+  runner on `sh`, a refusal's message or status, a relative name made absolute, the question counting a directory
+  that is not printed, Ctrl+F9 waiting for a selection, the run not going on after a refusal is put away, an empty
+  text printing its one line. Equivalent mutant left: `print_lines`' empty guard (Shift+F8 needs a shown block, and
+  a text always has a line). The pty driver's `print` mode answers every question No, since this machine has a
+  real `lp`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1712,7 +1736,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `ecbf34fad` "Calc block, sort block". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `a13a1f016` "Print". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1723,7 +1747,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `a13a1f016` "Print". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `d144006e0` "Jump to bracket pair commands". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

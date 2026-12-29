@@ -3448,3 +3448,144 @@ fn sorting_keeps_lines_with_equal_keys_in_order_however_many() {
         String::from_utf8(expected).unwrap()
     );
 }
+
+// -- ^K P / Shift+F8: print block ------------------------------------------------------------------
+
+#[test]
+fn shift_f8_asks_and_prints_the_block() {
+    let (jobs, _) = super::print_file::spooler();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"one\ntwo\nthree\n",
+        vec![
+            shifted_key("down"),
+            shifted_key("end"),
+            shifted_key("f8"),
+            pause(),
+            modal_prompt(&asked),
+            alt("y"),
+            pause(),
+            pause(),
+        ],
+    );
+    assert_eq!(*asked.lock().unwrap(), [Some("Print 2 lines?".to_string())]);
+    assert_eq!(
+        *jobs.lock().unwrap(),
+        [(vec!["lp".to_string()], Some(b"one\ntwo\n".to_vec()))]
+    );
+}
+
+#[test]
+fn ctrl_k_p_prints_and_no_prints_nothing() {
+    let (jobs, _) = super::print_file::spooler();
+    text_editor(
+        b"one\ntwo\n",
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("p"),
+            vec![pause(), alt("n"), pause()],
+        ]),
+    );
+    assert!(jobs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_spooler_that_refuses_says_why() {
+    let (_, answer) = super::print_file::spooler();
+    *answer.lock().unwrap() = (1, b"lp: Error - No default destination.".to_vec());
+    let said = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"one\n",
+        vec![
+            shifted_key("end"),
+            shifted_key("f8"),
+            pause(),
+            alt("y"),
+            pause(),
+            pause(),
+            modal_prompt(&said),
+        ],
+    );
+    assert_eq!(
+        *said.lock().unwrap(),
+        [Some(
+            "Cannot print: lp: Error - No default destination.".to_string()
+        )]
+    );
+}
+
+#[test]
+fn print_block_waits_for_a_block() {
+    use crate::widgets::editor::commands::PrintBlock;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"one\n",
+        vec![record(&seen, |context| {
+            context.tree.command_enabled(&PrintBlock)
+        })],
+    );
+    assert!(!seen.lock().unwrap()[0]);
+}
+
+#[test]
+fn f8_prints_the_whole_text_as_it_stands() {
+    let (jobs, _) = super::print_file::spooler();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"one\r\ntwo\r\n",
+        then(vec![
+            vec![press("end")],
+            typed("!"),
+            vec![
+                press("f8"),
+                pause(),
+                modal_prompt(&asked),
+                alt("y"),
+                pause(),
+                pause(),
+            ],
+        ]),
+    );
+    // The unsaved edit is printed; the line break at the end makes no third
+    // line.
+    assert_eq!(*asked.lock().unwrap(), [Some("Print 2 lines?".to_string())]);
+    assert_eq!(
+        *jobs.lock().unwrap(),
+        [(vec!["lp".to_string()], Some(b"one!\ntwo\n".to_vec()))]
+    );
+}
+
+#[test]
+fn print_file_is_the_one_command_the_manager_binds_too() {
+    // The same type, re-exported: a `keys:` line naming either binds one.
+    let _: crate::commands::PrintFile = crate::widgets::manager::commands::PrintFile;
+    assert_eq!(
+        std::any::TypeId::of::<crate::commands::PrintFile>(),
+        std::any::TypeId::of::<crate::widgets::manager::commands::PrintFile>()
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn f8_on_an_empty_text_prints_its_one_line() {
+    let (jobs, _) = super::print_file::spooler();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"",
+        vec![
+            press("f8"),
+            pause(),
+            modal_prompt(&asked),
+            alt("y"),
+            pause(),
+            pause(),
+        ],
+    );
+    assert_eq!(*asked.lock().unwrap(), [Some("Print 1 line?".to_string())]);
+    assert_eq!(
+        *jobs.lock().unwrap(),
+        [(vec!["lp".to_string()], Some(b"\n".to_vec()))]
+    );
+}
