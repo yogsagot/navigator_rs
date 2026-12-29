@@ -20,7 +20,7 @@ use tempfile::TempDir;
 
 use super::copy_dialog::{
     SETTLE, cursor_on, entry, file, left_of, manager_of, modal_is, navigator_on, question_of,
-    record, screen_text,
+    record, screen_text, until_closed,
 };
 use crate::fileerase::{self, ERASING_FILE, EraseJob, EraseQuestion, EraseRequest};
 use crate::widgets::Shell;
@@ -253,8 +253,8 @@ fn no_deletes_nothing() {
             ..KeyEvent::new("n")
         }
         .into(),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*after.lock().unwrap(), [true]);
     assert!(a.join("one.txt").exists());
@@ -393,8 +393,8 @@ fn a_non_empty_directory_asks_and_no_keeps_it() {
         }),
         KeyEvent::new("enter").into(),
         pause(),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*asked.lock().unwrap(), [(true, true)]);
     assert_eq!(*after.lock().unwrap(), [true]);
@@ -416,8 +416,8 @@ fn escape_on_the_question_stops_the_whole_delete() {
         record(&asked, |context| modal_is::<EraseQuery>(context)),
         KeyEvent::new("escape").into(),
         pause(),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*asked.lock().unwrap(), [true]);
     assert_eq!(*after.lock().unwrap(), [true]);
@@ -447,8 +447,8 @@ fn recursive_deletes_a_non_empty_directory_unasked() {
         KeyEvent::new("enter").into(),
         pause(),
         pause(),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*after.lock().unwrap(), [true]);
     assert!(!a.join("full").exists());
@@ -495,8 +495,8 @@ fn cancel_on_the_progress_box_asks_before_it_stops() {
         KeyEvent::new("enter").into(),
         pause(),
         pause(),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*shown.lock().unwrap(), [(true, true, true)]);
     assert_eq!(

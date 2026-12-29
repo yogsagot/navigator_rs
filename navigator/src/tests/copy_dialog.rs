@@ -480,6 +480,30 @@ pub(super) fn record<T: Send + 'static>(
     })
 }
 
+/// `actions`, then whether every modal is down, asked at each of up to
+/// [`CLOSE_STEPS`] steps and recorded in `after` once: a copy or an erase runs
+/// on a worker thread, and on a loaded machine its box closes later than a
+/// few steps after Enter.
+pub(super) fn until_closed(mut actions: Vec<Action>, after: &Arc<Mutex<Vec<bool>>>) -> Vec<Action> {
+    let closed = Arc::new(Mutex::new(false));
+    for _ in 0..CLOSE_STEPS {
+        let closed = closed.clone();
+        actions.push(Action::call(move |context| {
+            let mut closed = closed.lock().unwrap();
+            *closed = *closed || context.tree.modal().is_none();
+        }));
+    }
+    let after = after.clone();
+    actions.push(Action::call(move |_| {
+        after.lock().unwrap().push(*closed.lock().unwrap());
+    }));
+    actions
+}
+
+/// How many steps [`until_closed`] waits: a second and a half at
+/// [`SETTLE`]'s pace, inside the five the run is allowed.
+const CLOSE_STEPS: usize = 15;
+
 /// The top modal's prompt and the captions of its buttons on show, if it is
 /// a dialog: what a question asks, and what it lets the user answer.
 pub(super) fn question_of(context: &mut AppContext) -> Option<(String, Vec<String>)> {
@@ -583,8 +607,8 @@ fn f5_asks_before_overwriting() {
         .into(),
         Action::call(|_| {}),
         Action::call(|_| {}),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*asked.lock().unwrap(), [(true, true)]);
     assert_eq!(*after.lock().unwrap(), [true]);
@@ -626,8 +650,8 @@ fn f5_to_a_missing_directory_asks_yes_or_no_to_create_it() {
         Action::call(|_| {}),
         Action::call(|_| {}),
         Action::call(|_| {}),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     let asked = asked.lock().unwrap();
     let (prompt, buttons) = asked[0].clone().unwrap();
@@ -659,8 +683,8 @@ fn f5_to_a_missing_directory_creates_it_unasked_by_default() {
         Action::call(|_| {}),
         Action::call(|_| {}),
         Action::call(|_| {}),
-        record(&after, |context| context.tree.modal().is_none()),
     ];
+    let actions = until_closed(actions, &after);
     run_app_settling(&mut app, actions, SETTLE).unwrap();
     assert_eq!(*after.lock().unwrap(), [true]);
     assert_eq!(fs::read_to_string(b.join("new/one.txt")).unwrap(), "one");
