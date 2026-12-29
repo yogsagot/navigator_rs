@@ -38,7 +38,7 @@ use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
 use crate::widgets::editor::commands::{
-    AsciiTable, BlockRead, BlockWrite, GotoLineNumber, PrintBlock, SaveText,
+    AsciiTable, BlockRead, BlockWrite, GotoLineNumber, LoadText, PrintBlock, SaveText, SaveTextAs,
 };
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
@@ -276,17 +276,19 @@ pub async fn save(waker: Waker, editor: WidgetId) -> bool {
 /// The history DN's ^K R and ^K W shared, `hsEditPasteFrom`.
 pub const BLOCK_FILE_HISTORY: &str = "edit_paste_from";
 
-/// `GetFileNameDialog`: DN's file dialog, with OK and Help; the full path
-/// chosen, or none.
+/// `GetFileNameDialog`: DN's file dialog, with OK (or `ok_text`) and Help;
+/// the full path chosen, or none.
 ///
 /// It lists the active panel's directory first, which was DN's current one;
 /// without a file manager, the edited file's.  Dot-files are listed as the
 /// System setup's *Show hidden files* says.
-async fn block_file(
+async fn ask_file(
     waker: &Waker,
     editor: WidgetId,
     title: &'static str,
     label: &'static str,
+    history_id: &'static str,
+    ok_text: Option<&'static str>,
 ) -> Option<PathBuf> {
     let answer = Dialog::execute(waker, move |tree| {
         let mut directory = tree
@@ -303,9 +305,10 @@ async fn block_file(
         let setup = FileDialogSetup {
             title: Some(title.to_string()),
             label: label.to_string(),
-            history_id: BLOCK_FILE_HISTORY.to_string(),
+            history_id: history_id.to_string(),
             directory,
             hidden: crate::settings::shared().system.show_hidden.get_untracked(),
+            ok_text: ok_text.map(str::to_string),
             ..FileDialogSetup::default()
         };
         FileDialog::insert_with(tree, Frame::default(), setup)
@@ -314,6 +317,70 @@ async fn block_file(
     .ok()?;
     let name = answer.get::<String>().filter(|name| !name.is_empty())?;
     Some(PathBuf::from(name))
+}
+
+/// ^K R and ^K W's name, in the history they shared, `hsEditPasteFrom`.
+async fn block_file(
+    waker: &Waker,
+    editor: WidgetId,
+    title: &'static str,
+    label: &'static str,
+) -> Option<PathBuf> {
+    ask_file(waker, editor, title, label, BLOCK_FILE_HISTORY, None).await
+}
+
+/// `CheckForOver`: whether `path` may be written, and how.
+///
+/// Nothing to ask for a file that is not there.  One that is, is *OK to
+/// overwrite it?* -- with *Append* beside Yes where `append` allows it, else
+/// Yes and Cancel -- and a read-only one *Modify it anyway?* as well, its
+/// mode lifted for the write and handed back to be put back after.  Answers
+/// `(append, mode)`, or None for Cancel.
+async fn check_for_over(waker: &Waker, path: &Path, append: bool) -> Option<(bool, Option<u32>)> {
+    if !path.exists() {
+        return Some((false, None));
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prompt = format!("File {name}\nalready exists.\nOK to overwrite it?");
+    let (buttons, no) = if append {
+        ("yes-no-cancel", "A~p~pend")
+    } else {
+        ("yes-no", "Cancel")
+    };
+    let replace = *ask(waker, "Warning", prompt, buttons, Some(no))
+        .await
+        .get::<bool>()?;
+    if !replace && !append {
+        return None;
+    }
+    let mut restore = None;
+    if !writable(path) {
+        let prompt = format!("File {name}\nis marked as Read-Only.\nModify it anyway?");
+        if ask(waker, "Warning", prompt, "ok-cancel", None)
+            .await
+            .get::<bool>()
+            != Some(&true)
+        {
+            return None;
+        }
+        let made_writable = std::fs::metadata(path).and_then(|metadata| {
+            let mode = metadata.permissions().mode();
+            std::fs::set_permissions(path, Permissions::from_mode(mode | 0o200))?;
+            Ok(mode)
+        });
+        match made_writable {
+            Ok(mode) => restore = Some(mode),
+            Err(error) => {
+                let reason = error_text(&error);
+                say(waker, format!("Cannot write {}: {reason}", path.display())).await;
+                return None;
+            }
+        }
+    }
+    Some((!replace, restore))
 }
 
 /// An error box saying `message`.
@@ -381,45 +448,9 @@ pub async fn write_block(waker: Waker, editor: WidgetId) {
     let Some(path) = block_file(&waker, editor, "Copy block to", "File ~N~ame").await else {
         return;
     };
-    let mut append = false;
-    let mut restore = None;
-    if path.exists() {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let prompt = format!("File {name}\nalready exists.\nOK to overwrite it?");
-        let Some(&replace) = ask(&waker, "Warning", prompt, "yes-no-cancel", Some("A~p~pend"))
-            .await
-            .get::<bool>()
-        else {
-            return;
-        };
-        append = !replace;
-        if !writable(&path) {
-            let prompt = format!("File {name}\nis marked as Read-Only.\nModify it anyway?");
-            if ask(&waker, "Warning", prompt, "ok-cancel", None)
-                .await
-                .get::<bool>()
-                != Some(&true)
-            {
-                return;
-            }
-            let made_writable = std::fs::metadata(&path).and_then(|metadata| {
-                let mode = metadata.permissions().mode();
-                std::fs::set_permissions(&path, Permissions::from_mode(mode | 0o200))?;
-                Ok(mode)
-            });
-            match made_writable {
-                Ok(mode) => restore = Some(mode),
-                Err(error) => {
-                    let reason = error_text(&error);
-                    say(&waker, format!("Cannot write {}: {reason}", path.display())).await;
-                    return;
-                }
-            }
-        }
-    }
+    let Some((append, restore)) = check_for_over(&waker, &path, true).await else {
+        return;
+    };
     let written = if append {
         OpenOptions::new()
             .append(true)
@@ -568,10 +599,11 @@ async fn print_lines(waker: &Waker, lines: Vec<crate::editor::document::Text>) {
     }
 }
 
-/// `dlQueryModified`: save, lose, or stay open.  True when the window may
-/// close.
-async fn ask_to_close(waker: Waker, editor: WidgetId) -> bool {
-    let name = waker
+// -- F3 and Shift+F2 -----------------------------------------------------------
+
+/// The file's name for the *was modified* question: `Untitled` without one.
+async fn edited_name(waker: &Waker, editor: WidgetId) -> String {
+    waker
         .ask(move |context| {
             let path = context.tree.get::<FileEditor>(editor)?.path.get_untracked();
             Some(path.and_then(|path| {
@@ -582,7 +614,138 @@ async fn ask_to_close(waker: Waker, editor: WidgetId) -> bool {
         .await
         .flatten()
         .flatten()
-        .unwrap_or_else(|| "Untitled".to_string());
+        .unwrap_or_else(|| "Untitled".to_string())
+}
+
+/// `cmLoadText`: another file into this window, DN's `OpenFile`.
+///
+/// A changed text is offered a save first (`AskSave`: Cancel keeps
+/// everything as it is).  Then *Open a File*, with *Open* for its OK, in the
+/// `hsEditOpen` history.  The file being left has its record kept, and the
+/// one opened comes back as it was last left.  A departure: a file that will
+/// not open is said and the window keeps its text, where DN closed the
+/// window.
+pub async fn load_text(waker: Waker, editor: WidgetId) {
+    let modified = waker
+        .ask(move |context| {
+            Some(
+                context
+                    .tree
+                    .get::<FileEditor>(editor)?
+                    .modified
+                    .get_untracked(),
+            )
+        })
+        .await
+        .flatten()
+        .unwrap_or(false);
+    if modified {
+        let name = edited_name(&waker, editor).await;
+        let prompt = format!("File {name} was modified. Save?");
+        match ask(&waker, "Warning", prompt, "yes-no-cancel", None)
+            .await
+            .get::<bool>()
+        {
+            None => return,
+            Some(true) if !save(waker.clone(), editor).await => return,
+            _ => {}
+        }
+    }
+    let Some(path) = ask_file(
+        &waker,
+        editor,
+        "Open a File",
+        "~N~ame",
+        "edit_open",
+        Some("~O~pen"),
+    )
+    .await
+    else {
+        return;
+    };
+    let shown = path.clone();
+    let opened = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            let window = tree.parent(editor)?;
+            tree.get::<EditWindow>(window)?.remember_history(tree);
+            if let Err(error) = tree.get::<FileEditor>(editor)?.open(&path, false) {
+                return Some(Err(error_text(&error)));
+            }
+            let title = tree.get::<EditWindow>(window)?.base.title;
+            title.set(format!("Edit - {}", path.display()));
+            EditWindow::recall_history(tree, window);
+            tree.focus(editor);
+            Some(Ok(()))
+        })
+        .await
+        .flatten();
+    if let Some(Err(reason)) = opened {
+        say(&waker, format!("Cannot open {}: {reason}", shown.display())).await;
+    }
+}
+
+/// `SaveFileAs`: the text under a name asked in *Save File As*, `hsEditSave`.
+///
+/// An existing file is asked about first (`CheckForOver`) -- without the
+/// *Append* DN offered, a departure: appending the whole text to another
+/// file and then editing that file under its name left an editor showing
+/// less than was on disk, for the next F2 to throw away.  The window takes
+/// the new name and its title, and the text counts as saved.
+pub async fn save_as(waker: Waker, editor: WidgetId) {
+    let Some(path) = ask_file(
+        &waker,
+        editor,
+        "Save File As",
+        "~S~ave File As",
+        "edit_save",
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some((_, restore)) = check_for_over(&waker, &path, false).await else {
+        return;
+    };
+    let shown = path.clone();
+    let saved = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            let on = tree.get::<FileEditor>(editor)?;
+            let old = on.path.get_untracked();
+            on.path.set(Some(path.clone()));
+            let written = on.save().and_then(|()| match restore {
+                Some(mode) => {
+                    std::fs::set_permissions(&path, Permissions::from_mode(mode & 0o7777))
+                }
+                None => Ok(()),
+            });
+            if let Err(error) = written {
+                on.path.set(old);
+                return Some(Err(error_text(&error)));
+            }
+            let window = tree.parent(editor)?;
+            let title = tree.get::<EditWindow>(window)?.base.title;
+            title.set(format!("Edit - {}", path.display()));
+            tree.emit_soon(window, FileSaved { path });
+            Some(Ok(()))
+        })
+        .await
+        .flatten();
+    if let Some(Err(reason)) = saved {
+        say(
+            &waker,
+            format!("Cannot write {}: {reason}", shown.display()),
+        )
+        .await;
+    }
+}
+
+/// `dlQueryModified`: save, lose, or stay open.  True when the window may
+/// close.
+async fn ask_to_close(waker: Waker, editor: WidgetId) -> bool {
+    let name = edited_name(&waker, editor).await;
     let Ok(answer) = Dialog::execute(&waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
@@ -712,6 +875,8 @@ impl Widget for EditWindow {
     fn handles(&self) -> Vec<EventType> {
         vec![
             EventType::of::<SaveText>(),
+            EventType::of::<LoadText>(),
+            EventType::of::<SaveTextAs>(),
             EventType::of::<BlockRead>(),
             EventType::of::<BlockWrite>(),
             EventType::of::<PrintBlock>(),
@@ -743,6 +908,18 @@ impl Widget for EditWindow {
         if event.is::<SaveText>() {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(save(waker, self.editor));
+            }
+            return handled(true);
+        }
+        // F3 and Shift+F2: tasks, since they ask for a file's name.
+        if event.is::<LoadText>() || event.is::<SaveTextAs>() {
+            if let Some(waker) = tree.waker() {
+                let editor = self.editor;
+                let _ = if event.is::<LoadText>() {
+                    tree.spawn(load_text(waker, editor))
+                } else {
+                    tree.spawn(save_as(waker, editor))
+                };
             }
             return handled(true);
         }

@@ -193,6 +193,12 @@ commands! {
     SwitchBlock => "Vertical blocks";
     /// `cmUndo`: Alt+Backspace, ^Q^L.
     Undo => "Undo";
+    /// `cmLoadText`: F3, Editor > File > *Open...* -- another file into this
+    /// window.
+    LoadText => "Open";
+    /// `cmSaveTextAs`: Shift+F2, Editor > File > *Save as...* -- the text
+    /// under a new name.
+    SaveTextAs => "Save as";
     /// `cmSaveText`: F2.
     SaveText => "Save";
 }

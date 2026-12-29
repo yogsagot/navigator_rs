@@ -4039,3 +4039,324 @@ fn code_0_goes_in_as_a_nul() {
     );
     assert_eq!(seen.text, b"\0a\n");
 }
+
+// -- F3 Open and Shift+F2 Save as --------------------------------------------------------------------
+
+/// What an F3 or Shift+F2 test looks at afterwards.
+#[derive(Debug)]
+struct Opened {
+    /// What the looks in the middle saw.
+    seen: Vec<Option<(String, String)>>,
+    path: Option<PathBuf>,
+    text: Vec<u8>,
+    modified: bool,
+    title: String,
+}
+
+/// The modal's title and its prompt (a file dialog's: its OK caption).
+fn modal_look(context: &mut AppContext) -> Option<(String, String)> {
+    let tree = &context.tree;
+    let modal = tree.modal()?;
+    let title = tree
+        .find::<navml::widgets::dialog::modal::Modal>(modal)?
+        .title
+        .get_untracked();
+    if let Some(found) = tree.get::<navml::widgets::dialog::file_dialog::FileDialog>(modal) {
+        let pick = tree
+            .get::<navml::widgets::dialog::button::Button>(found.pick)
+            .unwrap()
+            .text
+            .get_untracked();
+        return Some((title, pick));
+    }
+    let prompt = tree
+        .find::<navml::widgets::dialog::dialog::Dialog>(modal)?
+        .prompt
+        .get_untracked();
+    Some((title, prompt))
+}
+
+/// The editor on text.txt holding `text`, then `actions`; a `None` in
+/// `actions` is a look at the modal.
+fn opened_after(root: &Path, text: &[u8], actions: Vec<Option<Action>>) -> Opened {
+    fs::write(root.join("text.txt"), text).unwrap();
+    let mut app = navigator(root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let end = Arc::new(Mutex::new(None));
+    let mut all = edit_text();
+    for action in actions {
+        all.push(action.unwrap_or_else(|| record(&seen, modal_look)));
+    }
+    let last = end.clone();
+    all.push(Action::call(move |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let title = tree
+            .get::<EditWindow>(window)
+            .unwrap()
+            .base
+            .title
+            .get_untracked();
+        let editor = editor(tree);
+        *last.lock().unwrap() = Some((
+            editor.path.get_untracked(),
+            editor.encode(),
+            editor.modified.get_untracked(),
+            title,
+        ));
+    }));
+    run_app(&mut app, all).unwrap();
+    let (path, text, modified, title) = end.lock().unwrap().take().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    Opened {
+        seen,
+        path,
+        text,
+        modified,
+        title,
+    }
+}
+
+fn some(actions: Vec<Action>) -> Vec<Option<Action>> {
+    actions.into_iter().map(Some).collect()
+}
+
+#[test]
+fn f3_opens_another_file_into_the_window() {
+    let (_directory, root) = files();
+    fs::write(root.join("other.txt"), b"other text\n").unwrap();
+    let mut actions = some(vec![press("f3"), pause()]);
+    actions.push(None);
+    actions.extend(some(typed("other.txt")));
+    actions.extend(some(vec![press("enter"), pause()]));
+    let opened = opened_after(&root, b"first\n", actions);
+    assert_eq!(
+        opened.seen,
+        [Some(("Open a File".to_string(), "~O~pen".to_string()))]
+    );
+    assert_eq!(opened.path, Some(root.join("other.txt")));
+    assert_eq!(opened.text, b"other text\n");
+    assert_eq!(
+        opened.title,
+        format!("Edit - {}", root.join("other.txt").display())
+    );
+}
+
+#[test]
+fn f3_on_a_changed_text_asks_first_and_cancel_keeps_it() {
+    let (_directory, root) = files();
+    let mut actions = some(typed("x"));
+    actions.extend(some(vec![press("f3"), pause()]));
+    actions.push(None);
+    actions.extend(some(vec![press("escape"), pause()]));
+    let opened = opened_after(&root, b"first\n", actions);
+    assert_eq!(
+        opened.seen,
+        [Some((
+            "Warning".to_string(),
+            "File text.txt was modified. Save?".to_string()
+        ))]
+    );
+    assert_eq!(opened.text, b"xfirst\n");
+    assert_eq!(opened.path, Some(root.join("text.txt")));
+}
+
+#[test]
+fn a_file_that_will_not_open_is_said_and_the_text_stays() {
+    let (_directory, root) = files();
+    let mut actions = some(vec![press("f3"), pause()]);
+    actions.extend(some(typed("missing.txt")));
+    actions.extend(some(vec![press("enter"), pause()]));
+    actions.push(None);
+    let opened = opened_after(&root, b"first\n", actions);
+    let (title, prompt) = opened.seen[0].clone().unwrap();
+    assert_eq!(title, "Error");
+    assert!(prompt.starts_with("Cannot open"), "{prompt}");
+    assert_eq!(opened.text, b"first\n");
+}
+
+#[test]
+fn shift_f2_saves_under_a_new_name_and_the_window_takes_it() {
+    let (_directory, root) = files();
+    let mut actions = some(typed("x"));
+    actions.extend(some(vec![shifted_key("f2"), pause()]));
+    actions.push(None);
+    actions.extend(some(typed("copy.txt")));
+    actions.extend(some(vec![press("enter"), pause()]));
+    let opened = opened_after(&root, b"first\n", actions);
+    assert_eq!(opened.seen[0].as_ref().unwrap().0, "Save File As");
+    assert_eq!(fs::read(root.join("copy.txt")).unwrap(), b"xfirst\n");
+    // The old file untouched.
+    assert_eq!(fs::read(root.join("text.txt")).unwrap(), b"first\n");
+    assert_eq!(opened.path, Some(root.join("copy.txt")));
+    assert!(!opened.modified);
+    assert_eq!(
+        opened.title,
+        format!("Edit - {}", root.join("copy.txt").display())
+    );
+}
+
+#[test]
+fn save_as_over_a_file_asks_yes_or_cancel_without_append() {
+    let (_directory, root) = files();
+    fs::write(root.join("copy.txt"), b"old").unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = some(vec![shifted_key("f2"), pause()]);
+    actions.extend(some(typed("copy.txt")));
+    actions.extend(some(vec![press("enter"), pause()]));
+    actions.push(Some(record(&asked, |context| {
+        let tree = &context.tree;
+        let modal = tree.modal().unwrap();
+        let dialog = tree
+            .find::<navml::widgets::dialog::dialog::Dialog>(modal)
+            .unwrap();
+        let no = tree
+            .get::<navml::widgets::dialog::button::Button>(dialog.no)
+            .unwrap()
+            .text
+            .get_untracked();
+        (dialog.prompt.get_untracked(), no)
+    })));
+    actions.extend(some(vec![press("escape"), pause()]));
+    let opened = opened_after(&root, b"new\n", actions);
+    assert_eq!(fs::read(root.join("copy.txt")).unwrap(), b"old");
+    assert_eq!(opened.path, Some(root.join("text.txt")));
+    let (prompt, no) = asked.lock().unwrap()[0].clone();
+    assert!(prompt.contains("OK to overwrite it?"), "{prompt}");
+    assert_eq!(no, "Cancel");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+/// Shift+F2 onto `name`.
+fn save_as_to(name: &str) -> Vec<Option<Action>> {
+    let mut actions = some(vec![shifted_key("f2"), pause()]);
+    actions.extend(some(typed(name)));
+    actions.extend(some(vec![press("enter"), pause()]));
+    actions
+}
+
+#[test]
+fn cancel_on_the_overwrite_question_writes_nothing() {
+    let (_directory, root) = files();
+    fs::write(root.join("copy.txt"), b"old").unwrap();
+    let mut actions = save_as_to("copy.txt");
+    // Tab to Cancel, which Enter then presses.
+    actions.extend(some(vec![press("tab"), press("enter"), pause()]));
+    actions.push(None);
+    let opened = opened_after(&root, b"new\n", actions);
+    assert_eq!(opened.seen, [None]);
+    assert_eq!(fs::read(root.join("copy.txt")).unwrap(), b"old");
+    assert_eq!(opened.path, Some(root.join("text.txt")));
+}
+
+#[test]
+fn save_as_over_a_read_only_file_puts_its_mode_back() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, root) = files();
+    let copy = root.join("copy.txt");
+    fs::write(&copy, b"old").unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o444)).unwrap();
+    let mut actions = save_as_to("copy.txt");
+    // Yes, then OK to *Modify it anyway?*.
+    actions.extend(some(vec![
+        with("y", false, true),
+        pause(),
+        press("enter"),
+        pause(),
+    ]));
+    let opened = opened_after(&root, b"new\n", actions);
+    assert_eq!(fs::read(&copy).unwrap(), b"new\n");
+    assert_eq!(
+        fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    assert_eq!(opened.path, Some(copy));
+}
+
+#[test]
+fn a_save_as_that_fails_keeps_the_old_name() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, root) = files();
+    let locked = root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut actions = save_as_to("locked/copy.txt");
+    actions.push(None);
+    let opened = opened_after(&root, b"new\n", actions);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let (title, prompt) = opened.seen[0].clone().unwrap();
+    assert_eq!(title, "Error");
+    assert!(prompt.starts_with("Cannot write"), "{prompt}");
+    assert_eq!(opened.path, Some(root.join("text.txt")));
+    assert!(opened.title.ends_with("text.txt"), "{}", opened.title);
+}
+
+#[test]
+fn save_as_re_reads_the_panel_showing_the_directory() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"new\n").unwrap();
+    let mut app = navigator(&root);
+    let listed = Arc::new(Mutex::new(Vec::new()));
+    let mut all = edit_text();
+    for action in save_as_to("copy.txt") {
+        all.push(action.unwrap());
+    }
+    all.push(pause());
+    all.push(record(&listed, |context| {
+        let tree = &context.tree;
+        let shell = shell_in(tree);
+        let manager = tree.get::<crate::widgets::Manager>(shell.manager).unwrap();
+        let left = tree.get::<crate::widgets::Panel>(manager.left).unwrap();
+        left.entries().iter().any(|entry| entry.name == "copy.txt")
+    }));
+    run_app(&mut app, all).unwrap();
+    assert_eq!(*listed.lock().unwrap(), [true]);
+}
+
+#[test]
+fn yes_saves_the_changed_text_before_another_opens() {
+    let (_directory, root) = files();
+    fs::write(root.join("other.txt"), b"other text\n").unwrap();
+    let mut actions = some(typed("x"));
+    actions.extend(some(vec![
+        press("f3"),
+        pause(),
+        with("y", false, true),
+        pause(),
+    ]));
+    actions.extend(some(typed("other.txt")));
+    actions.extend(some(vec![press("enter"), pause()]));
+    let opened = opened_after(&root, b"first\n", actions);
+    assert_eq!(fs::read(root.join("text.txt")).unwrap(), b"xfirst\n");
+    assert_eq!(opened.path, Some(root.join("other.txt")));
+}
+
+#[test]
+fn a_file_left_by_f3_comes_back_where_it_was_left() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), numbered(10)).unwrap();
+    fs::write(root.join("other.txt"), b"other text\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut all = edit_text();
+    all.extend((0..4).map(|_| press("down")));
+    for name in ["other.txt", "text.txt"] {
+        all.extend([press("f3"), pause()]);
+        all.extend(typed(name));
+        all.extend([press("enter"), pause()]);
+    }
+    all.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let editor = editor(tree);
+        let id = tree
+            .get::<EditWindow>(editor_window(tree).unwrap())
+            .unwrap()
+            .editor;
+        (editor.line.get_untracked(), tree.focused() == Some(id))
+    }));
+    run_app(&mut app, all).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(4, true)]);
+}

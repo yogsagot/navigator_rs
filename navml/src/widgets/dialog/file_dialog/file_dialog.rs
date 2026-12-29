@@ -47,7 +47,7 @@ use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId};
 
 use crate::component::Component;
 use crate::history;
-use crate::widgets::dialog::button::ClickEvent;
+use crate::widgets::dialog::button::{Button, ClickEvent};
 use crate::widgets::dialog::dialog::{Answer, Dialog};
 use crate::widgets::dialog::field::Field;
 use crate::widgets::dialog::file_list::file_list::{
@@ -105,6 +105,9 @@ pub struct FileDialogSetup {
     pub wildcard: String,
     /// Whether dot-files are listed: DN's `ossShowHidden`.
     pub hidden: bool,
+    /// The OK button's caption, or the markup's `O~K~`: `fdOpenButton`, the
+    /// same `cmFileOpen` under *Open* rather than *OK*.
+    pub ok_text: Option<String>,
 }
 
 impl Default for FileDialogSetup {
@@ -116,6 +119,7 @@ impl Default for FileDialogSetup {
             directory: None,
             wildcard: EVERYTHING.to_string(),
             hidden: false,
+            ok_text: None,
         }
     }
 }
@@ -166,9 +170,15 @@ impl FileDialog {
         dialog.hidden = setup.hidden;
         dialog.directory = directory;
         dialog.wildcard.set(setup.wildcard.clone());
-        let (caption, target) = (dialog.caption, dialog.target);
+        let (caption, target, pick) = (dialog.caption, dialog.target, dialog.pick);
         if let Some(title) = setup.title {
             dialog.markup.base.modal().title.set(title);
+        }
+        if let Some(ok_text) = setup.ok_text {
+            tree.get::<Button>(pick)
+                .expect("a Button")
+                .text
+                .set(ok_text);
         }
         tree.get::<Label>(caption)
             .expect("a Label")

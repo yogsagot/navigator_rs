@@ -1785,6 +1785,21 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   the application's, so nothing new was needed. Python's five tests are `navigator/src/tests/ascii_chart.rs`'s (the
   menu entry run with `Tree::emit_soon` from the origin); one beyond Python's (a mutation showed it uncaught): a box
   character goes on the line as Unicode. The pty driver's `asciiline` mode picks `q`, nothing, and `x`.
+- Shift+F2 Save as (Python's `dab8aa63b`): the edit window's **F3 is DN's `cmLoadText`** and **Shift+F2 its
+  `cmSaveTextAs`** (nav's `LoadText` "Open", `SaveTextAs` "Save as"; Editor > File > *Open...* / *Save as...*), handled
+  by the `EditWindow` as tasks. `edit_window::ask_file(waker, editor, title, label, history_id, ok_text)` is the file
+  dialog the block commands' `block_file` now calls, and navml's `FileDialogSetup` gained `ok_text` (`fdOpenButton`:
+  the OK button recaptioned). `check_for_over(waker, path, append)` is `CheckForOver`, split out of `write_block`:
+  with `append` Yes/*Append*/Cancel, without it Yes/Cancel (a `yes-no` box, its No captioned *Cancel*), and the
+  read-only *Modify it anyway?* in both, answering `(append, mode to put back)`. `load_text` asks *File X was
+  modified. Save?* first (Cancel keeps everything, Yes saves through `save`), opens *Open a File* (`edit_open`,
+  *~O~pen*), keeps the left file's record, opens the new one and recalls its record; a file that will not open is
+  said and the text stays (a departure, as Python's). `save_as` (*Save File As*, `edit_save`) saves under the new name
+  -- the old one back if the write fails -- retitles the window and raises `FileSaved`. Tests beyond Python's
+  (mutations showed them uncaught): Cancel on the question, a read-only file's mode put back, a failed write keeping
+  the old name, the panel re-read, Yes saving before another opens, the left file coming back where it was left.
+  Equivalent mutant left: focusing the editor after F3 (the desktop gives it back as the dialog closes). The pty
+  driver's `openas` mode saves as, is asked about overwriting, and opens `two.py`; `copy.txt` is removed after each.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1796,7 +1811,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `7b3476eaa` "AsciiTable". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `dab8aa63b` "Shift+F2 Save as...". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1807,7 +1822,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `dab8aa63b` "Shift+F2 Save as...". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `4eb3b46da` "Ctrl+F2 Save all". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
