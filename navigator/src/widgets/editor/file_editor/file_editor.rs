@@ -53,9 +53,9 @@ use crate::widgets::editor::commands::{
     DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GoBlockEnd,
     GoBlockStart, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart,
     LowercaseBlock, MarkBlockEnd, MarkBlockStart, MarkLine, MarkWord, MoveBlock, MoveDown,
-    MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop, ScrollDown,
-    ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UppercaseBlock,
-    VerticalBlocks, WordLeft, WordRight, movement_extend,
+    MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ReadBlock, ScreenBottom, ScreenTop,
+    ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock,
+    UppercaseBlock, VerticalBlocks, WordLeft, WordRight, WriteBlock, movement_extend,
 };
 use navml::datetime;
 
@@ -1162,6 +1162,49 @@ impl FileEditor {
         self.end();
     }
 
+    // -- ^K R and ^K W: the window asks for the file; these are the text ----
+
+    /// The block as ^K W writes it: a stream block with its own line ends, a
+    /// column block's lines without their padding, joined by the file's
+    /// break.  Text, not a string, so an undecodable byte is written back as
+    /// it was read.
+    pub fn block_file_text(&self) -> Text {
+        if self.column_block.get_untracked().is_some() {
+            let newline = self.buffer.borrow().document.newline.text();
+            let mut out = Text::new();
+            for (number, piece) in untracked(|| self.column_pieces()).iter().enumerate() {
+                if number > 0 {
+                    out.extend_from_slice(&newline);
+                }
+                let kept = piece
+                    .iter()
+                    .rposition(|&code| code != Code::of(' '))
+                    .map_or(0, |last| last + 1);
+                out.extend_from_slice(&piece[..kept]);
+            }
+            return out;
+        }
+        let Some((first, last)) = self.block.get_untracked() else {
+            return Text::new();
+        };
+        self.buffer.borrow().document.text(first, last)
+    }
+
+    /// ^K R's text at the cursor in the file's own line breaks, marked as a
+    /// stream block (unmarked under column blocks), the cursor at its start.
+    pub fn read_block(&self, read: &[Code]) {
+        let inserted = with_breaks(read, self.buffer.borrow().document.newline);
+        self.moved();
+        self.begin_replacing(None);
+        let at = self.pad();
+        let end = self.insert_at(at, &inserted);
+        if !self.vertical_blocks.get_untracked() && at < end {
+            self.block.set(Some((at, end)));
+        }
+        self.go(at);
+        self.end();
+    }
+
     /// The ^K and ^Q commands that need no tree; false for any other.
     fn block_command(&self, command: &dyn Any) -> bool {
         if command.is::<MarkBlockStart>() {
@@ -1902,6 +1945,8 @@ impl Widget for FileEditor {
             "\\" => CapitalizeBlock,
             "t" => MarkWord,
             "l" => MarkLine,
+            "r" => ReadBlock,
+            "w" => WriteBlock,
         }));
         keys.extend(wordstar!("ctrl+q" {
             "b" => GoBlockStart,

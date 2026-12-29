@@ -1622,6 +1622,23 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   uncaught): the date replacing the block, one undo taking the date alone back. Equivalent mutant left: the seal
   before inserting (a group begun with no merge never joins the typing before it). The pty driver's `insertdate`
   mode inserts the date twice and undoes once (not the time, whose seconds differ between the runs).
+- Read block/write block (Python's `65e967209`): ^K R and ^K W (nav's `ReadBlock`, `WriteBlock`; Editor > Edit >
+  *Paste from...* / *Copy to...*) are bound in the editor's ^K table and handled by the **`EditWindow`**, which
+  spawns `edit_window::read_block`/`write_block` and enables WriteBlock only with a block. Both ask for a name in
+  Shift+F4's `EditFileDialog`, retitled, its field's history `"blockfile"` (`block_file`), joined after
+  `filecopy::expand_user` to the edited file's directory (the working directory for an unnamed text).
+  `FileEditor::block_file_text` is **text, not a string** (a stream block with its own breaks, a column block's
+  lines unpadded joined by the file's break), so an undecodable byte is written back as read; `write_block` reads it
+  before asking, refuses a directory, asks *File X already exists. Overwrite?* (yes-no, only Yes writes), writes
+  with `editor::save::write_file` and raises `FileSaved`. `FileEditor::read_block` inserts the decoded file in the
+  file's breaks (replacing the block with *Persistent blocks* off), marks it unless under column blocks or empty, the
+  cursor at its start. The tests' `marked_in(root, ..)` keeps the fixture for the written file. **Two runs in one test
+  share the thread's database**, so the second reopens the file where the edit history left it (cursor, vertical
+  blocks): press Home first, or split the test. Tests beyond Python's (mutations showed them uncaught): a directory, a
+  short line's padding left out, the panel re-read, `~`, the history id, Esc on the question, a read marking nothing
+  under column blocks or for an empty file, a read replacing the block. Equivalent mutant left: the seal before
+  reading (a group begun with no merge never joins typing). The pty driver's `blockfile` mode writes, is asked about
+  overwriting, reads `two.py` in, and removes `part.txt` after each side.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1633,7 +1650,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `1477fe281` "Insert date/time". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `65e967209` "Read block/write block". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1644,7 +1661,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `65e967209` "Read block/write block". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `d6ddd96b5` "Read block/write block" (the file dialog). (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

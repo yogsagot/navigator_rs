@@ -154,6 +154,11 @@ commands! {
     GoBlockStart => "Block start";
     /// ^Q K: the cursor to the block's end.
     GoBlockEnd => "Block end";
+    /// ^K R, Editor > Edit > *Paste from...*: a file's text at the cursor,
+    /// marked.
+    ReadBlock => "Read block";
+    /// ^K W, Editor > Edit > *Copy to...*: the block written to a file.
+    WriteBlock => "Write block";
     /// ^Q D, Editor > Misc > *Insert date*: today's date at the cursor.
     InsertDate => "Insert date";
     /// ^Q T, Editor > Misc > *Insert time*: the time now at the cursor.

@@ -1125,11 +1125,16 @@ fn marked(keys: Vec<Action>) -> Marked {
 /// [`marked`], `text.txt` holding `text` if given.
 fn marked_with(text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
     let (_directory, root) = files();
+    marked_in(&root, text, keys)
+}
+
+/// [`marked_with`] in the fixture at `root`, which outlives it.
+fn marked_in(root: &Path, text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
     if let Some(text) = text {
         std::fs::write(root.join("text.txt"), text).unwrap();
     }
     let terminal = navkit::testing::FakeTerminal::new(80, 24);
-    let mut app = quiet_navigator(&root).with_terminal(terminal.clone());
+    let mut app = quiet_navigator(root).with_terminal(terminal.clone());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut actions = edit_text();
     actions.extend(keys);
@@ -2503,4 +2508,289 @@ fn one_undo_takes_the_date_alone_back() {
         ]),
     );
     assert_eq!(seen.text, b"x\n");
+}
+
+// -- ^K R and ^K W ------------------------------------------------------------------------------
+
+/// Type `name` into the file name box ^K R or ^K W opened, and Enter.
+fn named(name: &str) -> Vec<Action> {
+    let mut actions = vec![pause(), pause()];
+    actions.extend(typed(name));
+    actions.extend([press("enter"), pause(), pause()]);
+    actions
+}
+
+/// The top modal's prompt, if it is a `Dialog`.
+fn modal_prompt(seen: &Arc<Mutex<Vec<Option<String>>>>) -> Action {
+    record(seen, |context| {
+        let tree = &context.tree;
+        tree.modal()
+            .and_then(|modal| tree.find::<Dialog>(modal))
+            .map(|dialog| dialog.prompt.get_untracked())
+    })
+}
+
+#[test]
+fn ctrl_k_w_writes_the_block_to_a_file_beside_the_edited_one() {
+    let (_directory, root) = files();
+    marked_in(
+        &root,
+        Some(b"one\r\ntwo\r\nthree\r\n"),
+        then(vec![
+            shifted_times("down", 2),
+            ctrl_k("w"),
+            named("part.txt"),
+        ]),
+    );
+    // Remembered under the box's own history, not Shift+F4's.
+    let history = navml::history::shared();
+    assert_eq!(history.borrow().entries("blockfile"), ["part.txt"]);
+    assert!(history.borrow().entries("editfile").is_empty());
+    // The file's own breaks.
+    assert_eq!(
+        std::fs::read(root.join("part.txt")).unwrap(),
+        b"one\r\ntwo\r\n"
+    );
+}
+
+#[test]
+fn ctrl_k_w_asks_before_replacing_a_file() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("part.txt"), b"old").unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    marked_in(
+        &root,
+        Some(b"new\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+            vec![modal_prompt(&seen)],
+        ]),
+    );
+    let asked = seen.lock().unwrap()[0].clone().expect("a question");
+    assert!(asked.contains("already exists"), "{asked}");
+    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"old");
+    // Home first: the edit history brings the cursor back where the first
+    // run left it, at the line's end.
+    marked_in(
+        &root,
+        Some(b"new\n"),
+        then(vec![
+            vec![press("home"), shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+            vec![alt_letter('y'), pause(), pause()],
+        ]),
+    );
+    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"new");
+}
+
+#[test]
+fn ctrl_k_w_waits_for_a_block() {
+    use crate::widgets::editor::commands::WriteBlock;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"abc\n",
+        vec![record(&seen, |context| {
+            context.tree.command_enabled(&WriteBlock)
+        })],
+    );
+    assert!(!seen.lock().unwrap()[0]);
+}
+
+#[test]
+fn ctrl_k_w_writes_a_column_block_line_by_line() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let (_directory, root) = files();
+    marked_in(
+        &root,
+        Some(b"abcd\nefgh\n"),
+        then(vec![
+            vec![press("right")],
+            shifted_times("right", 2),
+            vec![shifted_key("down")],
+            ctrl_k("w"),
+            named("cols.txt"),
+        ]),
+    );
+    assert_eq!(std::fs::read(root.join("cols.txt")).unwrap(), b"bc\nfg");
+}
+
+#[test]
+fn ctrl_k_r_reads_a_file_in_at_the_cursor_and_marks_it() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("piece.txt"), b"X\nY").unwrap();
+    let seen = marked_in(
+        &root,
+        Some(b"ab\r\n"),
+        then(vec![vec![press("right")], ctrl_k("r"), named("piece.txt")]),
+    );
+    assert_eq!(seen.text, b"aX\r\nYb\r\n");
+    assert_eq!(seen.block_text, "X\nY");
+    assert_eq!(seen.cursor, (0, 1));
+}
+
+#[test]
+fn ctrl_k_r_says_when_the_file_cannot_be_read() {
+    let (_directory, root) = files();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let seen = marked_in(
+        &root,
+        Some(b"ab\n"),
+        then(vec![
+            ctrl_k("r"),
+            named("missing.txt"),
+            vec![modal_prompt(&said)],
+        ]),
+    );
+    let said = said.lock().unwrap()[0].clone().expect("an error");
+    assert!(said.contains("Cannot read"), "{said}");
+    assert_eq!(seen.text, b"ab\n");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn ctrl_k_w_says_a_directory_is_one() {
+    let (_directory, root) = files();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    marked_in(
+        &root,
+        Some(b"ab\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("dir"),
+            vec![modal_prompt(&said)],
+        ]),
+    );
+    let said = said.lock().unwrap()[0].clone().expect("an error");
+    assert!(said.ends_with("dir is a directory"), "{said}");
+}
+
+#[test]
+fn ctrl_k_w_leaves_a_short_lines_padding_out() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let (_directory, root) = files();
+    marked_in(
+        &root,
+        Some(b"abcd\nef\n"),
+        then(vec![
+            vec![press("right")],
+            shifted_times("right", 2),
+            vec![shifted_key("down")],
+            ctrl_k("w"),
+            named("cols.txt"),
+        ]),
+    );
+    assert_eq!(std::fs::read(root.join("cols.txt")).unwrap(), b"bc\nf");
+}
+
+#[test]
+fn ctrl_k_w_re_reads_the_panel_showing_the_directory() {
+    let (_directory, root) = files();
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(then(vec![
+        vec![shifted_key("end")],
+        ctrl_k("w"),
+        named("part.txt"),
+        vec![pause()],
+    ]));
+    run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
+    let tree = &app.context.tree;
+    let manager = tree.get::<Manager>(shell_in(tree).manager).unwrap();
+    let names: Vec<String> = tree
+        .get::<Panel>(manager.left)
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+    assert!(names.contains(&"part.txt".to_string()), "{names:?}");
+}
+
+#[test]
+fn ctrl_k_r_expands_the_home_directory() {
+    let (_directory, root) = files();
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let said = Arc::new(Mutex::new(Vec::new()));
+    marked_in(
+        &root,
+        Some(b"ab\n"),
+        then(vec![
+            ctrl_k("r"),
+            named("~/navigator-never-there.txt"),
+            vec![modal_prompt(&said)],
+        ]),
+    );
+    let said = said.lock().unwrap()[0].clone().expect("an error");
+    let wanted = format!(
+        "Cannot read {}",
+        home.join("navigator-never-there.txt").display()
+    );
+    assert!(said.starts_with(&wanted), "{said}");
+}
+
+#[test]
+fn ctrl_k_r_marks_nothing_for_an_empty_file() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("empty.txt"), b"").unwrap();
+    let seen = marked_in(
+        &root,
+        Some(b"ab\n"),
+        then(vec![ctrl_k("r"), named("empty.txt")]),
+    );
+    assert_eq!((seen.text, seen.block), (b"ab\n".to_vec(), None));
+}
+
+#[test]
+fn ctrl_k_r_marks_nothing_under_column_blocks() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let (_directory, root) = files();
+    std::fs::write(root.join("piece.txt"), b"XY").unwrap();
+    let seen = marked_in(
+        &root,
+        Some(b"ab\n"),
+        then(vec![ctrl_k("r"), named("piece.txt")]),
+    );
+    assert_eq!(seen.text, b"XYab\n");
+    assert_eq!((seen.block, seen.rectangle), (None, None));
+}
+
+#[test]
+fn without_persistent_blocks_ctrl_k_r_replaces_the_block() {
+    without_persistent_blocks();
+    let (_directory, root) = files();
+    std::fs::write(root.join("piece.txt"), b"XY").unwrap();
+    let seen = marked_in(
+        &root,
+        Some(b"abcd\n"),
+        then(vec![
+            shifted_times("right", 2),
+            ctrl_k("r"),
+            named("piece.txt"),
+        ]),
+    );
+    assert_eq!(seen.text, b"XYcd\n");
+    assert_eq!(seen.block_text, "XY");
+}
+
+#[test]
+fn escape_on_the_overwrite_question_keeps_the_file() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("part.txt"), b"old").unwrap();
+    marked_in(
+        &root,
+        Some(b"new\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+            vec![press("escape"), pause(), pause()],
+        ]),
+    );
+    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"old");
 }

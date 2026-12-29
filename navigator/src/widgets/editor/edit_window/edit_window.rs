@@ -22,13 +22,18 @@ use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
 use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
 use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
+use crate::editor::document::{decode, encode_into};
+use crate::editor::save::write_file;
 use crate::file_history::{place_window, recorded, window_values};
+use crate::filecopy::expand_user;
 use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
-use crate::widgets::editor::commands::SaveText;
+use crate::widgets::editor::commands::{ReadBlock, SaveText, WriteBlock};
+use crate::widgets::editor::edit_file_dialog::EditFileDialog;
 use crate::widgets::editor::file_editor::FileEditor;
 use crate::widgets::manager::panel::panel::error_text;
 
@@ -248,6 +253,142 @@ pub async fn save(waker: Waker, editor: WidgetId) -> bool {
     false
 }
 
+// -- ^K R and ^K W -------------------------------------------------------------
+
+/// Ask for a file's name, as Shift+F4 does; relative to the edited file's
+/// directory, or the working directory for an unnamed text.
+///
+/// Shift+F4's dialog with its own title and history, where DN had its file
+/// dialog (still to come).
+async fn block_file(waker: &Waker, editor: WidgetId, title: &'static str) -> Option<PathBuf> {
+    let here = waker
+        .ask(move |context| {
+            let path = context.tree.get::<FileEditor>(editor)?.path.get_untracked();
+            Some(path.and_then(|path| path.parent().map(Path::to_path_buf)))
+        })
+        .await
+        .flatten()?;
+    let answer = Dialog::execute(waker, move |tree| {
+        let id = EditFileDialog::insert(tree, Frame::default());
+        tree.find::<Dialog>(id)
+            .expect("a Dialog")
+            .modal()
+            .title
+            .set(title.to_string());
+        let entry = tree
+            .get::<EditFileDialog>(id)
+            .expect("an EditFileDialog")
+            .entry;
+        tree.get::<Field>(entry)
+            .expect("a Field")
+            .history_id
+            .set("blockfile".to_string());
+        id
+    })
+    .await
+    .ok()?;
+    let name = answer.get::<String>().filter(|name| !name.is_empty())?;
+    let here = match here {
+        Some(here) => here,
+        None => std::env::current_dir().unwrap_or_default(),
+    };
+    Some(here.join(expand_user(name)))
+}
+
+/// An error box saying `message`.
+async fn say(waker: &Waker, message: String) {
+    let _ = Dialog::execute(waker, move |tree| {
+        let id = Dialog::insert(tree, Frame::default());
+        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+        dialog.modal().title.set("Error".to_string());
+        dialog.prompt.set(message);
+        dialog.buttons.set("ok".to_string());
+        id
+    })
+    .await;
+}
+
+/// ^K W: the block to a file, asking before one is replaced.
+///
+/// The block is read before the name is asked for, as Python's is.
+pub async fn write_block(waker: Waker, editor: WidgetId) {
+    let Some(data) = waker
+        .ask(move |context| {
+            let text = context.tree.get::<FileEditor>(editor)?.block_file_text();
+            let mut data = Vec::new();
+            encode_into(&text, &mut data);
+            Some(data)
+        })
+        .await
+        .flatten()
+    else {
+        return;
+    };
+    let Some(path) = block_file(&waker, editor, "Write block to file").await else {
+        return;
+    };
+    if path.is_dir() {
+        say(&waker, format!("{} is a directory", path.display())).await;
+        return;
+    }
+    if path.exists() {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Ok(answer) = Dialog::execute(&waker, move |tree| {
+            let id = Dialog::insert(tree, Frame::default());
+            let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+            dialog.modal().title.set("Warning".to_string());
+            dialog
+                .prompt
+                .set(format!("File {name} already exists. Overwrite?"));
+            dialog.buttons.set("yes-no".to_string());
+            id
+        })
+        .await
+        else {
+            return;
+        };
+        if answer.get::<bool>() != Some(&true) {
+            return;
+        }
+    }
+    if let Err(error) = write_file(&path, &data) {
+        let reason = error_text(&error);
+        say(&waker, format!("Cannot write {}: {reason}", path.display())).await;
+        return;
+    }
+    waker.call(move |context| {
+        let tree = &mut context.tree;
+        // From the window, as Python's `self.emit` is.
+        if tree.contains(editor) {
+            let window = tree.parent(editor).unwrap_or(editor);
+            tree.emit_soon(window, FileSaved { path });
+        }
+    });
+}
+
+/// ^K R: a file's text at the cursor, which the editor marks.
+pub async fn read_block(waker: Waker, editor: WidgetId) {
+    let Some(path) = block_file(&waker, editor, "Read block from file").await else {
+        return;
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(error) => {
+            let reason = error_text(&error);
+            say(&waker, format!("Cannot read {}: {reason}", path.display())).await;
+            return;
+        }
+    };
+    waker.call(move |context| {
+        if let Some(on) = context.tree.get::<FileEditor>(editor) {
+            on.read_block(&decode(&data));
+        }
+    });
+}
+
 /// `dlQueryModified`: save, lose, or stay open.  True when the window may
 /// close.
 async fn ask_to_close(waker: Waker, editor: WidgetId) -> bool {
@@ -390,14 +531,25 @@ impl Widget for EditWindow {
     }
 
     fn handles(&self) -> Vec<EventType> {
-        vec![EventType::of::<SaveText>()]
+        vec![
+            EventType::of::<SaveText>(),
+            EventType::of::<ReadBlock>(),
+            EventType::of::<WriteBlock>(),
+        ]
     }
 
+    /// ^K W waits for a block.
     fn enables(&self, id: WidgetId, tree: &Tree, command: &dyn Command) -> bool {
+        if (command as &dyn std::any::Any).is::<WriteBlock>() {
+            return tree
+                .get::<FileEditor>(self.editor)
+                .is_some_and(FileEditor::has_block);
+        }
         self.markup.base.enables(id, tree, command)
     }
 
-    /// F2: `cmSaveText`, started as a task since a failure shows a dialog.
+    /// F2: `cmSaveText`, started as a task since a failure shows a dialog;
+    /// ^K R and ^K W likewise.
     fn on_custom_event<'a>(
         &'a mut self,
         id: WidgetId,
@@ -407,6 +559,18 @@ impl Widget for EditWindow {
         if event.is::<SaveText>() {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(save(waker, self.editor));
+            }
+            return handled(true);
+        }
+        // ^K R and ^K W: tasks, since they ask for a file's name.
+        if event.is::<ReadBlock>() || event.is::<WriteBlock>() {
+            if let Some(waker) = tree.waker() {
+                let editor = self.editor;
+                let _ = if event.is::<ReadBlock>() {
+                    tree.spawn(read_block(waker, editor))
+                } else {
+                    tree.spawn(write_block(waker, editor))
+                };
             }
             return handled(true);
         }
