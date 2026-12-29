@@ -1883,6 +1883,24 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   typing). The search tests' `searched` pauses three times more before looking: under a loaded machine a search's
   task did not always finish in one. The pty driver's `paragraph` mode justifies, right-aligns, centres and
   left-aligns a typed paragraph in a new file, with *Format Margins* from the menu between.
+- Paragraph autowrap (Python's `45baf49e4`): Editor's **`autowrap`** and **`justify_on_wrap`** are honoured, each
+  editor seeding its own `FileEditor::autowrap`/`justify_on_wrap` (`Reactive<bool>`) from them, switched and
+  ticked by Editor > Options > *Auto wrap* and *Justify on wrap* (nav's `SwitchSave` and `SwitchWrap`, DN's
+  `cmSwitchSave`/`cmSwitchWrap` names; handled and checked by the editor). `paragraph::wrap_line(text, cursor,
+  left, right, justify)` is `SplitString` (`WRAP_BREAKS`: a blank or `,:.?!+;`; trailing blanks first; a line with
+  no break before the margin, or blanks alone before it, cut at the margin -- Python's departure; with `justify`
+  the line kept widened by `justify_to`, `AutoJustify`, keeping its indent) answering a `Wrapped` (both lines and
+  the cursor's place). `FileEditor::type_text` wraps after the typing's own group when the cursor's column was at
+  or past the right margin, in one undo group of its own (`wrap`), the new line joined by the text's own break.
+  **Known difference**: a negative right margin, which only a hand-edited file can give, cuts at the line's start,
+  where Python's slices count back from its end. Tests beyond Python's (mutations showed them uncaught): every
+  break character, a line exactly at the margin, blanks alone before the break, blanks dropped after the cut, a
+  cursor in the trailing blanks and at the end of what stays, an indent kept by justify, the negative margin;
+  typing before the margin, inside a word past it, CR+LF kept, and a tab line whose cursor stays on its line.
+  Equivalent mutants left: the cursor's `>= tail_start` as `>` (the next branch answers the same place),
+  `justify_to`'s one-word guard (`justify` leaves one part alone), and the `moved()` before the wrap (a group
+  begun with no merge never joins typing). The pty driver's `autowrap` mode types past the margin twice, undoes a
+  wrap and switches *Auto wrap* off from the menu.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1894,7 +1912,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `75b5daebf` "Paragraph formatting". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `45baf49e4` "Paragraph autowrap". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1905,7 +1923,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `45baf49e4` "Paragraph autowrap". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `9182bb0e0` "Autobrackets". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

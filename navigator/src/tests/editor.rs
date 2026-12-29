@@ -5385,3 +5385,134 @@ fn formatting_is_disabled_while_the_block_is_hidden() {
     run_app(&mut app, actions).unwrap();
     assert_eq!(*seen.lock().unwrap(), [false, true, false]);
 }
+
+// -- Auto wrap and Justify on wrap --------------------------------------------------------------
+
+const FOX: &[u8] = b"the quick brown fox\n";
+
+fn wrapping(justify: bool) {
+    let editor = &crate::settings::shared().editor;
+    editor.autowrap.set(true);
+    editor.justify_on_wrap.set(justify);
+    margins(0, 20, 5);
+}
+
+fn at_the_end_typed(text: &str) -> Vec<Action> {
+    let mut keys = vec![press("end")];
+    keys.extend(typed(text));
+    keys
+}
+
+#[test]
+fn typing_past_the_margin_wraps_with_auto_wrap() {
+    wrapping(false);
+    let seen = text_editor(FOX, at_the_end_typed(" jumps"));
+    assert_eq!(seen.text, b"the quick brown fox\njumps\n");
+    assert_eq!(seen.cursor, (1, 5));
+}
+
+#[test]
+fn without_auto_wrap_the_line_just_grows() {
+    margins(0, 20, 5);
+    let seen = text_editor(FOX, at_the_end_typed(" jumps"));
+    assert_eq!(seen.text, b"the quick brown fox jumps\n");
+}
+
+#[test]
+fn justify_on_wrap_widens_the_line_left_behind() {
+    wrapping(true);
+    let seen = text_editor(FOX, at_the_end_typed(" jumps"));
+    assert_eq!(seen.text, b"the  quick brown fox\njumps\n");
+}
+
+#[test]
+fn one_undo_takes_the_wrap_back_and_keeps_the_typing() {
+    wrapping(false);
+    let mut keys = at_the_end_typed(" j");
+    keys.push(with("backspace", false, true));
+    let seen = text_editor(FOX, keys);
+    assert_eq!(seen.text, b"the quick brown fox j\n");
+}
+
+#[test]
+fn editor_options_switch_and_tick_both() {
+    use crate::widgets::editor::commands::{SwitchSave, SwitchWrap};
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"x\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    type Ticks = Arc<Mutex<Vec<(Option<bool>, Option<bool>)>>>;
+    let look = |seen: &Ticks| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            let editor = tree.get::<FileEditor>(id).unwrap();
+            (
+                editor.checks(id, tree, &SwitchSave),
+                editor.checks(id, tree, &SwitchWrap),
+            )
+        })
+    };
+    let mut actions = edit_text();
+    actions.push(look(&seen));
+    actions.extend([
+        run_command(SwitchSave),
+        pause(),
+        run_command(SwitchWrap),
+        pause(),
+    ]);
+    actions.push(look(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(Some(false), Some(false)), (Some(true), Some(true))]
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn typing_before_the_margin_does_not_wrap_a_long_line() {
+    wrapping(false);
+    let mut keys = vec![press("home")];
+    keys.extend(typed("x"));
+    let seen = text_editor(b"the quick brown fox jumps\n", keys);
+    assert_eq!(seen.text, b"xthe quick brown fox jumps\n");
+}
+
+#[test]
+fn typing_inside_a_word_past_the_margin_keeps_the_cursor_in_it() {
+    wrapping(false);
+    let mut keys = vec![press("home")];
+    keys.extend(rights(22));
+    keys.extend(typed("x"));
+    let seen = text_editor(b"the quick brown fox jumps over\n", keys);
+    assert_eq!(seen.text, b"the quick brown fox\njuxmps over\n");
+    assert_eq!(seen.cursor, (1, 3));
+}
+
+#[test]
+fn a_wrap_breaks_the_line_as_the_text_does() {
+    wrapping(false);
+    let seen = text_editor(b"the quick brown fox\r\n", at_the_end_typed(" jumps"));
+    assert_eq!(seen.text, b"the quick brown fox\r\njumps\r\n");
+}
+
+#[test]
+fn a_wrap_can_leave_the_cursor_on_its_line() {
+    // Three tabs put the cursor's column past the margin while its index is
+    // still inside what stays.
+    wrapping(false);
+    let mut keys = vec![press("home")];
+    keys.extend(rights(4));
+    keys.extend(typed("z"));
+    let line = format!("\t\t\taa {}\n", "b".repeat(25));
+    let seen = text_editor(line.as_bytes(), keys);
+    assert_eq!(
+        seen.text,
+        format!("\t\t\taza\n{}\n", "b".repeat(25)).into_bytes()
+    );
+    assert_eq!(seen.cursor.0, 0);
+}

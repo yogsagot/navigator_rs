@@ -59,8 +59,8 @@ use crate::widgets::editor::commands::{
     LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
     MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock,
     Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch,
-    SwitchBlock, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock,
-    WordLeft, WordRight, movement_extend,
+    SwitchBlock, SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo,
+    UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -526,6 +526,11 @@ pub struct FileEditor {
     /// Column blocks rather than stream ones: DN's `VertBlock`, switched by
     /// Editor > Options > *Vertical blocks*.
     pub vertical_blocks: Reactive<bool>,
+    /// `AutoWrap`: a line typed past the right margin wraps; `AutoJustify`:
+    /// the line it leaves is widened to the margin.  Seeded from the Editor
+    /// setup, switched for this editor alone from Editor > Options.
+    pub autowrap: Reactive<bool>,
+    pub justify_on_wrap: Reactive<bool>,
     /// The marked stream block, its start before its end, or None: from one
     /// place in the text to another.  It stays when the cursor moves, as
     /// DN's *Persistent blocks* kept it, and follows the edits made around it
@@ -629,11 +634,17 @@ impl FileEditor {
             i64::from(settings.editor.right_margin.get_untracked()),
             i64::from(settings.editor.paragraph.get_untracked()),
         )));
+        let autowrap =
+            Reactive::new(settings.editor.autowrap.get_untracked()).named("FileEditor.autowrap");
+        let justify_on_wrap = Reactive::new(settings.editor.justify_on_wrap.get_untracked())
+            .named("FileEditor.justify_on_wrap");
         FileEditor {
             geometry,
             buffer,
             tab_size,
             margins,
+            autowrap,
+            justify_on_wrap,
             path: Reactive::new(None).named("FileEditor.path"),
             revision,
             line,
@@ -2229,7 +2240,12 @@ impl FileEditor {
     }
 
     /// Characters typed at the cursor, inserted or over what is there.
+    ///
+    /// Typed at or past the right margin with *Auto wrap* on, the line then
+    /// wraps ([`FileEditor::wrap`]), as `InputChar` called `SplitString` once
+    /// `LastX >= RightSide`.
     pub fn type_text(&self, typed: &[Code]) {
+        let column = self.col.get_untracked();
         self.begin_replacing(Some(Merge::Type));
         let at = self.pad();
         if self.overwrite.get_untracked() {
@@ -2239,6 +2255,37 @@ impl FileEditor {
         let end = self.insert_at(at, typed);
         self.go(end);
         self.end();
+        let right = self.margins.get().1;
+        if self.autowrap.get_untracked() && i64::try_from(column).unwrap_or(i64::MAX) >= right {
+            self.wrap();
+        }
+    }
+
+    /// `SplitString`: the cursor's line split at the margin, an undo step of
+    /// its own.
+    fn wrap(&self) {
+        let (left, right, _) = self.margins.get();
+        let text = self.current();
+        let split = paragraph::wrap_line(
+            &text,
+            self.mark_pos().index,
+            left,
+            right,
+            self.justify_on_wrap.get_untracked(),
+        );
+        let Some((head, tail, (down, index))) = split else {
+            return;
+        };
+        let line = self.line.get_untracked();
+        let mut joined = head;
+        joined.extend(self.buffer.borrow().document.newline.text());
+        joined.extend(tail);
+        self.moved();
+        self.begin(None);
+        self.delete_range(Pos::new(line, 0), Pos::new(line, text.len()));
+        self.insert_at(Pos::new(line, 0), &joined);
+        self.end();
+        self.go(Pos::new(line + down, index));
     }
 
     /// A paste: line breaks become the file's own.
@@ -2665,6 +2712,12 @@ impl FileEditor {
             self.undo();
         } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
+        } else if command.is::<SwitchSave>() {
+            // `AutoWrap := not AutoWrap`.
+            self.autowrap.update(|on| !on);
+        } else if command.is::<SwitchWrap>() {
+            // `AutoJustify := not AutoJustify`.
+            self.justify_on_wrap.update(|on| !on);
         } else {
             return false;
         }
@@ -2920,6 +2973,8 @@ impl Widget for FileEditor {
             EventType::of::<ClipboardPaste>(),
             EventType::of::<Clear>(),
             EventType::of::<SwitchBlock>(),
+            EventType::of::<SwitchSave>(),
+            EventType::of::<SwitchWrap>(),
             EventType::of::<SortBlock>(),
             EventType::of::<BracketPair>(),
             EventType::of::<CalcBlock>(),
@@ -2988,10 +3043,19 @@ impl Widget for FileEditor {
 
     /// Editor > Options ticks *Vertical blocks* while column blocks are in
     /// force.
+    /// Editor > Options ticks *Vertical blocks*, *Auto wrap* and *Justify on
+    /// wrap* while they are on (`SetM`).
     fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
-        (command as &dyn Any)
-            .is::<SwitchBlock>()
-            .then(|| self.vertical_blocks.get())
+        let command = command as &dyn Any;
+        if command.is::<SwitchBlock>() {
+            Some(self.vertical_blocks.get())
+        } else if command.is::<SwitchSave>() {
+            Some(self.autowrap.get())
+        } else if command.is::<SwitchWrap>() {
+            Some(self.justify_on_wrap.get())
+        } else {
+            None
+        }
     }
 
     /// Re-follow the cursor when the size changes, as Python's `layout`

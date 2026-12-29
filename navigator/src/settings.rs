@@ -714,8 +714,8 @@ section! {
             "Backspace in the leading blanks goes back to the indent of a line above";
         auto_brackets: bool = false, "Close brackets as they are typed", honoured = false;
         auto_indent: bool = true, "Enter indents the new line as the one above";
-        autowrap: bool = false, "Wrap at the right margin", honoured = false;
-        justify_on_wrap: bool = false, "Justify on wrap", honoured = false;
+        autowrap: bool = false, "A new editor wraps a line typed past the right margin";
+        justify_on_wrap: bool = false, "A new editor widens the line a wrap leaves to the margin";
         vertical_blocks: bool = false, "Column blocks rather than stream ones";
         optimal_fill: bool = false, "Optimal fill with tabs", honoured = false;
         highlight_line: bool = false, "Highlight the cursor's line", honoured = false;

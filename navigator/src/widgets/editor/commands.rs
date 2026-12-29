@@ -185,6 +185,12 @@ commands! {
     /// `cmFCenter`: Alt+C, ^B^C -- the block one paragraph, centred between
     /// the margins.
     FCenter => "Center";
+    /// `cmSwitchSave`: Editor > Options > *Auto wrap* -- DN's name for the
+    /// switch that wraps a line typed past the right margin (`AutoWrap`).
+    SwitchSave => "Auto wrap";
+    /// `cmSwitchWrap`: Editor > Options > *Justify on wrap* -- the line a wrap
+    /// leaves behind widened to the margin (`AutoJustify`).
+    SwitchWrap => "Justify on wrap";
     /// `cmSetMargins`: Editor > Paragraph > *Margins...* -- this editor's
     /// margins.
     SetMargins => "Margins";
