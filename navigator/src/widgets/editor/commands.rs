@@ -117,51 +117,56 @@ commands! {
     ClipboardCopy => "Copy";
     /// `cmPaste`: Shift+Ins -- the clipboard at the cursor.
     ClipboardPaste => "Paste";
-    /// `cmClear`: Ctrl+Del -- the block out of the text, the clipboard
+    /// `cmClear`: Ctrl+Del, ^K^Y -- the block out of the text, the clipboard
     /// untouched.
-    ClearBlock => "Clear";
+    Clear => "Clear";
     // -- the ^K and ^Q block commands --
     //
     // WordStar's two-key commands, which DN's `EDITOR COMMANDS` kept: Ctrl+K
-    // then a letter, the letter with or without Ctrl.  Named after what they
-    // do, DN's own `cm*` names for them not being to hand.
-    /// ^K B: the block begins at the cursor.
-    MarkBlockStart => "Block start";
-    /// ^K K: the block ends at the cursor.
-    MarkBlockEnd => "Block end";
-    /// ^K H: unmark the block.
+    // then a letter, the letter with or without Ctrl.  Each named after its
+    // `cm*` in that table.
+    /// `cmBlockStart`: ^K^B -- the block begins at the cursor.
+    BlockStart => "Block start";
+    /// `cmBlockEnd`: ^K^K -- the block ends at the cursor.
+    BlockEnd => "Block end";
+    /// `cmHideBlock`: ^K^H -- unmark the block.
     HideBlock => "Hide block";
-    /// ^K C: a copy of the block at the cursor, marked in its place.
+    /// `cmCopyBlock`: ^K^C -- a copy of the block at the cursor, marked in
+    /// its place.
     CopyBlock => "Copy block";
-    /// ^K V: the block moved to the cursor.
+    /// `cmMoveBlock`: ^K^V -- the block moved to the cursor.
     MoveBlock => "Move block";
-    /// ^K I: every line of the block a column further right.
+    /// `cmIndentBlock`: ^K^I -- every line of the block a column further
+    /// right.
     IndentBlock => "Indent";
-    /// ^K U: every line of the block a column further left, where a blank
-    /// allows.
+    /// `cmUnindentBlock`: ^K^U -- every line of the block a column further
+    /// left, where a blank allows.
     UnindentBlock => "Unindent";
-    /// ^K [: the block in upper case.
-    UppercaseBlock => "Uppercase";
-    /// ^K ]: the block in lower case.
-    LowercaseBlock => "Lowercase";
-    /// ^K \\: each word of the block capitalised.
+    /// `cmUpcaseBlock`: ^K^[ -- the block in upper case.
+    UpcaseBlock => "Uppercase";
+    /// `cmLowcaseBlock`: ^K^] -- the block in lower case.
+    LowcaseBlock => "Lowercase";
+    /// `cmCapitalizeBlock`: ^K^\\ -- each word of the block capitalised.
     CapitalizeBlock => "Capitalize";
-    /// ^K T: the word at the cursor, marked.
+    /// `cmMarkWord`: ^K^T -- the word at the cursor, marked.
     MarkWord => "Mark word";
-    /// ^K L: the cursor's line, marked.
+    /// `cmMarkLine`: ^K^L -- the cursor's line, marked.
     MarkLine => "Mark line";
-    /// ^Q B: the cursor to the block's start.
-    GoBlockStart => "Block start";
-    /// ^Q K: the cursor to the block's end.
-    GoBlockEnd => "Block end";
-    /// ^K R, Editor > Edit > *Paste from...*: a file's text at the cursor,
-    /// marked.
-    ReadBlock => "Read block";
-    /// ^K W, Editor > Edit > *Copy to...*: the block written to a file.
-    WriteBlock => "Write block";
-    /// ^Q D, Editor > Misc > *Insert date*: today's date at the cursor.
+    /// `cmMoveBlockStart`: ^Q^B -- the cursor to the block's start.
+    MoveBlockStart => "Block start";
+    /// `cmMoveBlockEnd`: ^Q^K -- the cursor to the block's end.
+    MoveBlockEnd => "Block end";
+    /// `cmBlockRead`: ^K^R -- Editor > Edit > *Paste from...*: a file's text
+    /// at the cursor, marked.
+    BlockRead => "Read block";
+    /// `cmBlockWrite`: ^K^W -- Editor > Edit > *Copy to...*: the block
+    /// written to a file.
+    BlockWrite => "Write block";
+    /// `cmInsertDate`: ^Q^D -- Editor > Misc > *Insert date*: today's date at
+    /// the cursor.
     InsertDate => "Insert date";
-    /// ^Q T, Editor > Misc > *Insert time*: the time now at the cursor.
+    /// `cmInsertTime`: ^Q^T -- Editor > Misc > *Insert time*: the time now at
+    /// the cursor.
     InsertTime => "Insert time";
     /// Editor > Options > *Vertical blocks*: column blocks, or stream ones
     /// (DN's `VertBlock`).

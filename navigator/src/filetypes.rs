@@ -25,6 +25,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use navml::fnmatch::fnmatch_case;
+
 /// A file's *type* -> class, keyed by Midnight Commander's one-character
 /// mark (`DirEntry::type_mark`).  `/` is missing on purpose: a plain
 /// directory is already `.directory`.
@@ -161,62 +163,5 @@ pub fn category_of(name: &str, is_dir: bool, mark: char) -> Option<&'static str>
 /// ignores the extension's case ([`category_of`]), which is a matter of
 /// display, not of which files an operation takes.
 pub fn matches(name: &str, patterns: &[String]) -> bool {
-    let name: Vec<char> = name.chars().collect();
-    patterns.iter().any(|pattern| {
-        let pattern: Vec<char> = pattern.chars().collect();
-        fnmatch(&name, &pattern)
-    })
-}
-
-/// Python's `fnmatch.fnmatchcase`: `*`, `?`, `[seq]` and `[!seq]` (with
-/// ranges), anything else literal, and a `[` that never closes literal too.
-fn fnmatch(name: &[char], pattern: &[char]) -> bool {
-    match pattern.first() {
-        None => name.is_empty(),
-        Some('*') => (0..=name.len()).any(|skip| fnmatch(&name[skip..], &pattern[1..])),
-        Some('?') => !name.is_empty() && fnmatch(&name[1..], &pattern[1..]),
-        Some('[') => match bracket(pattern) {
-            Some((set, negated, length)) => {
-                let Some(&first) = name.first() else {
-                    return false;
-                };
-                let inside = set.iter().any(|&(low, high)| low <= first && first <= high);
-                inside != negated && fnmatch(&name[1..], &pattern[length..])
-            }
-            None => name.first() == Some(&'[') && fnmatch(&name[1..], &pattern[1..]),
-        },
-        Some(&literal) => name.first() == Some(&literal) && fnmatch(&name[1..], &pattern[1..]),
-    }
-}
-
-/// A bracket expression's members, each an inclusive range.
-type Ranges = Vec<(char, char)>;
-
-/// The bracket expression at the head of `pattern`: its ranges, whether it
-/// is negated, and how many characters it took -- `None` if it never
-/// closes.  A `]` first in the set is a member, as `fnmatch` reads it.
-fn bracket(pattern: &[char]) -> Option<(Ranges, bool, usize)> {
-    let mut index = 1;
-    let negated = pattern.get(index) == Some(&'!');
-    if negated {
-        index += 1;
-    }
-    let start = index;
-    let mut set = Vec::new();
-    loop {
-        let &char = pattern.get(index)?;
-        if char == ']' && index > start {
-            return Some((set, negated, index + 1));
-        }
-        if pattern.get(index + 1) == Some(&'-')
-            && let Some(&high) = pattern.get(index + 2)
-            && high != ']'
-        {
-            set.push((char, high));
-            index += 3;
-        } else {
-            set.push((char, char));
-            index += 1;
-        }
-    }
+    patterns.iter().any(|pattern| fnmatch_case(name, pattern))
 }

@@ -294,6 +294,7 @@ fn the_shipped_components_build() {
             "widgets/dialog/date_field/date_field_nml.rs",
             "widgets/dialog/dialog/dialog_nml.rs",
             "widgets/dialog/field/field_nml.rs",
+            "widgets/dialog/file_dialog/file_dialog_nml.rs",
             "widgets/dialog/input_line/input_line_nml.rs",
             "widgets/dialog/label/label_nml.rs",
             "widgets/dialog/list_viewer/list_viewer_nml.rs",

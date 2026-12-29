@@ -202,12 +202,20 @@ fn local_now() -> (Date, TimeOfDay) {
     if let Some(pinned) = PINNED.with(Cell::get) {
         return pinned;
     }
-    // SAFETY: `time` with a null pointer only returns; `localtime_r` writes
-    // the zeroed `tm` it is given and nothing else.
+    // SAFETY: `time` with a null pointer only returns.
+    local_time(unsafe { libc::time(std::ptr::null_mut()) })
+}
+
+/// The local date and time `seconds` after the epoch:
+/// `time.localtime(seconds)`, to the second.  The pinned clock does not
+/// apply: this is a moment given, not now.
+pub fn local_time(seconds: i64) -> (Date, TimeOfDay) {
+    let at = seconds as libc::time_t;
+    // SAFETY: `localtime_r` writes the zeroed `tm` it is given and nothing
+    // else.
     let tm = unsafe {
-        let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
+        libc::localtime_r(&at, &mut tm);
         tm
     };
     let date =

@@ -205,7 +205,7 @@ pub fn run(request: &EraseRequest, job: &EraseJob) -> Vec<PathBuf> {
 }
 
 /// `access(W_OK)`: Python's `os.access(path, os.W_OK)`.
-fn writable(path: &Path) -> bool {
+pub(crate) fn writable(path: &Path) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };

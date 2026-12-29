@@ -12,8 +12,10 @@ use navkit::events::{Event, PasteEvent};
 use navkit::testing::{Action, run_app, run_app_settling};
 use navkit::{KeyEvent, WidgetId};
 use navml::widgets::desktop::Desktop;
+use navml::widgets::dialog::button::Button;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::file_dialog::FileDialog;
 use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::menu::menu_box::MenuBox;
 use navml::widgets::menu::sub_menu::{self, Anchor};
@@ -22,6 +24,7 @@ use tempfile::TempDir;
 use super::{desktop, quiet_navigator, row_of, typed};
 use crate::Navigator;
 use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::editor::edit_window::edit_window::BLOCK_FILE_HISTORY;
 use crate::widgets::editor::file_editor::FileEditor;
 use crate::widgets::manager::panel::Panel;
 use crate::widgets::shell::command_line::CommandLine;
@@ -1275,9 +1278,7 @@ fn the_block_is_painted_in_its_own_colour() {
 
 #[test]
 fn cut_copy_and_clear_wait_for_a_block() {
-    use crate::widgets::editor::commands::{
-        ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste,
-    };
+    use crate::widgets::editor::commands::{Clear, ClipboardCopy, ClipboardCut, ClipboardPaste};
     use navkit::Widget as _;
     let (_directory, root) = files();
     let mut app = navigator(&root);
@@ -1291,7 +1292,7 @@ fn cut_copy_and_clear_wait_for_a_block() {
         (
             editor.enables(id, tree, &ClipboardCut),
             editor.enables(id, tree, &ClipboardCopy),
-            editor.enables(id, tree, &ClearBlock),
+            editor.enables(id, tree, &Clear),
             editor.enables(id, tree, &ClipboardPaste),
         )
     }));
@@ -1361,9 +1362,7 @@ fn a_line_break_in_the_block_is_painted_one_cell_past_the_line() {
 
 #[test]
 fn the_edit_menu_runs_cut_copy_paste_and_clear() {
-    use crate::widgets::editor::commands::{
-        ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste,
-    };
+    use crate::widgets::editor::commands::{Clear, ClipboardCopy, ClipboardCut, ClipboardPaste};
     use navkit::commands::{Command, same_command};
     use navml::widgets::menu::menu_item::MenuItem;
     let (_directory, root) = files();
@@ -1379,7 +1378,7 @@ fn the_edit_menu_runs_cut_copy_paste_and_clear() {
             ("Cut", &ClipboardCut),
             ("Copy", &ClipboardCopy),
             ("Paste", &ClipboardPaste),
-            ("Clear", &ClearBlock),
+            ("Clear", &Clear),
         ];
         wanted
             .iter()
@@ -2510,14 +2509,22 @@ fn one_undo_takes_the_date_alone_back() {
     assert_eq!(seen.text, b"x\n");
 }
 
-// -- ^K R and ^K W ------------------------------------------------------------------------------
+// -- ^K R and ^K W, through DN's file dialog ------------------------------------------------
 
-/// Type `name` into the file name box ^K R or ^K W opened, and Enter.
+/// Type `name` in the file dialog's name line, and OK.
 fn named(name: &str) -> Vec<Action> {
     let mut actions = vec![pause(), pause()];
     actions.extend(typed(name));
     actions.extend([press("enter"), pause(), pause()]);
     actions
+}
+
+/// The Editor setup's *Line divisor*.
+fn divisor(name: &str) {
+    crate::settings::shared()
+        .editor
+        .line_divisor
+        .set(name.to_string());
 }
 
 /// The top modal's prompt, if it is a `Dialog`.
@@ -2531,22 +2538,19 @@ fn modal_prompt(seen: &Arc<Mutex<Vec<Option<String>>>>) -> Action {
 }
 
 #[test]
-fn ctrl_k_w_writes_the_block_to_a_file_beside_the_edited_one() {
+fn ctrl_k_w_writes_the_block_with_the_line_divisor() {
+    divisor("crlf");
     let (_directory, root) = files();
     marked_in(
         &root,
-        Some(b"one\r\ntwo\r\nthree\r\n"),
+        Some(b"one\ntwo\nthree\n"),
         then(vec![
             shifted_times("down", 2),
             ctrl_k("w"),
             named("part.txt"),
         ]),
     );
-    // Remembered under the box's own history, not Shift+F4's.
-    let history = navml::history::shared();
-    assert_eq!(history.borrow().entries("blockfile"), ["part.txt"]);
-    assert!(history.borrow().entries("editfile").is_empty());
-    // The file's own breaks.
+    // DN's BlockWrite: the Editor setup's divisor, none after the last line.
     assert_eq!(
         std::fs::read(root.join("part.txt")).unwrap(),
         b"one\r\ntwo\r\n"
@@ -2554,10 +2558,11 @@ fn ctrl_k_w_writes_the_block_to_a_file_beside_the_edited_one() {
 }
 
 #[test]
-fn ctrl_k_w_asks_before_replacing_a_file() {
+fn ctrl_k_w_asks_overwrite_append_or_cancel() {
+    divisor("lf");
     let (_directory, root) = files();
     std::fs::write(root.join("part.txt"), b"old").unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::new(Mutex::new(Vec::new()));
     marked_in(
         &root,
         Some(b"new\n"),
@@ -2565,36 +2570,59 @@ fn ctrl_k_w_asks_before_replacing_a_file() {
             vec![shifted_key("end")],
             ctrl_k("w"),
             named("part.txt"),
-            vec![modal_prompt(&seen)],
+            vec![
+                record(&asked, |context| {
+                    let tree = &context.tree;
+                    let dialog = tree.modal().and_then(|modal| tree.find::<Dialog>(modal))?;
+                    let no = tree.get::<Button>(dialog.no)?.text.get_untracked();
+                    Some((dialog.prompt.get_untracked(), no))
+                }),
+                alt_letter('p'),
+                pause(),
+                pause(),
+            ],
         ]),
     );
-    let asked = seen.lock().unwrap()[0].clone().expect("a question");
-    assert!(asked.contains("already exists"), "{asked}");
-    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"old");
-    // Home first: the edit history brings the cursor back where the first
-    // run left it, at the line's end.
+    let (prompt, no) = asked.lock().unwrap()[0].clone().expect("a question");
+    assert!(prompt.contains("already exists"), "{prompt}");
+    assert_eq!(no, "A~p~pend");
+    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"oldnew");
+}
+
+#[test]
+fn ctrl_k_w_overwrites_on_yes_and_keeps_a_read_only_file_read_only() {
+    let (_directory, root) = files();
+    let target = root.join("part.txt");
+    std::fs::write(&target, b"old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
     marked_in(
         &root,
         Some(b"new\n"),
         then(vec![
-            vec![press("home"), shifted_key("end")],
+            vec![shifted_key("end")],
             ctrl_k("w"),
             named("part.txt"),
             vec![alt_letter('y'), pause(), pause()],
+            // "Modify it anyway?" -- OK.
+            vec![press("enter"), pause(), pause()],
         ]),
     );
-    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"new");
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
 }
 
 #[test]
 fn ctrl_k_w_waits_for_a_block() {
-    use crate::widgets::editor::commands::WriteBlock;
+    use crate::widgets::editor::commands::BlockWrite;
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     text_editor(
         b"abc\n",
         vec![record(&seen, |context| {
-            context.tree.command_enabled(&WriteBlock)
+            context.tree.command_enabled(&BlockWrite)
         })],
     );
     assert!(!seen.lock().unwrap()[0]);
@@ -2602,6 +2630,7 @@ fn ctrl_k_w_waits_for_a_block() {
 
 #[test]
 fn ctrl_k_w_writes_a_column_block_line_by_line() {
+    divisor("lf");
     crate::settings::shared().editor.vertical_blocks.set(true);
     let (_directory, root) = files();
     marked_in(
@@ -2619,21 +2648,31 @@ fn ctrl_k_w_writes_a_column_block_line_by_line() {
 }
 
 #[test]
-fn ctrl_k_r_reads_a_file_in_at_the_cursor_and_marks_it() {
+fn ctrl_k_r_reads_a_file_in_marks_it_and_ends_column_blocks() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
     let (_directory, root) = files();
     std::fs::write(root.join("piece.txt"), b"X\nY").unwrap();
+    let vertical = Arc::new(Mutex::new(Vec::new()));
     let seen = marked_in(
         &root,
         Some(b"ab\r\n"),
-        then(vec![vec![press("right")], ctrl_k("r"), named("piece.txt")]),
+        then(vec![
+            vec![press("right")],
+            ctrl_k("r"),
+            named("piece.txt"),
+            vec![record(&vertical, |context| {
+                editor(&context.tree).vertical_blocks.get_untracked()
+            })],
+        ]),
     );
     assert_eq!(seen.text, b"aX\r\nYb\r\n");
+    assert!(!vertical.lock().unwrap()[0]);
     assert_eq!(seen.block_text, "X\nY");
     assert_eq!(seen.cursor, (0, 1));
 }
 
 #[test]
-fn ctrl_k_r_says_when_the_file_cannot_be_read() {
+fn ctrl_k_r_says_a_name_in_no_directory_is_invalid() {
     let (_directory, root) = files();
     let said = Arc::new(Mutex::new(Vec::new()));
     let seen = marked_in(
@@ -2641,37 +2680,69 @@ fn ctrl_k_r_says_when_the_file_cannot_be_read() {
         Some(b"ab\n"),
         then(vec![
             ctrl_k("r"),
-            named("missing.txt"),
+            named("nowhere/x.txt"),
             vec![modal_prompt(&said)],
         ]),
     );
-    let said = said.lock().unwrap()[0].clone().expect("an error");
-    assert!(said.contains("Cannot read"), "{said}");
+    assert_eq!(
+        *said.lock().unwrap(),
+        [Some("Invalid file name.".to_string())]
+    );
     assert_eq!(seen.text, b"ab\n");
 }
 
 // Beyond Python's: mutations showed these uncaught.
 
 #[test]
-fn ctrl_k_w_says_a_directory_is_one() {
+fn the_file_dialog_lists_the_active_panel_and_keeps_the_full_path() {
     let (_directory, root) = files();
-    let said = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    // The active panel moved into `dir` under the editor: the dialog lists
+    // there, not the edited file's directory.
+    let inner = root.join("dir");
     marked_in(
         &root,
         Some(b"ab\n"),
         then(vec![
+            vec![Action::call(move |context| {
+                let tree = &context.tree;
+                let manager = tree.get::<Manager>(shell_in(tree).manager).unwrap();
+                tree.get::<Panel>(manager.left).unwrap().path.set(inner);
+            })],
             vec![shifted_key("end")],
             ctrl_k("w"),
-            named("dir"),
-            vec![modal_prompt(&said)],
+            vec![
+                pause(),
+                pause(),
+                record(&seen, |context| {
+                    let tree = &context.tree;
+                    let dialog = tree
+                        .modal()
+                        .and_then(|modal| tree.get::<FileDialog>(modal))?;
+                    Some((
+                        dialog.directory.clone(),
+                        dialog.markup.base.modal().title.get_untracked(),
+                        dialog.hidden,
+                    ))
+                }),
+            ],
+            named("part.txt"),
         ]),
     );
-    let said = said.lock().unwrap()[0].clone().expect("an error");
-    assert!(said.ends_with("dir is a directory"), "{said}");
+    let (directory, title, hidden) = seen.lock().unwrap()[0].clone().expect("the file dialog");
+    assert_eq!(directory, root.join("dir"));
+    assert_eq!(title, "Copy block to");
+    assert!(hidden);
+    let history = navml::history::shared();
+    assert_eq!(
+        history.borrow().entries(BLOCK_FILE_HISTORY),
+        [root.join("dir").join("part.txt").display().to_string()]
+    );
 }
 
 #[test]
-fn ctrl_k_w_leaves_a_short_lines_padding_out() {
+fn ctrl_k_w_writes_a_short_line_unpadded() {
+    divisor("lf");
     crate::settings::shared().editor.vertical_blocks.set(true);
     let (_directory, root) = files();
     marked_in(
@@ -2713,6 +2784,43 @@ fn ctrl_k_w_re_reads_the_panel_showing_the_directory() {
 }
 
 #[test]
+fn escape_on_the_overwrite_question_keeps_the_file() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("part.txt"), b"old").unwrap();
+    marked_in(
+        &root,
+        Some(b"new\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+            vec![press("escape"), pause(), pause()],
+        ]),
+    );
+    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"old");
+}
+
+#[test]
+fn cancel_on_the_read_only_question_keeps_the_file() {
+    let (_directory, root) = files();
+    let target = root.join("part.txt");
+    std::fs::write(&target, b"old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+    marked_in(
+        &root,
+        Some(b"new\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+            vec![alt_letter('y'), pause(), pause()],
+            vec![press("escape"), pause(), pause()],
+        ]),
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+}
+
+#[test]
 fn ctrl_k_r_expands_the_home_directory() {
     let (_directory, root) = files();
     let home = PathBuf::from(std::env::var("HOME").unwrap());
@@ -2747,20 +2855,6 @@ fn ctrl_k_r_marks_nothing_for_an_empty_file() {
 }
 
 #[test]
-fn ctrl_k_r_marks_nothing_under_column_blocks() {
-    crate::settings::shared().editor.vertical_blocks.set(true);
-    let (_directory, root) = files();
-    std::fs::write(root.join("piece.txt"), b"XY").unwrap();
-    let seen = marked_in(
-        &root,
-        Some(b"ab\n"),
-        then(vec![ctrl_k("r"), named("piece.txt")]),
-    );
-    assert_eq!(seen.text, b"XYab\n");
-    assert_eq!((seen.block, seen.rectangle), (None, None));
-}
-
-#[test]
 fn without_persistent_blocks_ctrl_k_r_replaces_the_block() {
     without_persistent_blocks();
     let (_directory, root) = files();
@@ -2779,18 +2873,21 @@ fn without_persistent_blocks_ctrl_k_r_replaces_the_block() {
 }
 
 #[test]
-fn escape_on_the_overwrite_question_keeps_the_file() {
+fn ctrl_k_r_unmarks_a_rectangle() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
     let (_directory, root) = files();
-    std::fs::write(root.join("part.txt"), b"old").unwrap();
-    marked_in(
+    std::fs::write(root.join("piece.txt"), b"XY").unwrap();
+    let seen = marked_in(
         &root,
-        Some(b"new\n"),
+        Some(b"abcd\nefgh\n"),
         then(vec![
-            vec![shifted_key("end")],
-            ctrl_k("w"),
-            named("part.txt"),
-            vec![press("escape"), pause(), pause()],
+            shifted_times("right", 2),
+            vec![shifted_key("down")],
+            vec![press("end")],
+            ctrl_k("r"),
+            named("piece.txt"),
         ]),
     );
-    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"old");
+    assert_eq!(seen.rectangle, None);
+    assert_eq!(seen.block_text, "XY");
 }

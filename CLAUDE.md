@@ -1639,6 +1639,36 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   under column blocks or for an empty file, a read replacing the block. Equivalent mutant left: the seal before
   reading (a group begun with no merge never joins typing). The pty driver's `blockfile` mode writes, is asked about
   overwriting, reads `two.py` in, and removes `part.txt` after each side.
+- File dialog (Python's `d6ddd96b5`, the second "Read block/write block"): **navml's `dialog/file_dialog/`** --
+  markup+Rust `FileDialog(Dialog)` (DN's `TFileDialog`, 47x19; `insert_with(tree, frame, FileDialogSetup)` for
+  Python's keywords -- title, label, history id, directory, wildcard, hidden -- answering the full path as a `String`;
+  `file_name` normalises by hand, `valid` lists a wildcard or a directory and stays up or says `INVALID_DIRECTORY`/
+  `INVALID_FILE_NAME` with the keyboard back on the line, `record_history` keeps the full path and `Dialog`'s own
+  recording never runs) -- and Rust-only **`dialog/file_list/`**: `FileList` (a `ListViewer` embedder, `ChosenEvent`
+  with the `FileItem` as data, the typed prefix search with its caret), member `FileInfoPane` (path and focused
+  entry, `DATE_FORMAT` through navml's new `datetime::local_time`), `scan`, `absolute`, `normalize`. **A list is out
+  of the tree while its own Enter runs**, so the dialog writes both lists through `FileList::cells()`, a `Copy`
+  `ListCells`. Left/Right between controls are a `KeyEvent` handler over `Modal`'s that calls
+  `Modal::shortcut_key`, as `AttrDialog`'s Up/Down; Tab skips an empty *Files* list in `focus_order`; the caption's
+  link to the line is set by the hand-written half. **`fnmatch` moved down** from nav's `filetypes` to
+  `navml::fnmatch::fnmatch_case`, which both use. nav: the editor's block commands are renamed after DN's `cm*`
+  (`Clear`, `BlockStart`, `BlockEnd`, `UpcaseBlock`, `LowcaseBlock`, `MoveBlockStart`, `MoveBlockEnd`, `BlockRead`,
+  `BlockWrite`); ^K R/^K W ask through the file dialog (*Paste from File* / *Copy block to*, history
+  `BLOCK_FILE_HISTORY` `"edit_paste_from"`, the active manager's active panel listed first, else the file's
+  directory, dot-files as *Show hidden files* says); `block_file_text` joins lines with the *Line divisor*
+  (`file_editor::line_divisor`, shared with `open`) and never pads; `read_block` turns column blocks off and marks
+  what it read; `write_block` asks *Yes*/*A~p~pend*/*Cancel* (the `no` button recaptioned), then *Modify it anyway?*
+  for a file the user may not write (`fileerase::writable`, now `pub(crate)`), making it writable and putting its
+  mode back. The sheet's `FileInfoPane` rule; sheet byte for byte Python's. Tests: navml's `tests/test_file_dialog.rs`
+  (a `Step` is an action or a look at the dialog while up); `file_dialog` joins the markup-halves lists in
+  `test_navml.rs` and navml-build's `test_nml_build.rs`. Tests beyond Python's (mutations showed them uncaught): a
+  bracket alone is a wildcard, `..` before a name sorting under it, a wildcard in a vanished directory, a directory's
+  `name/*` and *Directory*, the pane with no files matching, the search's case folding and fresh start; nav's active
+  panel listed, an unpadded short line, the panel re-read, Esc and Cancel on the questions, `~`, an empty file, the
+  block replaced, a rectangle unmarked by ^K R. Equivalent mutants left: the empty-line guard on a wildcard (an empty
+  line names the listed directory), the name line's guard on Left/Right (the line takes both itself), `scan`'s
+  `absolute` (the dialog passes an absolute path). The pty driver's `filedialog` mode writes, appends, and reads
+  `two.py` found by a search in the Files list.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1650,7 +1680,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `65e967209` "Read block/write block". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `d6ddd96b5` "Read block/write block" (the file dialog). (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1661,7 +1691,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `d6ddd96b5` "Read block/write block" (the file dialog). (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `00cf41e80` "Markers". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

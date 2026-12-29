@@ -45,6 +45,8 @@ pub use dialog::date_field::DateField;
 pub use dialog::dialog::Dialog;
 pub use dialog::drop_down::DropDown;
 pub use dialog::field::Field;
+pub use dialog::file_dialog::FileDialog;
+pub use dialog::file_list::{FileInfoPane, FileList};
 pub use dialog::history::History;
 pub use dialog::input_line::InputLine;
 pub use dialog::label::Label;

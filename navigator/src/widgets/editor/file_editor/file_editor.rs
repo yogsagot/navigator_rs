@@ -49,13 +49,13 @@ use crate::editor::document::{
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
-    CapitalizeBlock, ClearBlock, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock,
-    DeleteBack, DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GoBlockEnd,
-    GoBlockStart, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart,
-    LowercaseBlock, MarkBlockEnd, MarkBlockStart, MarkLine, MarkWord, MoveBlock, MoveDown,
-    MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ReadBlock, ScreenBottom, ScreenTop,
+    BlockEnd, BlockRead, BlockStart, BlockWrite, CapitalizeBlock, Clear, ClipboardCopy,
+    ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine, DeleteToEnd,
+    DeleteWordLeft, DeleteWordRight, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime,
+    LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
+    MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop,
     ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock,
-    UppercaseBlock, VerticalBlocks, WordLeft, WordRight, WriteBlock, movement_extend,
+    UpcaseBlock, VerticalBlocks, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 
@@ -77,6 +77,16 @@ fn persistent_blocks() -> bool {
         .editor
         .persistent_blocks
         .get_untracked()
+}
+
+/// The Editor setup's *Line divisor*: what a text with no break yet types
+/// for Enter, and what ^K W joins a block's lines with.
+fn line_divisor() -> Ending {
+    let divisor = crate::settings::shared()
+        .editor
+        .line_divisor
+        .get_untracked();
+    newline_named(&divisor).unwrap_or(DEFAULT_NEWLINE)
 }
 
 /// A marked block: its start, then its end.
@@ -366,11 +376,7 @@ impl FileEditor {
             .iter()
             .all(|&ending| ending == Ending::Nothing)
         {
-            let divisor = crate::settings::shared()
-                .editor
-                .line_divisor
-                .get_untracked();
-            document.newline = newline_named(&divisor).unwrap_or(DEFAULT_NEWLINE);
+            document.newline = line_divisor();
         }
         *self.buffer.borrow_mut() = followed(
             EditBuffer::new(document),
@@ -1164,52 +1170,60 @@ impl FileEditor {
 
     // -- ^K R and ^K W: the window asks for the file; these are the text ----
 
-    /// The block as ^K W writes it: a stream block with its own line ends, a
-    /// column block's lines without their padding, joined by the file's
-    /// break.  Text, not a string, so an undecodable byte is written back as
-    /// it was read.
+    /// The block as ^K W writes it: DN's `BlockWrite`.
+    ///
+    /// Lines joined by the Editor setup's *Line divisor*, the file's own
+    /// breaks notwithstanding, and none after the last.  A column block --
+    /// or a stream block on one line, which is the same thing -- gives each
+    /// line's columns as they stand, cut short where a line is, never padded.
+    /// Text, not a string, so an undecodable byte is written back as it was
+    /// read.
     pub fn block_file_text(&self) -> Text {
-        if self.column_block.get_untracked().is_some() {
-            let newline = self.buffer.borrow().document.newline.text();
+        let divisor = line_divisor();
+        if let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) {
+            let buffer = self.buffer.borrow();
+            let lines = &buffer.document.lines;
+            let empty = Text::new();
             let mut out = Text::new();
-            for (number, piece) in untracked(|| self.column_pieces()).iter().enumerate() {
-                if number > 0 {
-                    out.extend_from_slice(&newline);
+            for number in top..=bottom {
+                if number > top {
+                    out.extend(divisor.text());
                 }
-                let kept = piece
-                    .iter()
-                    .rposition(|&code| code != Code::of(' '))
-                    .map_or(0, |last| last + 1);
-                out.extend_from_slice(&piece[..kept]);
+                let text = lines.get(number).unwrap_or(&empty);
+                let (i, j) = columns::span(text, left, right, self.tab_size);
+                out.extend_from_slice(&text[i..j]);
             }
             return out;
         }
         let Some((first, last)) = self.block.get_untracked() else {
             return Text::new();
         };
-        self.buffer.borrow().document.text(first, last)
+        with_breaks(&self.buffer.borrow().document.text(first, last), divisor)
     }
 
-    /// ^K R's text at the cursor in the file's own line breaks, marked as a
-    /// stream block (unmarked under column blocks), the cursor at its start.
+    /// ^K R's text at the cursor: DN's `BlockRead`, which turned column
+    /// blocks off (`VertBlock := Off`) and marked what it put in
+    /// (`InsertBlock`).
+    ///
+    /// In the file's own line breaks; the cursor stays at the start.
     pub fn read_block(&self, read: &[Code]) {
         let inserted = with_breaks(read, self.buffer.borrow().document.newline);
         self.moved();
         self.begin_replacing(None);
+        self.column_block.set(None);
+        self.vertical_blocks.set(false);
         let at = self.pad();
         let end = self.insert_at(at, &inserted);
-        if !self.vertical_blocks.get_untracked() && at < end {
-            self.block.set(Some((at, end)));
-        }
+        self.block.set((at < end).then_some((at, end)));
         self.go(at);
         self.end();
     }
 
     /// The ^K and ^Q commands that need no tree; false for any other.
     fn block_command(&self, command: &dyn Any) -> bool {
-        if command.is::<MarkBlockStart>() {
+        if command.is::<BlockStart>() {
             self.mark_end(true);
-        } else if command.is::<MarkBlockEnd>() {
+        } else if command.is::<BlockEnd>() {
             self.mark_end(false);
         } else if command.is::<HideBlock>() {
             self.unmark();
@@ -1218,9 +1232,9 @@ impl FileEditor {
             self.mark_word();
         } else if command.is::<MarkLine>() {
             self.mark_line();
-        } else if command.is::<GoBlockStart>() {
+        } else if command.is::<MoveBlockStart>() {
             self.go_block_end(false);
-        } else if command.is::<GoBlockEnd>() {
+        } else if command.is::<MoveBlockEnd>() {
             self.go_block_end(true);
         } else if command.is::<CopyBlock>() {
             self.duplicate_block();
@@ -1230,9 +1244,9 @@ impl FileEditor {
             self.indent_block();
         } else if command.is::<UnindentBlock>() {
             self.unindent_block();
-        } else if command.is::<UppercaseBlock>() {
+        } else if command.is::<UpcaseBlock>() {
             self.recase(&|text| text.to_uppercase());
-        } else if command.is::<LowercaseBlock>() {
+        } else if command.is::<LowcaseBlock>() {
             self.recase(&|text| text.to_lowercase());
         } else if command.is::<CapitalizeBlock>() {
             self.recase(&capitalized);
@@ -1259,7 +1273,7 @@ impl FileEditor {
         if copy {
             self.copy_block(tree, false);
         }
-        if command.is::<ClipboardCut>() || command.is::<ClearBlock>() {
+        if command.is::<ClipboardCut>() || command.is::<Clear>() {
             self.delete_block();
         } else if command.is::<ClipboardPaste>() {
             // It arrives as a paste, which `on_paste` types.
@@ -1928,29 +1942,29 @@ impl Widget for FileEditor {
             ("shift+delete", binding(ClipboardCut)),
             ("ctrl+insert", binding(ClipboardCopy)),
             ("shift+insert", binding(ClipboardPaste)),
-            ("ctrl+delete", binding(ClearBlock)),
+            ("ctrl+delete", binding(Clear)),
         ];
         // `EDITOR COMMANDS`' two-key half: WordStar's Ctrl+K and Ctrl+Q.
         keys.extend(wordstar!("ctrl+k" {
-            "b" => MarkBlockStart,
-            "k" => MarkBlockEnd,
+            "b" => BlockStart,
+            "k" => BlockEnd,
             "h" => HideBlock,
             "c" => CopyBlock,
             "v" => MoveBlock,
-            "y" => ClearBlock,
+            "y" => Clear,
             "i" => IndentBlock,
             "u" => UnindentBlock,
-            "[" => UppercaseBlock,
-            "]" => LowercaseBlock,
+            "[" => UpcaseBlock,
+            "]" => LowcaseBlock,
             "\\" => CapitalizeBlock,
             "t" => MarkWord,
             "l" => MarkLine,
-            "r" => ReadBlock,
-            "w" => WriteBlock,
+            "r" => BlockRead,
+            "w" => BlockWrite,
         }));
         keys.extend(wordstar!("ctrl+q" {
-            "b" => GoBlockStart,
-            "k" => GoBlockEnd,
+            "b" => MoveBlockStart,
+            "k" => MoveBlockEnd,
             "y" => DeleteToEnd,
             "l" => Undo,
             "d" => InsertDate,
@@ -1991,22 +2005,22 @@ impl Widget for FileEditor {
             EventType::of::<ClipboardCut>(),
             EventType::of::<ClipboardCopy>(),
             EventType::of::<ClipboardPaste>(),
-            EventType::of::<ClearBlock>(),
+            EventType::of::<Clear>(),
             EventType::of::<VerticalBlocks>(),
-            EventType::of::<MarkBlockStart>(),
-            EventType::of::<MarkBlockEnd>(),
+            EventType::of::<BlockStart>(),
+            EventType::of::<BlockEnd>(),
             EventType::of::<HideBlock>(),
             EventType::of::<CopyBlock>(),
             EventType::of::<MoveBlock>(),
             EventType::of::<IndentBlock>(),
             EventType::of::<UnindentBlock>(),
-            EventType::of::<UppercaseBlock>(),
-            EventType::of::<LowercaseBlock>(),
+            EventType::of::<UpcaseBlock>(),
+            EventType::of::<LowcaseBlock>(),
             EventType::of::<CapitalizeBlock>(),
             EventType::of::<MarkWord>(),
             EventType::of::<MarkLine>(),
-            EventType::of::<GoBlockStart>(),
-            EventType::of::<GoBlockEnd>(),
+            EventType::of::<MoveBlockStart>(),
+            EventType::of::<MoveBlockEnd>(),
             EventType::of::<InsertDate>(),
             EventType::of::<InsertTime>(),
         ]
@@ -2026,17 +2040,17 @@ impl Widget for FileEditor {
         let command = command as &dyn Any;
         let needs_block = command.is::<ClipboardCut>()
             || command.is::<ClipboardCopy>()
-            || command.is::<ClearBlock>()
+            || command.is::<Clear>()
             || command.is::<HideBlock>()
             || command.is::<CopyBlock>()
             || command.is::<MoveBlock>()
             || command.is::<IndentBlock>()
             || command.is::<UnindentBlock>()
-            || command.is::<UppercaseBlock>()
-            || command.is::<LowercaseBlock>()
+            || command.is::<UpcaseBlock>()
+            || command.is::<LowcaseBlock>()
             || command.is::<CapitalizeBlock>()
-            || command.is::<GoBlockStart>()
-            || command.is::<GoBlockEnd>();
+            || command.is::<MoveBlockStart>()
+            || command.is::<MoveBlockEnd>();
         if needs_block {
             return self.has_block();
         }

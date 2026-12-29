@@ -31,18 +31,18 @@ use navml::widgets::dialog::static_text::wrapped;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
     Button, Calendar, CheckBoxes, ChoiceField, ChoiceLine, Cluster, Control, DateButton, DateField,
-    Dialog, DockLayout, DropDown, Field, GridLayout, History, HorizontalLayout, InputLine, Label,
-    Layout, ListViewer, MaskedField, MaskedLine, MenuBar, MenuBox, MenuItem, MenuLine, Modal,
-    PopupMenu, ProgressBar, RadioButtons, ScrollBar, Spacer, StackLayout, StaticText, SubMenu,
-    TimeButton, TimeField, TimePicker, Timer, TreeView, VerticalLayout, Window, WindowList,
-    WindowManagerDialog,
+    Dialog, DockLayout, DropDown, Field, FileDialog, FileInfoPane, FileList, GridLayout, History,
+    HorizontalLayout, InputLine, Label, Layout, ListViewer, MaskedField, MaskedLine, MenuBar,
+    MenuBox, MenuItem, MenuLine, Modal, PopupMenu, ProgressBar, RadioButtons, ScrollBar, Spacer,
+    StackLayout, StaticText, SubMenu, TimeButton, TimeField, TimePicker, Timer, TreeView,
+    VerticalLayout, Window, WindowList, WindowManagerDialog,
 };
 
 type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 43] = [
+const WIDGETS: [(&str, Insert); 45] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
@@ -56,6 +56,8 @@ const WIDGETS: [(&str, Insert); 43] = [
     ("dialog/dialog", Dialog::insert),
     ("dialog/drop_down", DropDown::insert),
     ("dialog/field", Field::insert),
+    ("dialog/file_dialog", FileDialog::insert),
+    ("dialog/file_list", FileList::insert),
     ("dialog/history", History::insert),
     ("dialog/input_line", InputLine::insert),
     ("dialog/label", Label::insert),
@@ -91,13 +93,14 @@ const WIDGETS: [(&str, Insert); 43] = [
 
 /// The components a directory publishes beside its namesake: Python's
 /// `__all__` lists `Calendar` and `TimePicker` as it does their buttons.
-const MEMBERS: [(&str, Insert); 2] = [
+const MEMBERS: [(&str, Insert); 3] = [
     ("dialog/date_button: Calendar", |tree, frame| {
         Calendar::insert(tree, frame, None, None)
     }),
     ("dialog/time_button: TimePicker", |tree, frame| {
         TimePicker::insert(tree, frame, None, None, true)
     }),
+    ("dialog/file_list: FileInfoPane", FileInfoPane::insert),
 ];
 
 /// Every widget a paint test goes through: [`WIDGETS`] and [`MEMBERS`].

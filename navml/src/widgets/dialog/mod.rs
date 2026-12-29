@@ -26,6 +26,8 @@ pub mod date_field;
 pub mod dialog;
 pub mod drop_down;
 pub mod field;
+pub mod file_dialog;
+pub mod file_list;
 pub mod history;
 pub mod input_line;
 pub mod label;
