@@ -15,4 +15,6 @@ pub mod commands;
 pub mod edit_file_dialog;
 pub mod edit_window;
 pub mod file_editor;
+pub mod find_dialog;
 pub mod goto_line_dialog;
+pub mod replace_query;

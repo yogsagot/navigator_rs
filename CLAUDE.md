@@ -1830,6 +1830,34 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `max(1)` (`locate` raises it to the minimum, and the loop lays it out). The pty driver gained a `smartpad` option
   (a shared `SMARTPAD` directory, removed after each side); its `smartpad` mode notes, re-stamps and leaves the
   console, the screens differing only in the stamps' time.
+- Find Replace (Python's `7894f3a6a`): **F7 / Ctrl+F7 are DN's `cmFind`/`cmReplace`, Shift+F7 `cmSearchAgain`** and
+  Alt+F7 the search again reversed (nav's `StartSearch` "Search", `Replace`, `ContSearch` "Cont. Search",
+  `ReverseSearch` "Rev. Search", in `EditWindow`'s `keys:` and Editor > Search; ^Q F, ^Q A and ^Q R in the editor's
+  ^Q table). nav's **`crate::editor::search`** is the model: `SearchData` (text, `new` -- None for a plain find --,
+  case, whole words, prompt, backward, selected text, from the cursor), the thread's last search
+  (`search_data`/`set_search_data`, Python's module record), `find_in_line` and `find(lines, at, data, backward,
+  bounds)`, where `bounds` (`search::Bounds`) gives each line's part of the block for *Selected text*; `BREAK_CHARS`
+  and `is_break` moved there from the editor. Python compiles a regex; here it is matched by hand, a character
+  folded as `re.IGNORECASE` folds it (its single-character lower case, an escaped byte as it is), a whole word
+  needing a break or the line's edge at both ends. `FileEditor` gained `word_at_cursor` (the dialog's first
+  guess), `find`, `show_found` (the cursor after the match, before it backward), the lit match (`found`, kept with
+  the cursor and revision that found it: `found_on_display` answers only while they are unchanged, and
+  `found_columns` paints it in the `selected` part when no block is), `replace_found` (its own undo group),
+  `go_to`, `place`, `text_end`. Markup+Rust **`FindDialog(Dialog)`** (`widgets/editor/find_dialog/`, `property
+  replace`; text and *New text* share history `"find_text"`; the four clusters seeded from the last search;
+  `insert_with(tree, frame, word, replace)`; OK answers `FindChoice::Ok`, *Change all* `FindChoice::All`, both
+  writing the record back) and **`ReplaceQuery(Dialog)`** (*Replace this occurence?*: Yes, All, No, Cancel;
+  `ReplaceChoice`). `edit_window::start_search` and `search` are tasks; **every step that asks nothing runs in one
+  `Waker::ask` on the loop** (`steps_from`), as Python's runs without a pause, leaving the loop only for the
+  question; *All* stops asking and the count says *N replaces made*, nothing found *Search string not found*. With
+  the last match still lit, a search the other way starts from its far side. Tests beyond Python's (mutations
+  showed them uncaught): a whole word's break after as well as before, a stop past the line searched backward, the
+  last line passed backward, the dialog empty on a blank, a column block's columns (and a rectangle holding no
+  match though its lines do), a stream block's partial first and last lines, the typing run ended, a moved cursor,
+  the match unlit by a move and painted, OK in Replace asking no more, *Selected text* with no block, All counting
+  the one it answered, a cursor past the end put back, one unasked replacement without *Change all*, No passing a
+  match by, *From cursor*, the history, the dialogs reopening as the last search left them. The pty driver's
+  `findreplace` mode finds, finds no more, replaces with Yes and searches backward in `one.txt`, then abandons it.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1841,7 +1869,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `3d681d014` "SmartPad". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `7894f3a6a` "Find Replace". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1852,7 +1880,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `7894f3a6a` "Find Replace". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `75b5daebf` "Paragraph formatting". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

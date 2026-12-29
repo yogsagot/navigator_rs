@@ -12,10 +12,12 @@
 //! keys arrive on -- so Esc, Alt+F3, the close icon, Window > Close all and
 //! Alt+X all ask it the same way.
 
+use std::cell::Cell;
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,19 +34,22 @@ use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
 use crate::commands::PrintFile;
-use crate::editor::document::{Code, decode, encode_into};
+use crate::editor::document::{Code, Pos, decode, encode_into};
 use crate::editor::save::write_file;
+use crate::editor::search::{SearchData, search_data};
 use crate::file_history::{place_window, recorded, window_values};
 use crate::fileerase::writable;
 use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
 use crate::widgets::editor::commands::{
-    AsciiTable, BlockRead, BlockWrite, GotoLineNumber, LoadText, PrintBlock, SaveAll, SaveText,
-    SaveTextAs,
+    AsciiTable, BlockRead, BlockWrite, ContSearch, GotoLineNumber, LoadText, PrintBlock, Replace,
+    ReverseSearch, SaveAll, SaveText, SaveTextAs, StartSearch,
 };
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
+use crate::widgets::editor::find_dialog::{FindChoice, FindDialog};
 use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
+use crate::widgets::editor::replace_query::{ReplaceChoice, ReplaceQuery};
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::shell::ascii_chart::AsciiChart;
 use crate::widgets::shell::char_table::char_table::glyph;
@@ -77,6 +82,9 @@ pub struct EditWindow {
     /// and saved without a question on the way out.  Shared with the close
     /// question, which must be `Send`.
     smartpad: Arc<AtomicBool>,
+    /// `ReplaceAll`: whether the last Replace was *Change all*, which
+    /// Shift+F7 keeps.  Shared with the search's task.
+    replace_all: Rc<Cell<bool>>,
 }
 
 impl std::ops::Deref for EditWindow {
@@ -176,7 +184,11 @@ impl EditWindow {
         markup.base.set_take_keyboard(move |tree, _| {
             tree.focus(editor);
         });
-        EditWindow { markup, smartpad }
+        EditWindow {
+            markup,
+            smartpad,
+            replace_all: Rc::default(),
+        }
     }
 
     // -- the File Edit History ------------------------------------------------
@@ -429,10 +441,15 @@ async fn check_for_over(waker: &Waker, path: &Path, append: bool) -> Option<(boo
 
 /// An error box saying `message`.
 async fn say(waker: &Waker, message: String) {
+    tell(waker, "Error", message).await;
+}
+
+/// A `title` box saying `message`, with OK.
+async fn tell(waker: &Waker, title: &'static str, message: String) {
     let _ = Dialog::execute(waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
-        dialog.modal().title.set("Error".to_string());
+        dialog.modal().title.set(title.to_string());
         dialog.prompt.set(message);
         dialog.buttons.set("ok".to_string());
         id
@@ -540,6 +557,203 @@ pub async fn read_block(waker: Waker, editor: WidgetId) {
             on.read_block(&decode(&data));
         }
     });
+}
+
+// -- F7: find and replace -------------------------------------------------------
+
+/// `StartSearch`: *Find* or *Replace*, then the search from where *Origin*
+/// says.
+///
+/// *Entire scope* starts from the text's start, or its end searching
+/// backward, and the cursor goes back where it was if nothing is found.
+pub async fn start_search(
+    waker: Waker,
+    editor: WidgetId,
+    replace: bool,
+    replace_all: Rc<Cell<bool>>,
+) {
+    let Some(word) = waker
+        .ask(move |context| Some(context.tree.get::<FileEditor>(editor)?.word_at_cursor()))
+        .await
+        .flatten()
+    else {
+        return;
+    };
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        FindDialog::insert_with(tree, Frame::default(), &word, replace)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(&choice) = answer.get::<FindChoice>() else {
+        return;
+    };
+    replace_all.set(replace && choice == FindChoice::All);
+    let data = search_data();
+    let at = if data.from_cursor {
+        None
+    } else if data.backward {
+        waker
+            .ask(move |context| Some(context.tree.get::<FileEditor>(editor)?.text_end()))
+            .await
+            .flatten()
+    } else {
+        Some(Pos::new(0, 0))
+    };
+    search(waker, editor, replace_all, false, at).await;
+}
+
+/// The steps of a search from `at` that ask nothing: each match found and
+/// shown, and where a replacement made unasked ended, if one was.
+///
+/// Stops at the first match of a plain search, at a match to ask about (its
+/// end None), after one replacement unless `every`, and when nothing more is
+/// found.
+fn steps_from(
+    on: &FileEditor,
+    mut at: Pos,
+    data: &SearchData,
+    backward: bool,
+    prompt: bool,
+    every: bool,
+) -> Vec<((Pos, Pos), Option<Pos>)> {
+    let mut steps = Vec::new();
+    while let Some(found) = on.find(at, data, backward) {
+        on.show_found(found, backward);
+        let Some(new) = data.new.as_deref().filter(|_| !prompt) else {
+            steps.push((found, None));
+            break;
+        };
+        let end = on.replace_found(found, new);
+        at = if backward { found.0 } else { end };
+        on.go_to(at);
+        steps.push((found, Some(end)));
+        if !every {
+            break;
+        }
+    }
+    steps
+}
+
+/// `TFileEditor.Search`: from `at` (else the cursor), with the last search.
+///
+/// A plain search stops at the first match.  A replacement asks each time
+/// while *Prompt on replace* is ticked -- *All* stops the asking -- and goes
+/// on only for *Change all*.  Nothing found says so; replacements made
+/// unasked are counted.  True when something was found.
+pub async fn search(
+    waker: Waker,
+    editor: WidgetId,
+    replace_all: Rc<Cell<bool>>,
+    reverse: bool,
+    at: Option<Pos>,
+) -> bool {
+    let data = search_data();
+    let backward = data.backward != reverse;
+    let asked = data.clone();
+    let Some((here, start)) = waker
+        .ask(move |context| {
+            let on = context.tree.get::<FileEditor>(editor)?;
+            if asked.text.is_empty() || (asked.selected && !on.has_block()) {
+                return None;
+            }
+            let here = on.place();
+            // `if SearchOnDisplay then Search`: with the last match still
+            // lit, a search the other way starts from its far side, not into
+            // it.
+            let start = at.unwrap_or_else(|| match on.found_on_display() {
+                Some((first, last)) => {
+                    if backward {
+                        first
+                    } else {
+                        last
+                    }
+                }
+                None => here,
+            });
+            Some((here, start))
+        })
+        .await
+        .flatten()
+    else {
+        return false;
+    };
+    let (mut every, mut prompt) = (replace_all.get(), data.prompt);
+    let (mut at, mut found_any, mut made) = (start, false, 0);
+    loop {
+        // Every step that asks nothing runs in one call on the loop, as
+        // Python's runs without a pause; out here only for a question.
+        let stepping = data.clone();
+        let Some(steps) = waker
+            .ask(move |context| {
+                let on = context.tree.get::<FileEditor>(editor)?;
+                Some(steps_from(on, at, &stepping, backward, prompt, every))
+            })
+            .await
+            .flatten()
+        else {
+            return found_any;
+        };
+        let Some(&(found, replaced)) = steps.last() else {
+            break;
+        };
+        found_any = true;
+        made += steps.iter().filter(|(_, end)| end.is_some()).count();
+        if replaced.is_some() {
+            // Replaced unasked: `steps_from` stopped because nothing more
+            // was to be done.
+            break;
+        }
+        let Some(new) = data.new.clone() else {
+            return true;
+        };
+        let Ok(answer) =
+            Dialog::execute(&waker, |tree| ReplaceQuery::insert(tree, Frame::default())).await
+        else {
+            return true;
+        };
+        let Some(&choice) = answer.get::<ReplaceChoice>() else {
+            return true;
+        };
+        if choice == ReplaceChoice::No {
+            at = if backward { found.0 } else { found.1 };
+        } else {
+            if choice == ReplaceChoice::All {
+                (every, prompt) = (true, false);
+            }
+            let end = waker
+                .ask(move |context| {
+                    let on = context.tree.get::<FileEditor>(editor)?;
+                    let end = on.replace_found(found, &new);
+                    on.go_to(if backward { found.0 } else { end });
+                    Some(end)
+                })
+                .await
+                .flatten()
+                .unwrap_or(found.1);
+            at = if backward { found.0 } else { end };
+            if !prompt {
+                made += 1;
+            }
+        }
+        if !every {
+            break;
+        }
+    }
+    if !found_any {
+        waker.call(move |context| {
+            if let Some(on) = context.tree.get::<FileEditor>(editor) {
+                on.go_to(here);
+            }
+        });
+        say(&waker, "Search string not found".to_string()).await;
+        return false;
+    }
+    if made > 0 {
+        tell(&waker, "Information", format!("{made} replaces made")).await;
+    }
+    true
 }
 
 // -- Alt+G -------------------------------------------------------------------
@@ -957,6 +1171,10 @@ impl Widget for EditWindow {
         vec![
             EventType::of::<SaveText>(),
             EventType::of::<SaveAll>(),
+            EventType::of::<StartSearch>(),
+            EventType::of::<Replace>(),
+            EventType::of::<ContSearch>(),
+            EventType::of::<ReverseSearch>(),
             EventType::of::<LoadText>(),
             EventType::of::<SaveTextAs>(),
             EventType::of::<BlockRead>(),
@@ -1009,6 +1227,29 @@ impl Widget for EditWindow {
                     );
                 }
                 let _ = tree.spawn(save_all(waker, editors));
+            }
+            return handled(true);
+        }
+        // F7, Ctrl+F7, Shift+F7, Alt+F7: tasks, since they ask.
+        let searching = [
+            event.is::<StartSearch>(),
+            event.is::<Replace>(),
+            event.is::<ContSearch>(),
+            event.is::<ReverseSearch>(),
+        ];
+        if searching.contains(&true) {
+            if let Some(waker) = tree.waker() {
+                let (editor, every) = (self.editor, self.replace_all.clone());
+                let _ = match searching {
+                    [true, ..] => tree.spawn(start_search(waker, editor, false, every)),
+                    [_, true, ..] => tree.spawn(start_search(waker, editor, true, every)),
+                    [_, _, true, _] => tree.spawn(async move {
+                        search(waker, editor, every, false, None).await;
+                    }),
+                    _ => tree.spawn(async move {
+                        search(waker, editor, every, true, None).await;
+                    }),
+                };
             }
             return handled(true);
         }

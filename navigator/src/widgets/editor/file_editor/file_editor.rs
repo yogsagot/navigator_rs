@@ -30,6 +30,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::editor::search::{self, SearchData, is_break};
+
 use navkit::commands::{Binding, Command, binding};
 use navkit::events::{
     CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent, PasteEvent,
@@ -54,24 +56,17 @@ use crate::widgets::editor::commands::{
     DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoLineNumber,
     GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart,
     LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft,
-    MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock, ScreenBottom, ScreenTop,
-    ScrollDown, ScrollUp, SortBlock, SwitchBlock, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
-    UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
+    MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock, Replace, ReverseSearch,
+    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch, SwitchBlock,
+    SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
+    WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::static_text::{StaticText, StaticTextMarkup};
 
-/// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
-/// Ctrl+Right and the word deletes, less DOS's end-of-file mark `^Z`.
-const BREAK_CHARS: &str = ", []{}():;.^&*!#$/\\'\"%><-+=|?\r\n\t\x0c";
-
 /// How many lines one wheel notch moves the view.
 pub const WHEEL_ROWS: i64 = 3;
-
-fn is_break(code: Code) -> bool {
-    code.char().is_some_and(|char| BREAK_CHARS.contains(char))
-}
 
 /// The Editor setup's *Persistent blocks*: the block stays when the cursor
 /// moves, and typing goes beside it rather than replacing it.
@@ -478,6 +473,10 @@ pub fn block_sum(pieces: &[String]) -> String {
 /// Markers 1 to 9: `(line, col)` where set.
 pub type Markers = [Option<(usize, usize)>; MARKERS];
 
+/// A match shown, with the cursor's line and column and the text's revision
+/// it was shown at.
+type Found = ((Pos, Pos), (usize, usize, u64));
+
 /// How many markers there are: ^K1 to ^K9.
 pub const MARKERS: usize = 9;
 
@@ -528,6 +527,9 @@ pub struct FileEditor {
     /// DN's `MarkPos`: markers 1 to 9, each a `(line, col)` or None.  Fixed
     /// places, as DN's were -- an edit above one does not move it.
     markers: Rc<Cell<Markers>>,
+    /// The match the last search showed, and the cursor and text it was shown
+    /// for: `SearchActive`'s highlight lasts only while both stand.
+    found: Rc<Cell<Option<Found>>>,
     /// Whether the text differs from what was last saved.
     pub modified: Computed<bool>,
     pub line_count: Computed<usize>,
@@ -619,6 +621,7 @@ impl FileEditor {
             drag_from: Rc::default(),
             half_mark,
             markers: Rc::default(),
+            found: Rc::default(),
             modified,
             line_count,
             info_text,
@@ -1205,7 +1208,7 @@ impl FileEditor {
         true
     }
 
-    /// Mark the word at the cursor, the run between two [`BREAK_CHARS`];
+    /// Mark the word at the cursor, the run between two [`BREAK_CHARS`](crate::editor::search::BREAK_CHARS);
     /// false on none.
     fn mark_word(&self) -> bool {
         let at = self.mark_pos();
@@ -1870,6 +1873,123 @@ impl FileEditor {
             .take_while(|&char| char != ']')
             .count();
         (start, start + length + 1)
+    }
+
+    // -- the search ----------------------------------------------------------
+
+    /// `StartSearch`'s first guess: the word the cursor is on, or nothing.
+    pub fn word_at_cursor(&self) -> String {
+        let text = self.current();
+        let index = self.mark_pos().index;
+        if index >= text.len() || is_break(text[index]) {
+            return String::new();
+        }
+        let (mut start, mut stop) = (index, index);
+        while start > 0 && !is_break(text[start - 1]) {
+            start -= 1;
+        }
+        while stop < text.len() && !is_break(text[stop]) {
+            stop += 1;
+        }
+        string_of(&text[start..stop])
+    }
+
+    /// The part of line `number` the block covers, as indices -- *Selected
+    /// text*.
+    fn search_bounds(&self, lines: &[Text], number: usize) -> Option<(usize, usize)> {
+        let text = &lines[number];
+        if let Some((top, left, bottom, right)) = self.rectangle() {
+            if !(top..=bottom).contains(&number) {
+                return None;
+            }
+            return Some(columns::span(text, left, right, self.tab_size));
+        }
+        let (start, end) = self.block.get_untracked()?;
+        if !(start.line..=end.line).contains(&number) {
+            return None;
+        }
+        Some((
+            if number == start.line { start.index } else { 0 },
+            if number == end.line {
+                end.index
+            } else {
+                text.len()
+            },
+        ))
+    }
+
+    /// The next match of `data` from `at`: the whole text, or the block's
+    /// part of it.
+    pub fn find(&self, at: Pos, data: &SearchData, backward: bool) -> Option<(Pos, Pos)> {
+        let lines = self.buffer.borrow().document.lines.clone();
+        let bounds = |number: usize| self.search_bounds(&lines, number);
+        let bounds: Option<search::Bounds<'_>> = if data.selected { Some(&bounds) } else { None };
+        search::find(&lines, at, data, backward, bounds)
+    }
+
+    /// The cursor after the match -- before it, searching backward -- and the
+    /// match lit (`SearchActive`) until the cursor or the text moves.
+    pub fn show_found(&self, found: (Pos, Pos), backward: bool) {
+        self.moved();
+        self.go(if backward { found.0 } else { found.1 });
+        self.found.set(Some((found, self.found_mark())));
+    }
+
+    fn found_mark(&self) -> (usize, usize, u64) {
+        (
+            self.line.get_untracked(),
+            self.col.get_untracked(),
+            self.revision.get_untracked(),
+        )
+    }
+
+    /// `SearchOnDisplay`: the match still lit, if the cursor and text are as
+    /// it left them.
+    pub fn found_on_display(&self) -> Option<(Pos, Pos)> {
+        let (found, mark) = self.found.get()?;
+        (mark == self.found_mark()).then_some(found)
+    }
+
+    /// One replacement, an undo step of its own as DN's `udReplace`; where it
+    /// ends.
+    pub fn replace_found(&self, found: (Pos, Pos), new: &str) -> Pos {
+        self.moved();
+        self.begin(None);
+        self.delete_range(found.0, found.1);
+        let end = self.insert_at(found.0, &text(new));
+        self.end();
+        end
+    }
+
+    /// The columns the match lit on line `number` covers, or None.
+    pub fn found_columns(&self, lines: &[Text], number: usize) -> Option<(usize, usize)> {
+        let (found, mark) = self.found.get()?;
+        if mark != self.found_mark() || found.0.line != number {
+            return None;
+        }
+        let (text, tab) = (&lines[number], self.tab_size);
+        Some((
+            columns::column_of(text, found.0.index, tab),
+            columns::column_of(text, found.1.index, tab),
+        ))
+    }
+
+    /// The cursor on `pos`, an index, in view: Python's `_go`, which the
+    /// window's search steps through.
+    pub fn go_to(&self, pos: Pos) {
+        self.go(pos);
+    }
+
+    /// Where the text ends: a backward search over the entire scope starts
+    /// there.
+    pub fn text_end(&self) -> Pos {
+        self.buffer.borrow().document.end()
+    }
+
+    /// The cursor as a place in the text, past a line's end its end: the
+    /// window's search starts there.
+    pub fn place(&self) -> Pos {
+        self.mark_pos()
     }
 
     /// SmartPad's `InsertInfo`: `line` after the text's end, an empty line
@@ -2647,6 +2767,9 @@ impl Widget for FileEditor {
             "l" => Undo,
             "d" => InsertDate,
             "t" => InsertTime,
+            "f" => StartSearch,
+            "a" => Replace,
+            "r" => ReverseSearch,
             // ^Q'[' and ^Q^], as DN's table has them, neither with the
             // other's form.
             "[" => BracketPair,
@@ -2887,7 +3010,9 @@ impl Widget for FileEditor {
             let Some(line) = lines.get(top + y) else {
                 break;
             };
-            let span = self.block_columns(lines, top + y);
+            let span = self
+                .block_columns(lines, top + y)
+                .or_else(|| untracked(|| self.found_columns(lines, top + y)));
             if let Some((start, stop)) = span {
                 let (start, stop) = (start.max(left), stop.min(left + width));
                 if start < stop {

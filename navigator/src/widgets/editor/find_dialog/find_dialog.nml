@@ -1,0 +1,144 @@
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+use navml::widgets::dialog::radio_buttons::RadioButtons;
+
+#: DOS Navigator's `dlgEditorFind` (55 by 15) and `dlgEditorReplace` (55 by
+#: 18), one document because they differ only by the *New text* line, a third
+#: option and *Change all*: every rectangle is the resource's, the replace
+#: dialog's two rows lower where it says so.  Both lines keep `hsFindText`.
+FindDialog(Dialog):
+    #: Which of the two: *Find* (F7) or *Replace* (Ctrl+F7).
+    property replace: false
+
+    modal_width: 55
+    modal_height: if root.replace { 18 } else { 15 }
+    title: (if root.replace { "Replace" } else { "Find" }).to_string()
+
+    Field:
+        id: text
+        x: 3
+        y: 2
+        width: 49
+        height: 1
+        label_text: "~T~ext to find"
+        label_width: 14
+        history_id: "find_text"
+
+    Field:
+        id: new
+        visible: root.replace
+        x: 7
+        y: 4
+        width: 45
+        height: 1
+        label_text: "~N~ew text"
+        label_width: 10
+        history_id: "find_text"
+
+    Label:
+        id: options_caption
+        text: "Options"
+        link: Some(options)
+        x: 3
+        y: if root.replace { 6 } else { 4 }
+        width: 24
+        height: 1
+
+    CheckBoxes:
+        id: options
+        x: 3
+        y: if root.replace { 7 } else { 5 }
+        width: 24
+        height: if root.replace { 3 } else { 2 }
+        items: if root.replace { vec!["~C~ase sensitive".to_string(), "~W~hole words only".to_string(), "~P~rompt on replace".to_string()] } else { vec!["~C~ase sensitive".to_string(), "~W~hole words only".to_string()] }
+
+    Label:
+        id: direction_caption
+        text: "Direction"
+        link: Some(direction)
+        x: 30
+        y: if root.replace { 6 } else { 4 }
+        width: 22
+        height: 1
+
+    RadioButtons:
+        id: direction
+        x: 30
+        y: if root.replace { 7 } else { 5 }
+        width: 22
+        height: 2
+        items: vec!["Forwar~d~".to_string(), "~B~ackward".to_string()]
+
+    Label:
+        id: scope_caption
+        text: "Scope"
+        link: Some(scope)
+        x: 3
+        y: if root.replace { 11 } else { 8 }
+        width: 24
+        height: 1
+
+    RadioButtons:
+        id: scope
+        x: 3
+        y: if root.replace { 12 } else { 9 }
+        width: 24
+        height: 2
+        items: vec!["~G~lobal".to_string(), "~S~elected text".to_string()]
+
+    Label:
+        id: origin_caption
+        text: "Origin"
+        link: Some(origin)
+        x: 30
+        y: if root.replace { 11 } else { 8 }
+        width: 22
+        height: 1
+
+    RadioButtons:
+        id: origin
+        x: 30
+        y: if root.replace { 12 } else { 9 }
+        width: 22
+        height: 2
+        items: vec!["~E~ntire scope".to_string(), "~F~rom cursor".to_string()]
+
+    Button:
+        id: pick
+        text: "O~K~"
+        default: true
+        x: if root.replace { 6 } else { 22 }
+        y: if root.replace { 15 } else { 12 }
+        width: 10
+        height: 2
+
+    #: `cmYes`: every occurrence, not the first.
+    Button:
+        id: all
+        text: "Change ~a~ll"
+        visible: root.replace
+        x: 16
+        y: 15
+        width: 16
+        height: 2
+
+    Button:
+        id: abandon
+        text: "Cancel"
+        x: 32
+        y: if root.replace { 15 } else { 12 }
+        width: 10
+        height: 2
+
+    #: No help is written yet: shown, and disabled.
+    Button:
+        id: helper
+        text: "Help"
+        disabled: true
+        x: 42
+        y: if root.replace { 15 } else { 12 }
+        width: 10
+        height: 2

@@ -21,3 +21,4 @@ pub mod buffer;
 pub mod columns;
 pub mod document;
 pub mod save;
+pub mod search;

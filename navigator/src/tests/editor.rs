@@ -4483,3 +4483,588 @@ fn ctrl_f2_says_each_failure_front_to_back_and_goes_on() {
     );
     assert_eq!(fs::read(root.join("three.txt")).unwrap(), b"3three\n");
 }
+
+// -- F7 find, Ctrl+F7 replace, Shift+F7 again, Alt+F7 reversed ---------------------------------------
+//
+// Python's fixture gives each test a fresh search record; the record is the
+// thread's here, so each test has one already.
+
+const SEARCH_TEXT: &[u8] = b"one cat\ntwo Cat\ncat three\n";
+
+/// The open *Find* or *Replace* dialog.
+fn find_dialog(context: &AppContext) -> &crate::widgets::editor::find_dialog::FindDialog {
+    let modal = context.tree.modal().expect("a dialog");
+    context
+        .tree
+        .get::<crate::widgets::editor::find_dialog::FindDialog>(modal)
+        .expect("a FindDialog")
+}
+
+/// Sets the open dialog's cluster `name` -- `options`, `direction`, `scope`
+/// or `origin` -- to `value`.
+fn set_dialog(name: &'static str, value: i64) -> Action {
+    Action::call(move |context| {
+        let dialog = find_dialog(context);
+        let control = match name {
+            "options" => dialog.options,
+            "direction" => dialog.direction,
+            "scope" => dialog.scope,
+            _ => dialog.origin,
+        };
+        let cluster = context
+            .tree
+            .find::<navml::widgets::dialog::cluster::Cluster>(control)
+            .unwrap();
+        cluster.value.set(value);
+        cluster.sel.set(value as i32);
+    })
+}
+
+/// Fills *Replace* in: `cat` for `dog`, whatever the last one left there.
+fn replace_cat_with_dog() -> Action {
+    Action::call(|context| {
+        let dialog = find_dialog(context);
+        let (text, new) = (dialog.text, dialog.new);
+        let field = |id| {
+            context
+                .tree
+                .get::<navml::widgets::dialog::field::Field>(id)
+                .unwrap()
+        };
+        field(text).value.set("cat".to_string());
+        field(new).value.set("dog".to_string());
+    })
+}
+
+#[test]
+fn f7_finds_from_the_start_and_lights_the_match() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([press("down"), press("f7"), pause()]);
+    actions.extend(typed("cat"));
+    actions.extend([press("enter"), pause()]);
+    actions.push(record(&seen, |context| {
+        let editor = editor(&context.tree);
+        let lines = editor.text_lines();
+        (
+            (editor.line.get_untracked(), editor.col.get_untracked()),
+            editor.found_columns(&lines, 0),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [((0, 7), Some((4, 7)))]);
+}
+
+#[test]
+fn the_find_dialog_opens_on_the_word_at_the_cursor() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([press("right"), press("f7"), pause()]);
+    actions.push(record(&seen, |context| {
+        let text = find_dialog(context).text;
+        context
+            .tree
+            .get::<navml::widgets::dialog::field::Field>(text)
+            .unwrap()
+            .value
+            .get_untracked()
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["one"]);
+}
+
+/// F7, `cat`, Enter: the search the following keys repeat.
+fn find_cat() -> Vec<Action> {
+    then(vec![
+        vec![press("f7"), pause()],
+        typed("cat"),
+        vec![press("enter"), pause()],
+    ])
+}
+
+#[test]
+fn shift_f7_finds_the_next_and_alt_f7_the_one_before() {
+    let seen = text_editor(
+        SEARCH_TEXT,
+        then(vec![
+            find_cat(),
+            vec![shifted_key("f7"), pause(), shifted_key("f7"), pause()],
+        ]),
+    );
+    // "Cat" counted: no case.
+    assert_eq!(seen.cursor, (2, 3));
+    let seen = text_editor(
+        SEARCH_TEXT,
+        then(vec![
+            find_cat(),
+            vec![shifted_key("f7"), pause(), alt("f7"), pause()],
+        ]),
+    );
+    assert_eq!(seen.cursor, (0, 4));
+}
+
+#[test]
+fn case_and_whole_words_and_backward() {
+    let seen = text_editor(
+        SEARCH_TEXT,
+        then(vec![
+            vec![press("f7"), pause()],
+            typed("Cat"),
+            vec![set_dialog("options", 1), press("enter"), pause()],
+        ]),
+    );
+    assert_eq!(seen.cursor, (1, 7));
+    let seen = text_editor(
+        SEARCH_TEXT,
+        then(vec![
+            vec![press("f7"), pause()],
+            typed("cat"),
+            vec![set_dialog("direction", 1), press("enter"), pause()],
+        ]),
+    );
+    // From the end, backward: the last.
+    assert_eq!(seen.cursor, (2, 0));
+}
+
+#[test]
+fn nothing_found_says_so_and_the_cursor_stays() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let at = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([press("down"), press("f7"), pause()]);
+    actions.extend(typed("dog"));
+    actions.extend([press("enter"), pause()]);
+    actions.push(modal_prompt(&said));
+    actions.push(record(&at, |context| {
+        let editor = editor(&context.tree);
+        (editor.line.get_untracked(), editor.col.get_untracked())
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *said.lock().unwrap(),
+        [Some("Search string not found".to_string())]
+    );
+    assert_eq!(*at.lock().unwrap(), [(1, 0)]);
+}
+
+#[test]
+fn selected_text_searches_only_the_block() {
+    let seen = text_editor(
+        SEARCH_TEXT,
+        then(vec![
+            vec![
+                press("down"),
+                shifted_key("down"),
+                shifted_key("down"),
+                press("f7"),
+                pause(),
+            ],
+            typed("cat"),
+            vec![set_dialog("scope", 1), press("enter"), pause()],
+        ]),
+    );
+    assert_eq!(seen.cursor, (1, 7));
+}
+
+#[test]
+fn replace_asks_and_yes_replaces_the_first_only() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let text = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([with("f7", true, false), pause()]);
+    actions.extend(typed("cat"));
+    actions.push(press("tab"));
+    actions.extend(typed("dog"));
+    actions.extend([press("enter"), pause()]);
+    actions.push(modal_prompt(&asked));
+    actions.extend([alt("y"), pause()]);
+    actions.push(record(&text, |context| editor(&context.tree).encode()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [Some("Replace this occurence?".to_string())]
+    );
+    assert_eq!(
+        *text.lock().unwrap(),
+        [b"one dog\ntwo Cat\ncat three\n".to_vec()]
+    );
+}
+
+#[test]
+fn change_all_with_all_replaces_everything_and_one_undo_takes_one_back() {
+    let change_all = || {
+        vec![
+            with("f7", true, false),
+            pause(),
+            replace_cat_with_dog(),
+            // *Change all*.
+            alt("a"),
+            pause(),
+            // *All* in the question.
+            alt("a"),
+            pause(),
+            pause(),
+        ]
+    };
+    let seen = text_editor(SEARCH_TEXT, change_all());
+    assert_eq!(seen.text, b"one dog\ntwo dog\ndog three\n");
+    let seen = text_editor(
+        SEARCH_TEXT,
+        then(vec![
+            change_all(),
+            // The count, made after All, unasked.
+            vec![press("enter"), pause(), with("backspace", false, true)],
+        ]),
+    );
+    assert_eq!(seen.text, b"one dog\ntwo dog\ncat three\n");
+}
+
+#[test]
+fn change_all_without_prompting_counts_what_it_made() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let text = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([with("f7", true, false), pause()]);
+    actions.extend(typed("cat"));
+    actions.push(press("tab"));
+    actions.extend(typed("dog"));
+    // No prompt on replace, then *Change all*.
+    actions.extend([set_dialog("options", 0), alt("a"), pause(), pause()]);
+    actions.push(modal_prompt(&said));
+    actions.push(record(&text, |context| editor(&context.tree).encode()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*said.lock().unwrap(), [Some("3 replaces made".to_string())]);
+    assert_eq!(
+        *text.lock().unwrap(),
+        [b"one dog\ntwo dog\ndog three\n".to_vec()]
+    );
+}
+
+#[test]
+fn ctrl_q_f_and_a_open_find_and_replace() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let title = |seen: &Arc<Mutex<Vec<Option<String>>>>| {
+        record(seen, |context| modal_look(context).map(|(title, _)| title))
+    };
+    let mut actions = edit_text();
+    actions.push(ctrl("q"));
+    actions.extend(typed("f"));
+    actions.push(pause());
+    actions.push(title(&seen));
+    actions.extend([press("escape"), pause(), ctrl("q"), ctrl("a"), pause()]);
+    actions.push(title(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Some("Find".to_string()), Some("Replace".to_string())]
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+/// The editor on [`SEARCH_TEXT`] after `actions`, then `look` at it.
+fn searched<T: Send + 'static>(
+    actions: Vec<Action>,
+    look: impl FnOnce(&mut AppContext) -> T + Send + 'static,
+) -> T {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut all = edit_text();
+    all.extend(actions);
+    all.push(record(&seen, look));
+    run_app(&mut app, all).unwrap();
+    seen.lock().unwrap().remove(0)
+}
+
+fn cursor_of(context: &mut AppContext) -> (usize, usize) {
+    let editor = editor(&context.tree);
+    (editor.line.get_untracked(), editor.col.get_untracked())
+}
+
+fn field_text(context: &AppContext, id: WidgetId) -> String {
+    context
+        .tree
+        .get::<navml::widgets::dialog::field::Field>(id)
+        .unwrap()
+        .value
+        .get_untracked()
+}
+
+#[test]
+fn on_a_blank_the_find_dialog_opens_empty() {
+    let text = searched(
+        then(vec![rights(3), vec![press("f7"), pause()]]),
+        |context| field_text(context, find_dialog(context).text),
+    );
+    assert_eq!(text, "");
+}
+
+#[test]
+fn selected_text_in_a_column_block_searches_its_columns() {
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    // Columns 0 to 3 of every line: one, two, cat.
+    let mut keys = vec![
+        shifted_key("down"),
+        shifted_key("down"),
+        shifted_key("right"),
+        shifted_key("right"),
+        shifted_key("right"),
+        // Away from where the match ends; the block persists.
+        press("end"),
+        press("f7"),
+        pause(),
+    ];
+    keys.extend(typed("cat"));
+    keys.extend([set_dialog("scope", 1), press("enter"), pause()]);
+    assert_eq!(searched(keys, cursor_of), (2, 3));
+    // Columns 0 to 3 of the first two lines hold no cat, though the lines do.
+    let mut keys = vec![
+        shifted_key("down"),
+        shifted_key("right"),
+        shifted_key("right"),
+        shifted_key("right"),
+        press("f7"),
+        pause(),
+    ];
+    keys.extend(typed("cat"));
+    keys.extend([set_dialog("scope", 1), press("enter"), pause()]);
+    let said = searched(keys, |context| {
+        modal_look(context).map(|(_, prompt)| prompt)
+    });
+    assert_eq!(said, Some("Search string not found".to_string()));
+}
+
+/// A stream block from just after line 0's `c` to just after line 2's `ca`,
+/// then F7 for `cat` in it, `direction` 0 or 1.
+fn in_a_partial_block(direction: i64) -> Vec<Action> {
+    let mut keys = rights(5);
+    keys.extend([
+        shifted_key("down"),
+        shifted_key("down"),
+        shifted_key("left"),
+        shifted_key("left"),
+        shifted_key("left"),
+        press("f7"),
+        pause(),
+    ]);
+    keys.extend(typed("cat"));
+    keys.extend([
+        set_dialog("scope", 1),
+        set_dialog("direction", direction),
+        press("enter"),
+        pause(),
+    ]);
+    keys
+}
+
+#[test]
+fn a_stream_block_searches_from_its_start_and_to_its_end() {
+    // Forward: line 0's cat starts before the block.
+    assert_eq!(searched(in_a_partial_block(0), cursor_of), (1, 7));
+    // Backward: line 2's cat ends after it.
+    assert_eq!(searched(in_a_partial_block(1), cursor_of), (1, 4));
+}
+
+#[test]
+fn a_search_ends_the_typing_run() {
+    let mut keys = typed("x");
+    keys.extend(find_cat());
+    keys.extend(typed("y"));
+    keys.push(with("backspace", false, true));
+    let text = searched(keys, |context| editor(&context.tree).encode());
+    assert_eq!(text, b"xone cat\ntwo Cat\ncat three\n");
+}
+
+#[test]
+fn a_moved_cursor_searches_from_where_it_is() {
+    let mut keys = find_cat();
+    // Off the lit match, down onto line 1's end.
+    keys.extend([press("down"), alt("f7"), pause()]);
+    assert_eq!(searched(keys, cursor_of), (1, 4));
+}
+
+#[test]
+fn the_match_stays_lit_only_while_the_cursor_does() {
+    let mut keys = find_cat();
+    keys.push(press("left"));
+    let lit = searched(keys, |context| {
+        let editor = editor(&context.tree);
+        editor.found_columns(&editor.text_lines(), 0)
+    });
+    assert_eq!(lit, None);
+}
+
+#[test]
+fn the_match_is_painted_in_the_block_s_colour() {
+    use navkit::Surface as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), SEARCH_TEXT).unwrap();
+    let mut app = quiet_navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(find_cat());
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    let tree = &app.context.tree;
+    let window = editor_window(tree).unwrap();
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    let selected = tree.geometry(editor).part_style("selected", &[], &[]);
+    let mut lit = String::new();
+    for y in 0..buffer.height {
+        for x in 0..buffer.width {
+            let cell = buffer.get(x, y);
+            if cell.style == selected {
+                lit.push_str(&cell.text);
+            }
+        }
+    }
+    assert_eq!(lit, "cat");
+}
+
+#[test]
+fn ok_in_replace_replaces_one_and_asks_no_more() {
+    let mut keys = vec![with("f7", true, false), pause()];
+    keys.extend(typed("cat"));
+    keys.push(press("tab"));
+    keys.extend(typed("dog"));
+    keys.extend([press("enter"), pause(), alt("y"), pause()]);
+    let (modal, text) = searched(keys, |context| {
+        (
+            context.tree.modal().is_some(),
+            editor(&context.tree).encode(),
+        )
+    });
+    assert!(!modal);
+    assert_eq!(text, b"one dog\ntwo Cat\ncat three\n");
+}
+
+#[test]
+fn selected_text_with_no_block_searches_nothing_and_says_nothing() {
+    let mut keys = vec![press("f7"), pause()];
+    keys.extend(typed("cat"));
+    keys.extend([set_dialog("scope", 1), press("enter"), pause()]);
+    let (modal, at) = searched(keys, |context| {
+        (context.tree.modal().is_some(), cursor_of(context))
+    });
+    assert_eq!((modal, at), (false, (0, 0)));
+}
+
+#[test]
+fn all_counts_the_one_it_answered() {
+    let keys = vec![
+        with("f7", true, false),
+        pause(),
+        replace_cat_with_dog(),
+        alt("a"),
+        pause(),
+        alt("a"),
+        pause(),
+        pause(),
+    ];
+    let said = searched(keys, |context| {
+        modal_look(context).map(|(_, prompt)| prompt)
+    });
+    assert_eq!(said, Some("3 replaces made".to_string()));
+}
+
+#[test]
+fn nothing_found_puts_a_cursor_past_the_end_at_the_end() {
+    let mut keys = vec![press("end"), press("right"), press("f7"), pause()];
+    keys.extend(typed("dog"));
+    keys.extend([press("enter"), pause(), press("enter"), pause()]);
+    assert_eq!(searched(keys, cursor_of), (0, 7));
+}
+
+#[test]
+fn replace_without_prompting_and_without_change_all_replaces_one() {
+    let mut keys = vec![with("f7", true, false), pause(), replace_cat_with_dog()];
+    keys.extend([set_dialog("options", 0), press("enter"), pause(), pause()]);
+    let text = searched(keys, |context| editor(&context.tree).encode());
+    assert_eq!(text, b"one dog\ntwo Cat\ncat three\n");
+}
+
+#[test]
+fn no_passes_a_match_by_and_the_next_is_asked() {
+    let keys = vec![
+        with("f7", true, false),
+        pause(),
+        replace_cat_with_dog(),
+        alt("a"),
+        pause(),
+        alt("n"),
+        pause(),
+        alt("y"),
+        pause(),
+        press("escape"),
+        pause(),
+    ];
+    let text = searched(keys, |context| editor(&context.tree).encode());
+    assert_eq!(text, b"one cat\ntwo dog\ncat three\n");
+}
+
+#[test]
+fn from_cursor_searches_from_the_cursor() {
+    let mut keys = vec![press("down"), press("f7"), pause()];
+    keys.extend(typed("cat"));
+    keys.extend([set_dialog("origin", 1), press("enter"), pause()]);
+    assert_eq!(searched(keys, cursor_of), (1, 7));
+}
+
+#[test]
+fn what_was_looked_for_joins_the_history() {
+    searched(find_cat(), |_| ());
+    // The thread's store, which the run above wrote to.
+    let texts = navml::history::shared().borrow().entries("find_text");
+    assert_eq!(texts.first().map(String::as_str), Some("cat"));
+}
+
+#[test]
+fn the_dialogs_open_as_the_last_search_left_them() {
+    let mut keys = vec![with("f7", true, false), pause(), replace_cat_with_dog()];
+    keys.extend([
+        set_dialog("direction", 1),
+        press("escape"),
+        pause(),
+        with("f7", true, false),
+        pause(),
+        replace_cat_with_dog(),
+        set_dialog("direction", 1),
+        alt("k"),
+        pause(),
+        press("escape"),
+        pause(),
+        with("f7", true, false),
+        pause(),
+    ]);
+    let (new, sel) = searched(keys, |context| {
+        let dialog = find_dialog(context);
+        let (new, direction) = (dialog.new, dialog.direction);
+        let sel = context
+            .tree
+            .find::<navml::widgets::dialog::cluster::Cluster>(direction)
+            .unwrap()
+            .sel
+            .get_untracked();
+        (field_text(context, new), sel)
+    });
+    assert_eq!((new.as_str(), sel), ("dog", 1));
+}
