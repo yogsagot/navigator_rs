@@ -1936,6 +1936,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   the window whose title lies under it. The pty driver's `rightclick` mode right-clicks a viewer's frame twice over
   the file manager. Taken alongside, CI's copy and delete tests wait for their worker's box to close
   (`copy_dialog::until_closed`, up to `CLOSE_STEPS` steps) where they had checked a fixed three steps after Enter.
+- Buttons arrow navigation (Python's `babf492a7`): **the arrows walk a dialog's buttons** (a departure: `TButton`
+  left them alone) -- navml's `Button::on_key` gives Left/Up to the previous and Right/Down to the next of
+  `Button::row(id, tree)`, the unbroken run of buttons around it in its nearest modal's (else the root's)
+  `Tree::focusable`, hidden and disabled ones already out, and declines at either end or while a Space holds it
+  down, so the key goes on outward. The asking button is lifted, so the row is found by its id and `find::<Button>`
+  is asked only of the others. Tests beyond Python's (mutations showed them uncaught): a held Space keeps the
+  keyboard, and the walk stops before a control after the buttons. Equivalent mutant left: the row of a button
+  outside the tab order (it cannot find itself in either). The pty driver's `buttonarrows` mode walks F7's
+  buttons.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1947,10 +1956,10 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `aa4d80685` "GH tests fix", which needed no code: Python's `print_command` bound
-`shutil.which` as its default when defined, so a test's stand-in never reached it; Rust's takes `which` as an
-argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass with no `lp` or `lpr` on
-the PATH. (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `babf492a7` "Buttons arrow navigation". (`aa4d80685` "GH tests fix" needed no code:
+Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
+Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
+with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1961,7 +1970,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `babf492a7` "Buttons arrow navigation". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `3a840ab54` "Async file opearations Phase A". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

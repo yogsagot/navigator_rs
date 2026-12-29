@@ -606,6 +606,129 @@ fn a_hidden_button_is_out_of_the_tab_order_and_the_shortcut_walk() {
     assert!(!Modal::controls(&tree, id).contains(&cancel));
 }
 
+// -- arrows between buttons ---------------------------------------------------
+
+/// Focus `start` under `root`, press `keys`; who holds the keyboard after each.
+fn arrows(mut app: Application<NoHooks>, start: WidgetId, keys: &[&str]) -> Vec<Option<WidgetId>> {
+    settle();
+    assert!(app.context.tree.focus(start));
+    let mut seen = Vec::new();
+    for name in keys {
+        awaited(app.handle_now(Event::Key(key(name))));
+        settle();
+        seen.push(app.context.tree.focused());
+    }
+    seen
+}
+
+/// An application whose root holds a dialog of `buttons`, and the dialog.
+fn dialog_app(buttons: &str) -> (Application<NoHooks>, WidgetId) {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(60, 16));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Placed, at(0, 0, 60, 16));
+    let dialog = Dialog::insert(tree, Frame::default());
+    tree.get::<Dialog>(dialog)
+        .unwrap()
+        .buttons
+        .set(buttons.to_string());
+    tree.add(root, dialog);
+    app.set_root(Some(root));
+    settle();
+    (app, dialog)
+}
+
+#[test]
+fn the_arrows_walk_a_dialog_s_buttons_and_stop_at_the_ends() {
+    let (app, id) = dialog_app("yes-no-cancel");
+    let dialog = app.context.tree.get::<Dialog>(id).unwrap();
+    let (ok, no, cancel) = (dialog.ok, dialog.no, dialog.cancel);
+    assert_eq!(
+        arrows(
+            app,
+            ok,
+            &["right", "right", "right", "left", "up", "up", "down"]
+        ),
+        [no, cancel, cancel, no, ok, ok, no].map(Some)
+    );
+}
+
+#[test]
+fn the_arrows_pass_over_a_hidden_button() {
+    let (app, id) = dialog_app("ok-cancel");
+    let dialog = app.context.tree.get::<Dialog>(id).unwrap();
+    let (ok, no, cancel) = (dialog.ok, dialog.no, dialog.cancel);
+    assert!(!app.context.tree.geometry(no).visible.get());
+    assert_eq!(arrows(app, ok, &["right", "left"]), [cancel, ok].map(Some));
+}
+
+/// A root holding an input line over a column of three buttons.
+fn column_app() -> (Application<NoHooks>, WidgetId, [WidgetId; 3]) {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(60, 16));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Placed, at(0, 0, 60, 16));
+    let line = InputLine::insert(tree, at(0, 0, 20, 1));
+    tree.add(root, line);
+    let buttons = [("One", 2), ("Two", 4), ("Three", 6)].map(|(text, y)| {
+        let button = Button::with_text(tree, text, at(0, y, 11, 2));
+        tree.add(root, button);
+        button
+    });
+    app.set_root(Some(root));
+    (app, line, buttons)
+}
+
+#[test]
+fn the_arrows_stay_among_buttons_and_leave_an_input_line_its_own() {
+    // A column placed by hand, with no layout: Down and Up walk it.
+    let (app, _, [first, second, third]) = column_app();
+    assert_eq!(
+        arrows(app, first, &["down", "down", "down", "up", "up", "up"]),
+        [second, third, third, second, first, first].map(Some)
+    );
+    // The input line keeps Left and Right for its cursor.
+    let (app, line, _) = column_app();
+    assert_eq!(
+        arrows(app, line, &["right", "left"]),
+        [line, line].map(Some)
+    );
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn an_arrow_leaves_a_button_a_space_holds_down() {
+    let (mut app, _, [first, ..]) = column_app();
+    settle();
+    assert!(app.context.tree.focus(first));
+    let held = KeyEvent {
+        char: Some(' '),
+        releases: true,
+        ..key(" ")
+    };
+    awaited(app.handle_now(Event::Key(held)));
+    awaited(app.handle_now(Event::Key(key("down"))));
+    settle();
+    assert_eq!(app.context.tree.focused(), Some(first));
+}
+
+#[test]
+fn the_arrows_stop_at_a_control_after_the_buttons() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(60, 16));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Placed, at(0, 0, 60, 16));
+    let first = Button::with_text(tree, "One", at(0, 0, 11, 2));
+    let second = Button::with_text(tree, "Two", at(0, 2, 11, 2));
+    let line = InputLine::insert(tree, at(0, 4, 20, 1));
+    for widget in [first, second, line] {
+        tree.add(root, widget);
+    }
+    app.set_root(Some(root));
+    assert_eq!(
+        arrows(app, first, &["down", "down"]),
+        [second, second].map(Some)
+    );
+}
+
 /// `mfYesButton + mfNoButton`: a question with two answers.
 #[test]
 fn yes_no_is_yes_and_no_with_no_cancel() {

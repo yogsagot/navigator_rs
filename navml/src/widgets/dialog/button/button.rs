@@ -91,6 +91,11 @@ impl CustomEvent for ClickEvent {}
 /// ([`KeyEvent::releases`]) and flashes for [`FLASH`] where it does not.
 /// Enter and the `Alt` shortcut press at once, as they did in the original,
 /// which drew the pressed state for the mouse alone.
+///
+/// **The arrows walk the buttons beside it** -- Left and Up to the previous
+/// one, Right and Down to the next, stopping at either end.  A departure:
+/// `TButton` left the arrows alone.  "Beside" is the unbroken run of buttons
+/// around this one in the dialog's tab order ([`Button::row`]).
 pub struct Button {
     pub markup: ButtonMarkup,
     /// Whether this is the button Enter presses, DOS Navigator's `AmDefault`:
@@ -255,6 +260,60 @@ impl Button {
     }
 }
 
+impl Button {
+    /// Give the keyboard to the button `by` places along [`Button::row`].
+    ///
+    /// False at either end, so the key goes on outward as it did before
+    /// buttons took the arrows -- and while a Space holds this one down,
+    /// which leaving would pop up unclicked.
+    fn step(&self, id: WidgetId, tree: &mut Tree, by: isize) -> bool {
+        if self.is_down() {
+            return false;
+        }
+        let row = Button::row(id, tree);
+        let Some(at) = row.iter().position(|&button| button == id) else {
+            return false;
+        };
+        match at.checked_add_signed(by).and_then(|index| row.get(index)) {
+            Some(&next) => tree.focus(next),
+            None => false,
+        }
+    }
+
+    /// The unbroken run of buttons around `id` in its dialog's tab order.
+    ///
+    /// "Beside" is the tab order, not a container: most dialogs place their
+    /// buttons by `x` and `y` with no group to hold them, and the tab order
+    /// already has them together, hidden and disabled ones left out, and
+    /// stops at the first control that is not a button.  The button asking
+    /// is out of the tree while its key runs, so it is found by `id`.
+    pub fn row(id: WidgetId, tree: &Tree) -> Vec<WidgetId> {
+        let mut scope = id;
+        while !tree.geometry(scope).modal.get_untracked() {
+            match tree.parent(scope) {
+                Some(parent) => scope = parent,
+                None => break,
+            }
+        }
+        let order = tree.focusable(scope);
+        let Some(at) = order.iter().position(|&widget| widget == id) else {
+            return vec![id];
+        };
+        // The walk never looks at `at` itself, the one place `find` could not
+        // answer for.
+        let is_button = |widget: WidgetId| tree.find::<Button>(widget).is_some();
+        let mut start = at;
+        while start > 0 && is_button(order[start - 1]) {
+            start -= 1;
+        }
+        let mut end = at + 1;
+        while end < order.len() && is_button(order[end]) {
+            end += 1;
+        }
+        order[start..end].to_vec()
+    }
+}
+
 /// A bare Space.  The key is `" "`; `"space"` is how Ctrl+Space comes.
 fn is_space(key: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
     (key == " " || key == "space") && !(ctrl || alt || shift)
@@ -305,6 +364,17 @@ impl Widget for Button {
         Box::pin(async move {
             if event.name() == "enter" {
                 return self.press(id, tree).await;
+            }
+            if event.matches(&["left", "up", "right", "down"]) {
+                return self.step(
+                    id,
+                    tree,
+                    if event.matches(&["left", "up"]) {
+                        -1
+                    } else {
+                        1
+                    },
+                );
             }
             if !is_space(&event.key, event.ctrl, event.alt, event.shift) {
                 return false;
