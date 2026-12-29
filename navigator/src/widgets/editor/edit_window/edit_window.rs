@@ -37,8 +37,11 @@ use crate::fileerase::writable;
 use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
-use crate::widgets::editor::commands::{BlockRead, BlockWrite, PrintBlock, SaveText};
+use crate::widgets::editor::commands::{
+    BlockRead, BlockWrite, GotoLineNumber, PrintBlock, SaveText,
+};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
+use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::{Manager, Shell};
 
@@ -462,6 +465,24 @@ pub async fn read_block(waker: Waker, editor: WidgetId) {
     });
 }
 
+// -- Alt+G -------------------------------------------------------------------
+
+/// `GotoLine`: *Goto Line*, then the cursor to the line given, if one was.
+pub async fn goto_line(waker: Waker, editor: WidgetId) {
+    let answer = Dialog::execute(&waker, |tree| {
+        GotoLineDialog::insert(tree, Frame::default())
+    })
+    .await;
+    let Some(number) = answer.ok().and_then(|answer| answer.get::<u64>().copied()) else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<FileEditor>(editor) {
+            found.go_to_line(number);
+        }
+    });
+}
+
 // -- ^K P / Shift+F8 and F8 ---------------------------------------------------
 
 /// `Print(On)` (`EDITOR.PAS`), Shift+F8: the block, as `GetSelection` gave
@@ -672,6 +693,7 @@ impl Widget for EditWindow {
             EventType::of::<BlockWrite>(),
             EventType::of::<PrintBlock>(),
             EventType::of::<PrintFile>(),
+            EventType::of::<GotoLineNumber>(),
         ]
     }
 
@@ -709,6 +731,13 @@ impl Widget for EditWindow {
                 } else {
                     tree.spawn(write_block(waker, editor))
                 };
+            }
+            return handled(true);
+        }
+        // Alt+G: a task, since it asks for the line.
+        if event.is::<GotoLineNumber>() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(goto_line(waker, self.editor));
             }
             return handled(true);
         }

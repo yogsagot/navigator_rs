@@ -1743,6 +1743,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   field, and inside the `InfoLine:` block `editor` would name the field, not the window's child. Tests beyond
   Python's (mutations showed them uncaught): a right click, and the column after the indicator while a chord is
   pending (` ^K` follows it). The pty driver's `indicator` mode clicks beside it and twice on it.
+- Go to line dialog (Python's `15eb53111`): **Alt+G is DN's `cmGotoLineNumber`** (nav's `GotoLineNumber` "Go to
+  line", bound in the editor's table, handled by the `EditWindow`; Editor > Search > *Go to line number...*), and a
+  left press on the info line's `line:column` raises it too (`FileEditor::place_indicator`: from the fourth character
+  to the first space, `TInfoLine`'s `2 < X < Length(S)`). Markup+Rust **`GotoLineDialog(Dialog)`**
+  (`widgets/editor/goto_line_dialog/`, DN's `dlgGotoLine`, 34x8, history `"goto_line"`) opens on what was typed last
+  (the thread-local `goto_line_dialog::LAST`, Python's module `_last`), selected; OK answers the line as
+  `Answer::of(u64)`, or a cancel for 0, less or nonsense. **`line_number` reads Python's `int` by hand** (a sign,
+  digits with single underscores between, saturating past `u64` where Python's integer is unbounded; a Unicode digit
+  is not one here). `edit_window::goto_line` runs `FileEditor::go_to_line` (seals the typing run, keeps the column,
+  clamps to the last line). Tests beyond Python's (mutations showed them uncaught): the number reader, the place's
+  edges and the code beside it, the typing run ended, the text remembered and selected. The pty driver's `gotoline`
+  mode goes to a line, reopens, types nonsense, and clicks the place.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1754,7 +1766,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9cb27b5a4` "Clicking the block indicator". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `15eb53111` "Go to line dialog". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1765,7 +1777,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `15eb53111` "Go to line dialog". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `29829c050` "ASCII chart". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

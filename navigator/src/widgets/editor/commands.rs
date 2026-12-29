@@ -160,6 +160,10 @@ commands! {
     /// `cmBracketPair`: Alt+Left, Alt+Right, ^Q[, ^Q^] -- the cursor to the
     /// bracket that pairs with the one under it.
     BracketPair => "Bracket pair";
+    /// `cmGotoLineNumber`: Alt+G, Editor > Search > *Go to line number...*,
+    /// or a click on the info line's line and column -- the cursor to a line
+    /// asked for.
+    GotoLineNumber => "Go to line";
     /// `cmMarkWord`: ^K^T -- the word at the cursor, marked.
     MarkWord => "Mark word";
     /// `cmMarkLine`: ^K^L -- the cursor's line, marked.

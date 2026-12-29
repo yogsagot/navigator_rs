@@ -1,5 +1,5 @@
 use crate::commands::PrintFile;
-use crate::widgets::editor::commands::{CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
+use crate::widgets::editor::commands::{CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, GotoLineNumber, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -172,6 +172,7 @@ EditWindow(Window):
                 key: "Alt-F7"
             MenuItem:
                 text: "~G~o to line number..."
+                command: GotoLineNumber
                 key: "Alt-G"
         SubMenu:
             id: edit_menu_paragraph

@@ -339,6 +339,7 @@ fn the_application_s_components_build() {
             "widgets/about_dialog/about_dialog_nml.rs",
             "widgets/editor/edit_file_dialog/edit_file_dialog_nml.rs",
             "widgets/editor/edit_window/edit_window_nml.rs",
+            "widgets/editor/goto_line_dialog/goto_line_dialog_nml.rs",
             "widgets/file_ops/attr_dialog/attr_dialog_nml.rs",
             "widgets/file_ops/copy_dialog/copy_dialog_nml.rs",
             "widgets/file_ops/copy_progress/copy_progress_nml.rs",

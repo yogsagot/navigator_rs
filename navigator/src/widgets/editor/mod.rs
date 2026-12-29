@@ -15,3 +15,4 @@ pub mod commands;
 pub mod edit_file_dialog;
 pub mod edit_window;
 pub mod file_editor;
+pub mod goto_line_dialog;

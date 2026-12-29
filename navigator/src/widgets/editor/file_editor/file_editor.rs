@@ -51,12 +51,12 @@ use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
     BlockEnd, BlockRead, BlockStart, BlockWrite, BracketPair, CalcBlock, CapitalizeBlock, Clear,
     ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine,
-    DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoMarker, HideBlock, IndentBlock, InsertDate,
-    InsertLine, InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock,
-    MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp,
-    PlaceMarker, PrintBlock, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, SwitchBlock,
-    SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
-    WordRight, movement_extend,
+    DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoLineNumber, GotoMarker, HideBlock,
+    IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine,
+    MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp,
+    NewLine, PageDown, PageUp, PlaceMarker, PrintBlock, ScreenBottom, ScreenTop, ScrollDown,
+    ScrollUp, SortBlock, SwitchBlock, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
+    UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -1847,6 +1847,24 @@ impl FileEditor {
         true
     }
 
+    /// Where `line:column` stands in [`FileEditor::info_text`], in
+    /// characters, end exclusive: what a click asks *Goto Line* of --
+    /// `TInfoLine`'s `2 < X < Length(S)`.  It follows the mark and the two
+    /// bars and runs to the first space.
+    pub fn place_indicator(&self) -> (usize, usize) {
+        let text = self.info_text.get_untracked();
+        let length = text.chars().skip(3).take_while(|&char| char != ' ').count();
+        (3, 3 + length)
+    }
+
+    /// `ScrollTo(Delta.X, I-1)`: line `number`, counted from 1, at the same
+    /// column; past the end, the last line.
+    pub fn go_to_line(&self, number: u64) {
+        self.moved();
+        let line = i64::try_from(number).unwrap_or(i64::MAX).saturating_sub(1);
+        self.go_column(line, self.col.get_untracked() as i64);
+    }
+
     /// Where `(↔)`/`(↕)` stands in [`FileEditor::info_text`], in characters,
     /// end exclusive: what a click switches -- `TInfoLine`'s `Length(S)+7 ..
     /// Length(S)+9`, worked out from the text itself because the code before
@@ -2535,6 +2553,7 @@ impl Widget for FileEditor {
             ("alt+h", binding(HideBlock)),
             ("alt+t", binding(SortBlock)),
             ("alt+insert", binding(CalcBlock)),
+            ("alt+g", binding(GotoLineNumber)),
             ("alt+left", binding(BracketPair)),
             ("alt+right", binding(BracketPair)),
         ];
@@ -2861,9 +2880,9 @@ impl Widget for FileEditor {
 ///
 /// DN gave it three places to click: the line and column
 /// (`cmGotoLineNumber`), the character's code (`cmSpecChar`) and the block
-/// indicator (`cmSwitchBlock`).  Only the last has a command here yet; a press
-/// anywhere on the line is the line's all the same, as `ClearEvent` made it,
-/// so it never reaches the frame beneath.  Python finds the editor as its
+/// indicator (`cmSwitchBlock`).  The character code has no command here yet;
+/// a press anywhere on the line is the line's all the same, as `ClearEvent`
+/// made it, so it never reaches the frame beneath.  Python finds the editor as its
 /// parent's `editor`; here the markup hands it over.
 pub struct InfoLine {
     base: StaticText,
@@ -2912,14 +2931,17 @@ impl Widget for InfoLine {
             let Some(editor) = editor else {
                 return true;
             };
-            let Some((start, end)) = tree
-                .get::<FileEditor>(editor)
-                .map(FileEditor::block_indicator)
-            else {
+            let Some(found) = tree.get::<FileEditor>(editor) else {
                 return true;
             };
-            if (start as i32..end as i32).contains(&event.x) {
+            let (block, place) = (found.block_indicator(), found.place_indicator());
+            let inside =
+                |(start, end): (usize, usize)| (start as i32..end as i32).contains(&event.x);
+            if inside(block) {
                 tree.emit(editor, SwitchBlock).await;
+            }
+            if inside(place) {
+                tree.emit(editor, GotoLineNumber).await;
             }
             true
         })

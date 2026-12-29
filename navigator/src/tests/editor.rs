@@ -3792,3 +3792,170 @@ fn the_column_after_the_indicator_is_not_it() {
     let click = click_info(|editor| editor.block_indicator().1 as i32 - 1);
     assert!(vertical_after_click(vec![with("k", true, false)], click));
 }
+
+// -- Alt+G: go to line ------------------------------------------------------------------------------
+
+/// Alt+G, `text` typed, Enter.
+fn go_to(text: &str) -> Vec<Action> {
+    then(vec![
+        vec![with("g", false, true), pause()],
+        typed(text),
+        vec![press("enter"), pause()],
+    ])
+}
+
+#[test]
+fn alt_g_goes_to_the_line_typed_keeping_the_column() {
+    let seen = text_editor(&numbered(30), then(vec![rights(2), go_to("17")]));
+    assert_eq!(seen.cursor, (16, 2));
+}
+
+#[test]
+fn a_line_past_the_end_is_the_last_and_nonsense_goes_nowhere() {
+    // Five lines and the empty one after the last break.
+    let seen = text_editor(&numbered(5), go_to("999"));
+    assert_eq!(seen.cursor.0, 5);
+    for text in ["0", "-3", "x"] {
+        let seen = text_editor(&numbered(5), then(vec![vec![press("down")], go_to(text)]));
+        assert_eq!(seen.cursor.0, 1, "{text}");
+    }
+}
+
+#[test]
+fn goto_line_opens_with_the_number_last_typed() {
+    use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
+    use crate::widgets::editor::goto_line_dialog::goto_line_dialog::LAST;
+
+    LAST.with(|last| *last.borrow_mut() = "12".to_string());
+    let mut tree = navkit::Tree::new();
+    let id = GotoLineDialog::insert(&mut tree, navkit::Frame::default());
+    let number = tree.get::<GotoLineDialog>(id).unwrap().number;
+    let value = tree
+        .get::<navml::widgets::dialog::field::Field>(number)
+        .unwrap()
+        .value
+        .get_untracked();
+    assert_eq!(value, "12");
+}
+
+#[test]
+fn a_click_on_the_info_lines_place_asks_for_a_line() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), numbered(5)).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([
+        click_info(|editor| editor.place_indicator().0 as i32),
+        pause(),
+        record(&seen, |context| {
+            let tree = &context.tree;
+            tree.modal().and_then(|modal| {
+                tree.find::<navml::widgets::dialog::modal::Modal>(modal)
+                    .map(|found| found.title.get_untracked())
+            })
+        }),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some("Goto Line".to_string())]);
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn a_line_number_is_read_as_python_s_int_reads_it() {
+    use crate::widgets::editor::goto_line_dialog::goto_line_dialog::line_number;
+
+    assert_eq!(line_number(" 7 "), Some(7));
+    assert_eq!(line_number("+5"), Some(5));
+    assert_eq!(line_number("1_0"), Some(10));
+    for text in ["_1", "1_", "1__0", "", "+", "-", "0x10", "1.5"] {
+        assert_eq!(line_number(text), None, "{text:?}");
+    }
+    assert_eq!(line_number("99999999999999999999999"), Some(u64::MAX));
+}
+
+/// The modal's title, if a dialog is up.
+fn modal_title(context: &mut AppContext) -> Option<String> {
+    let tree = &context.tree;
+    tree.modal().and_then(|modal| {
+        tree.find::<navml::widgets::dialog::modal::Modal>(modal)
+            .map(|found| found.title.get_untracked())
+    })
+}
+
+/// What is up after a click on the info line `at(editor)` columns in, the
+/// cursor on line 12, column 3.
+fn asked_after_click(at: fn(&FileEditor) -> i32) -> Option<String> {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), numbered(20)).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend((0..11).map(|_| press("down")));
+    actions.extend(rights(2));
+    actions.extend([click_info(at), pause(), record(&seen, modal_title)]);
+    run_app(&mut app, actions).unwrap();
+    seen.lock().unwrap().remove(0)
+}
+
+#[test]
+fn the_place_is_the_line_and_column_and_nothing_round_it() {
+    let goto = Some("Goto Line".to_string());
+    assert_eq!(
+        asked_after_click(|editor| editor.place_indicator().0 as i32),
+        goto
+    );
+    assert_eq!(
+        asked_after_click(|editor| editor.place_indicator().1 as i32 - 1),
+        goto
+    );
+    // `═══12:3 `: the column's 3 is column 6.
+    assert_eq!(asked_after_click(|_| 6), goto);
+    // The bar before it, the space after it, and the character's code.
+    assert_eq!(asked_after_click(|_| 2), None);
+    assert_eq!(asked_after_click(|_| 7), None);
+    assert_eq!(asked_after_click(|_| 9), None);
+}
+
+#[test]
+fn going_to_a_line_ends_the_typing_run() {
+    let seen = text_editor(
+        &numbered(3),
+        then(vec![
+            typed("a"),
+            go_to("1"),
+            typed("b"),
+            vec![chord("backspace", false, false, true)],
+        ]),
+    );
+    assert_eq!(&seen.text[..9], b"aline 000");
+}
+
+#[test]
+fn goto_line_remembers_what_was_typed() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), numbered(20)).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(go_to("17"));
+    actions.extend([with("g", false, true), pause()]);
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let modal = tree.modal().unwrap();
+        let dialog = tree
+            .get::<crate::widgets::editor::goto_line_dialog::GotoLineDialog>(modal)
+            .unwrap();
+        let field = tree
+            .get::<navml::widgets::dialog::field::Field>(dialog.number)
+            .unwrap();
+        let line = tree
+            .find::<navml::widgets::dialog::input_line::InputLine>(field.entry)
+            .unwrap();
+        (field.value.get_untracked(), line.anchor.get_untracked())
+    }));
+    run_app(&mut app, actions).unwrap();
+    // Opened on it, selected, so typing replaces it.
+    assert_eq!(*seen.lock().unwrap(), [("17".to_string(), Some(0))]);
+}
