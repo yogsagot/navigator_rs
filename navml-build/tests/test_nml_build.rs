@@ -341,6 +341,7 @@ fn the_application_s_components_build() {
             "widgets/editor/edit_window/edit_window_nml.rs",
             "widgets/editor/find_dialog/find_dialog_nml.rs",
             "widgets/editor/goto_line_dialog/goto_line_dialog_nml.rs",
+            "widgets/editor/margins_dialog/margins_dialog_nml.rs",
             "widgets/editor/replace_query/replace_query_nml.rs",
             "widgets/file_ops/attr_dialog/attr_dialog_nml.rs",
             "widgets/file_ops/copy_dialog/copy_dialog_nml.rs",

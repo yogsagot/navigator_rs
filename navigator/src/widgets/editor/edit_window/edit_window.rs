@@ -44,11 +44,13 @@ use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
 use crate::widgets::editor::commands::{
     AsciiTable, BlockRead, BlockWrite, ContSearch, GotoLineNumber, LoadText, PrintBlock, Replace,
-    ReverseSearch, SaveAll, SaveText, SaveTextAs, StartSearch,
+    ReverseSearch, SaveAll, SaveText, SaveTextAs, SetMargins, StartSearch,
 };
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use crate::widgets::editor::find_dialog::{FindChoice, FindDialog};
 use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
+use crate::widgets::editor::margins_dialog::MarginsDialog;
+use crate::widgets::editor::margins_dialog::margins_dialog::Margins;
 use crate::widgets::editor::replace_query::{ReplaceChoice, ReplaceQuery};
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::shell::ascii_chart::AsciiChart;
@@ -774,6 +776,38 @@ pub async fn goto_line(waker: Waker, editor: WidgetId) {
     });
 }
 
+// -- Paragraph > Margins -----------------------------------------------------
+
+/// `SetFormat`: *Format Margins* for this editor's margins and indent.
+pub async fn set_margins(waker: Waker, editor: WidgetId) {
+    let Some(Some(margins)) = waker
+        .ask(move |context| {
+            context
+                .tree
+                .get::<FileEditor>(editor)
+                .map(|found| found.margins.get())
+        })
+        .await
+    else {
+        return;
+    };
+    let answer = Dialog::execute(&waker, move |tree| {
+        MarginsDialog::insert_with(tree, Frame::default(), margins)
+    })
+    .await;
+    let Some(margins) = answer
+        .ok()
+        .and_then(|answer| answer.get::<Margins>().copied())
+    else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<FileEditor>(editor) {
+            found.margins.set(margins);
+        }
+    });
+}
+
 // -- Ctrl+P: the character table ---------------------------------------------
 
 /// `ASCIITable`, then `InputChar`: the character picked typed at the cursor.
@@ -1182,6 +1216,7 @@ impl Widget for EditWindow {
             EventType::of::<PrintBlock>(),
             EventType::of::<PrintFile>(),
             EventType::of::<GotoLineNumber>(),
+            EventType::of::<SetMargins>(),
             EventType::of::<AsciiTable>(),
         ]
     }
@@ -1274,6 +1309,13 @@ impl Widget for EditWindow {
                 } else {
                     tree.spawn(write_block(waker, editor))
                 };
+            }
+            return handled(true);
+        }
+        // Paragraph > Margins: a task, since it asks for them.
+        if event.is::<SetMargins>() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(set_margins(waker, self.editor));
             }
             return handled(true);
         }

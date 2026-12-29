@@ -724,9 +724,9 @@ section! {
             "The block stays when the cursor moves; off, typing replaces it";
         overwrite_blocks: bool = false, "Typing overwrites a block", honoured = false;
         lock_file: bool = false, "Lock the file being edited", honoured = false;
-        left_margin: i32 = 0, "Left margin", honoured = false;
-        right_margin: i32 = 78, "Right margin", honoured = false;
-        paragraph: i32 = 5, "Paragraph indent", honoured = false;
+        left_margin: i32 = 0, "Left margin a new editor formats paragraphs to";
+        right_margin: i32 = 78, "Right margin a new editor formats paragraphs to";
+        paragraph: i32 = 5, "A justified paragraph's first-line indent in a new editor";
         /// DN's default was CR+LF; on POSIX a new line is LF.
         line_divisor: String = "lf", "Line ending of a file with none yet, a new one",
             choices = EditorDefaultsData::LINE_DIVISORS;

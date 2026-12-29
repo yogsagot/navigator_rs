@@ -173,6 +173,21 @@ commands! {
     /// `cmReverseSearch`: Alt+F7, ^Q^R, Editor > Search > *Reversed search*
     /// -- the last search once the other way.
     ReverseSearch => "Rev. Search";
+    /// `cmFJustify`: Alt+J, ^B^J -- the block one paragraph, justified to the
+    /// margins.
+    FJustify => "Justify";
+    /// `cmFRight`: Alt+R, ^B^R -- the block one paragraph, against the right
+    /// margin.
+    FRight => "Right";
+    /// `cmFLeft`: Alt+L, ^B^L -- the block one paragraph, from the left
+    /// margin.
+    FLeft => "Left";
+    /// `cmFCenter`: Alt+C, ^B^C -- the block one paragraph, centred between
+    /// the margins.
+    FCenter => "Center";
+    /// `cmSetMargins`: Editor > Paragraph > *Margins...* -- this editor's
+    /// margins.
+    SetMargins => "Margins";
     /// `cmGotoLineNumber`: Alt+G, Editor > Search > *Go to line number...*,
     /// or a click on the info line's line and column -- the cursor to a line
     /// asked for.

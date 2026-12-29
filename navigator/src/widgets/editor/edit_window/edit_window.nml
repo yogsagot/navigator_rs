@@ -1,5 +1,5 @@
 use crate::commands::PrintFile;
-use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, GotoLineNumber, ContSearch, Replace, ReverseSearch, StartSearch, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
+use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, FCenter, FJustify, FLeft, FRight, SetMargins, GotoLineNumber, ContSearch, Replace, ReverseSearch, StartSearch, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -195,19 +195,24 @@ EditWindow(Window):
             text: "~P~aragraph"
             MenuItem:
                 text: "~J~ustify"
+                command: FJustify
                 key: "Alt-J"
             MenuItem:
                 text: "~R~ight"
+                command: FRight
                 key: "Alt-R"
             MenuItem:
                 text: "~L~eft"
+                command: FLeft
                 key: "Alt-L"
             MenuItem:
                 text: "~C~enter"
+                command: FCenter
                 key: "Alt-C"
             MenuLine:
             MenuItem:
                 text: "~M~argins..."
+                command: SetMargins
         SubMenu:
             id: edit_menu_block
             text: "~B~lock"

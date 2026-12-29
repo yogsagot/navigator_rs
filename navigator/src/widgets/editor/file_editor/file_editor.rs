@@ -48,18 +48,19 @@ use crate::editor::document::{
     Code, DEFAULT_NEWLINE, Document, EditKind, Ending, Pos, Text, newline_named, shifted,
     string_of, text, with_breaks,
 };
+use crate::editor::paragraph::{self, Format};
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
     AsciiTable, BlockEnd, BlockRead, BlockStart, BlockWrite, BracketPair, CalcBlock,
     CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack,
-    DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoLineNumber,
-    GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart,
-    LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft,
-    MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock, Replace, ReverseSearch,
-    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch, SwitchBlock,
-    SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
-    WordRight, movement_extend,
+    DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, FCenter, FJustify, FLeft,
+    FRight, GotoLineNumber, GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime,
+    LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
+    MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock,
+    Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch,
+    SwitchBlock, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock,
+    WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -192,6 +193,22 @@ fn recased(original: &[Code], change: &dyn Fn(&str) -> String) -> Text {
     }
     out.extend(text(&change(&run)));
     out
+}
+
+/// Which `FormatBlock` a paragraph command asks for, if `command` is one:
+/// Python's `FORMATS`.
+fn paragraph_format(command: &dyn Any) -> Option<Format> {
+    if command.is::<FJustify>() {
+        Some(Format::Justify)
+    } else if command.is::<FRight>() {
+        Some(Format::Right)
+    } else if command.is::<FLeft>() {
+        Some(Format::Left)
+    } else if command.is::<FCenter>() {
+        Some(Format::Center)
+    } else {
+        None
+    }
 }
 
 /// Each word capitalised, the rest of it lowered: a word is a run of letters
@@ -489,6 +506,10 @@ pub struct FileEditor {
     buffer: Rc<RefCell<EditBuffer>>,
     /// Where a Tab stops, and how far a tab character reaches.
     pub tab_size: usize,
+    /// `LeftSide`, `RightSide` and `InSide`: this editor's margins and
+    /// paragraph indent, seeded from the Editor setup and changed by *Format
+    /// Margins* for this editor alone, as `SetFormat` did.
+    pub margins: Rc<Cell<(i64, i64, i64)>>,
     /// The file, or None for a text never saved.
     pub path: Reactive<Option<PathBuf>>,
     /// One counter standing for the whole text.
@@ -603,10 +624,16 @@ impl FileEditor {
             })
             .named("FileEditor.info_text")
         };
+        let margins = Rc::new(Cell::new((
+            i64::from(settings.editor.left_margin.get_untracked()),
+            i64::from(settings.editor.right_margin.get_untracked()),
+            i64::from(settings.editor.paragraph.get_untracked()),
+        )));
         FileEditor {
             geometry,
             buffer,
             tab_size,
+            margins,
             path: Reactive::new(None).named("FileEditor.path"),
             revision,
             line,
@@ -1673,6 +1700,8 @@ impl FileEditor {
             self.recase(&|text| text.to_lowercase());
         } else if command.is::<CapitalizeBlock>() {
             self.recase(&capitalized);
+        } else if let Some(format) = paragraph_format(command) {
+            self.format_block(format);
         } else if command.is::<BracketPair>() {
             if let Some(found) = self.bracket_pair() {
                 self.moved();
@@ -1753,6 +1782,62 @@ impl FileEditor {
     /// Two departures: a stable sort, where DN's quicksort could swap lines
     /// whose keys are equal, and an undo, where DN threw its undo record
     /// away.
+    /// `FormatBlock`: the stream block's whole lines as one paragraph, laid
+    /// out between this editor's margins ([`crate::editor::paragraph`]).
+    ///
+    /// The lines go in one undo step, joined by the text's own line break;
+    /// the block then covers the new lines, from the start of the first to
+    /// the start of the line after them, and the cursor is at its start.
+    pub fn format_block(&self, format: Format) {
+        if self.block_hidden.get_untracked() {
+            return;
+        }
+        let Some((start, end)) = self.block.get_untracked() else {
+            return;
+        };
+        let last = if end.index == 0 && end.line > start.line {
+            end.line - 1
+        } else {
+            end.line
+        };
+        let (left, right, indent) = self.margins.get();
+        let (new, last_length, newline) = {
+            let buffer = self.buffer.borrow();
+            let document = &buffer.document;
+            let lines = &document.lines[start.line..=last];
+            (
+                paragraph::format_lines(lines, format, left, right, indent),
+                document.lines[last].len(),
+                document.newline.text(),
+            )
+        };
+        let mut joined = Text::new();
+        for (number, line) in new.iter().enumerate() {
+            if number > 0 {
+                joined.extend(&newline);
+            }
+            joined.extend(line);
+        }
+        let first = Pos::new(start.line, 0);
+        self.moved();
+        self.begin(None);
+        self.delete_range(first, Pos::new(last, last_length));
+        self.insert_at(first, &joined);
+        self.end();
+        let (count, text_end) = {
+            let buffer = self.buffer.borrow();
+            (buffer.document.len(), buffer.document.end())
+        };
+        let after = start.line + new.len();
+        let stop = if after < count {
+            Pos::new(after, 0)
+        } else {
+            text_end
+        };
+        self.block.set((stop > first).then_some((first, stop)));
+        self.go(first);
+    }
+
     fn sort_block(&self) {
         let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) else {
             return;
@@ -2729,7 +2814,19 @@ impl Widget for FileEditor {
             ("alt+left", binding(BracketPair)),
             ("alt+right", binding(BracketPair)),
         ];
-        keys.extend(wordstar!("ctrl+b" { "v" => SwitchBlock }));
+        keys.extend([
+            ("alt+j", binding(FJustify)),
+            ("alt+r", binding(FRight)),
+            ("alt+l", binding(FLeft)),
+            ("alt+c", binding(FCenter)),
+        ]);
+        keys.extend(wordstar!("ctrl+b" {
+            "v" => SwitchBlock,
+            "j" => FJustify,
+            "r" => FRight,
+            "l" => FLeft,
+            "c" => FCenter,
+        }));
         // `EDITOR COMMANDS`' two-key half: WordStar's Ctrl+K and Ctrl+Q.
         keys.extend(wordstar!("ctrl+k" {
             "b" => BlockStart,
@@ -2842,6 +2939,10 @@ impl Widget for FileEditor {
             EventType::of::<MoveBlockEnd>(),
             EventType::of::<InsertDate>(),
             EventType::of::<InsertTime>(),
+            EventType::of::<FJustify>(),
+            EventType::of::<FRight>(),
+            EventType::of::<FLeft>(),
+            EventType::of::<FCenter>(),
         ]
     }
 
@@ -2859,6 +2960,11 @@ impl Widget for FileEditor {
         let command = command as &dyn Any;
         if command.is::<HideBlock>() {
             return self.marked();
+        }
+        if paragraph_format(command).is_some() {
+            // `not (ValidBlock and BlockVisible) or VertBlock`: a stream block
+            // only.
+            return self.block.get().is_some() && !self.block_hidden.get();
         }
         let needs_block = command.is::<ClipboardCut>()
             || command.is::<ClipboardCopy>()

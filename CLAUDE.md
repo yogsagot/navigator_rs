@@ -1858,6 +1858,31 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   the one it answered, a cursor past the end put back, one unasked replacement without *Change all*, No passing a
   match by, *From cursor*, the history, the dialogs reopening as the last search left them. The pty driver's
   `findreplace` mode finds, finds no more, replaces with Yes and searches backward in `one.txt`, then abandons it.
+- Paragraph formatting (Python's `75b5daebf`): **Alt+J/R/L/C and ^B J/R/L/C are DN's `cmFJustify`/`cmFRight`/
+  `cmFLeft`/`cmFCenter`** (nav's `FJustify` "Justify", `FRight`, `FLeft`, `FCenter`, in the editor's own table,
+  enabled only with a shown stream block; Editor > Paragraph) and **`SetMargins`** "Margins" (Editor > Paragraph >
+  *Margins...*, handled by the `EditWindow`). nav's **`crate::editor::paragraph`** is the model: `Format` for
+  Python's mode strings, `words`, `format_lines(lines, format, left, right, indent)` (`FormatBlock` over `Text`, so
+  an escaped byte keeps its place in a word; lengths in characters, as Python's `len`) and `fix_margins`
+  (`SetFormat`'s corrections). `FileEditor::margins` (an `Rc<Cell<..>>`, seeded at `new` from Editor's
+  `left_margin`, `right_margin` and `paragraph`, now honoured) and `format_block`: the block's whole lines -- a
+  block ending at a line's start leaves that line out -- in one undo group, joined by the text's own line break;
+  the block then covers the new lines (none if no word was left) and the cursor is at its start. Markup+Rust
+  **`MarginsDialog(Dialog)`** (`widgets/editor/margins_dialog/`, *Format Margins*, 39x11, its own OK/Cancel/Help, the
+  dialog's row and message hidden; `insert_with(tree, frame, margins)`, the left line selected; OK answers
+  `Answer::of(Margins)`, each line read as Python's `int` by hand -- `integer`, saturating where Python's has no
+  end -- or kept, then `fix_margins`d). Python's overridden `accept` is a closure the OK handler calls: with the
+  row hidden, `Dialog::set_accept` would never be asked. `edit_window::set_margins` is a task. Tests beyond Python's
+  (mutations showed them uncaught): a one-word line justified, a word too long for its room, a negative indent, a
+  block ending inside a line, CR+LF kept, a block of blanks leaving no block, a last line without a break, every
+  key and chord, a hidden block (refused by `enables` and by `format_block`, each guard tested apart), the margins
+  put right and a sign read, the dialog's seeding and selection. Equivalent mutants left: `joiner` always 1 (it
+  only changes the first line's room when one word fills it, and a one-word line is never widened),
+  `format_block`'s hidden guard (`enables` refuses first), `last` without `end.line > start.line` (that needs an
+  empty block, which is never kept), and the `moved()` before the edit (a group begun with no merge never joins
+  typing). The search tests' `searched` pauses three times more before looking: under a loaded machine a search's
+  task did not always finish in one. The pty driver's `paragraph` mode justifies, right-aligns, centres and
+  left-aligns a typed paragraph in a new file, with *Format Margins* from the menu between.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1869,7 +1894,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `7894f3a6a` "Find Replace". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `75b5daebf` "Paragraph formatting". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1880,7 +1905,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `75b5daebf` "Paragraph formatting". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `45baf49e4` "Paragraph autowrap". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

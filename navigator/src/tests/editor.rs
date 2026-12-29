@@ -4791,6 +4791,9 @@ fn searched<T: Send + 'static>(
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut all = edit_text();
     all.extend(actions);
+    // A search is a task that goes back and forth with the loop: under a
+    // loaded machine one pause may not see it through.
+    all.extend([pause(), pause(), pause()]);
     all.push(record(&seen, look));
     run_app(&mut app, all).unwrap();
     seen.lock().unwrap().remove(0)
@@ -5067,4 +5070,318 @@ fn the_dialogs_open_as_the_last_search_left_them() {
         (field_text(context, new), sel)
     });
     assert_eq!((new.as_str(), sel), ("dog", 1));
+}
+
+// -- Alt+J/R/L/C: paragraph formatting ----------------------------------------------------------
+
+const PARAGRAPH: &[u8] = b"aaa bbb\nccc  ddd eee\nfff\nnext\n";
+
+fn margins(left: i32, right: i32, paragraph: i32) {
+    let editor = &crate::settings::shared().editor;
+    editor.left_margin.set(left);
+    editor.right_margin.set(right);
+    editor.paragraph.set(paragraph);
+}
+
+fn three_lines_then(keys: Vec<Action>) -> Vec<Action> {
+    let mut all = vec![
+        shifted_key("down"),
+        shifted_key("down"),
+        shifted_key("down"),
+    ];
+    all.extend(keys);
+    all
+}
+
+#[test]
+fn alt_j_justifies_the_block_as_one_paragraph() {
+    margins(0, 12, 2);
+    let seen = text_editor(PARAGRAPH, three_lines_then(vec![alt("j")]));
+    assert_eq!(seen.text, b"  aaa    bbb\nccc  ddd eee\nfff\nnext\n");
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(3, 0))));
+    assert_eq!(seen.cursor, (0, 0));
+}
+
+#[test]
+fn formatting_is_one_undo_step() {
+    margins(2, 40, 5);
+    let seen = text_editor(PARAGRAPH, three_lines_then(vec![alt("l")]));
+    assert_eq!(seen.text, b"  aaa bbb ccc ddd eee fff\nnext\n");
+    let seen = text_editor(
+        PARAGRAPH,
+        three_lines_then(vec![alt("l"), with("backspace", false, true)]),
+    );
+    assert_eq!(seen.text, PARAGRAPH);
+}
+
+#[test]
+fn ctrl_b_r_is_right() {
+    margins(0, 10, 5);
+    let mut keys = vec![shifted_key("end"), ctrl("b")];
+    keys.extend(typed("r"));
+    let seen = text_editor(b"ab cd\n", keys);
+    assert_eq!(seen.text, b"     ab cd\n");
+}
+
+#[test]
+fn a_column_block_formats_nothing() {
+    use crate::widgets::editor::commands::FJustify;
+    use navkit::Widget as _;
+    crate::settings::shared().editor.vertical_blocks.set(true);
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), PARAGRAPH).unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([shifted_key("right"), shifted_key("down")]);
+    actions.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let id = tree.get::<EditWindow>(window).unwrap().editor;
+        let editor = tree.get::<FileEditor>(id).unwrap();
+        (
+            navkit::reactive::untracked(|| editor.rectangle()).is_some(),
+            editor.enables(id, tree, &FJustify),
+        )
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (true, false));
+}
+
+/// Run `command` from wherever a key would, as Python spawns `run_command`.
+fn run_command(command: impl navkit::commands::Command + Clone + Send + 'static) -> Action {
+    Action::call(move |context| {
+        let tree = &mut context.tree;
+        let origin = tree.origin().unwrap();
+        tree.emit_soon(origin, command.clone());
+    })
+}
+
+/// The open *Format Margins*' three fields.
+fn margins_fields(context: &AppContext) -> [WidgetId; 3] {
+    let modal = context.tree.modal().expect("a dialog");
+    let dialog = context
+        .tree
+        .get::<crate::widgets::editor::margins_dialog::MarginsDialog>(modal)
+        .expect("a MarginsDialog");
+    [dialog.left, dialog.right, dialog.indent]
+}
+
+/// Fills *Format Margins* in with `texts`.
+fn fill_margins(texts: [&'static str; 3]) -> Action {
+    Action::call(move |context| {
+        for (field, text) in margins_fields(context).into_iter().zip(texts) {
+            context
+                .tree
+                .get::<navml::widgets::dialog::field::Field>(field)
+                .unwrap()
+                .value
+                .set(text.to_string());
+        }
+    })
+}
+
+/// *Format Margins* filled with `texts`, then `keys`: the dialog's title
+/// and the editor's margins after.
+fn set_margins_with(
+    texts: [&'static str; 3],
+    keys: Vec<Action>,
+) -> (Option<String>, (i64, i64, i64)) {
+    use crate::widgets::editor::commands::SetMargins;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), PARAGRAPH).unwrap();
+    let mut app = quiet_navigator(&root);
+    let titles = Arc::new(Mutex::new(Vec::new()));
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([run_command(SetMargins), pause()]);
+    actions.push(record(&titles, |context| {
+        modal_look(context).map(|(title, _)| title)
+    }));
+    actions.push(fill_margins(texts));
+    actions.extend(keys);
+    actions.push(pause());
+    actions.push(record(&after, |context| {
+        editor(&context.tree).margins.get()
+    }));
+    run_app(&mut app, actions).unwrap();
+    let title = titles.lock().unwrap().remove(0);
+    let margins = after.lock().unwrap().remove(0);
+    (title, margins)
+}
+
+#[test]
+fn format_margins_sets_this_editors_margins() {
+    let (title, margins) = set_margins_with(["4", "30", "x"], vec![press("enter")]);
+    assert_eq!(title.as_deref(), Some("Format Margins"));
+    // "x" left the indent as it was.
+    let paragraph = i64::from(crate::settings::shared().editor.paragraph.get_untracked());
+    assert_eq!(margins, (4, 30, paragraph));
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn a_block_ending_inside_a_line_takes_that_line() {
+    margins(0, 40, 5);
+    let seen = text_editor(
+        PARAGRAPH,
+        vec![
+            shifted_key("down"),
+            shifted_key("down"),
+            shifted_key("right"),
+            alt("l"),
+        ],
+    );
+    assert_eq!(seen.text, b"aaa bbb ccc ddd eee fff\nnext\n");
+}
+
+#[test]
+fn the_new_lines_break_as_the_text_does() {
+    margins(0, 5, 0);
+    let seen = text_editor(
+        b"aaa bbb\r\nccc\r\nx\r\n",
+        vec![shifted_key("down"), shifted_key("down"), alt("l")],
+    );
+    assert_eq!(seen.text, b"aaa\r\nbbb\r\nccc\r\nx\r\n");
+}
+
+#[test]
+fn a_block_with_no_words_leaves_no_block() {
+    margins(0, 40, 5);
+    let seen = text_editor(
+        b"   \n\nx\n",
+        vec![shifted_key("down"), shifted_key("down"), alt("l")],
+    );
+    assert_eq!(seen.text, b"\nx\n");
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn a_last_line_without_a_break_ends_the_block_at_the_text_s_end() {
+    margins(0, 10, 5);
+    let seen = text_editor(b"ab cd", vec![shifted_key("end"), alt("r")]);
+    assert_eq!(seen.text, b"     ab cd");
+    assert_eq!(seen.block, Some((Pos::new(0, 0), Pos::new(0, 10))));
+}
+
+#[test]
+fn every_key_formats_its_own_way() {
+    margins(0, 10, 2);
+    let line = |keys: Vec<Action>| {
+        let mut all = vec![shifted_key("end")];
+        all.extend(keys);
+        text_editor(b"ab cd\n", all).text
+    };
+    let ctrl_b = |letter: &str| {
+        let mut keys = vec![ctrl("b")];
+        keys.extend(typed(letter));
+        keys
+    };
+    let (right, center, justify, left) = (
+        b"     ab cd\n".to_vec(),
+        b"  ab cd\n".to_vec(),
+        b"  ab cd\n".to_vec(),
+        b"ab cd\n".to_vec(),
+    );
+    assert_eq!(line(vec![alt("r")]), right);
+    assert_eq!(line(vec![alt("c")]), center);
+    assert_eq!(line(vec![alt("j")]), justify);
+    assert_eq!(line(vec![alt("l")]), left);
+    assert_eq!(line(ctrl_b("c")), center);
+    assert_eq!(line(ctrl_b("j")), justify);
+}
+
+#[test]
+fn a_hidden_block_is_not_formatted() {
+    margins(0, 10, 5);
+    let seen = text_editor(b"ab cd\n", vec![shifted_key("end"), alt("h"), alt("r")]);
+    assert_eq!(seen.text, b"ab cd\n");
+}
+
+#[test]
+fn format_margins_puts_impossible_margins_right_and_reads_a_sign() {
+    let (_, margins) = set_margins_with(["30", "20", "-4"], vec![press("enter")]);
+    assert_eq!(margins, (0, 20, 0));
+}
+
+#[test]
+fn format_margins_opens_on_the_editor_s_with_the_left_selected() {
+    use crate::widgets::editor::commands::SetMargins;
+    margins(1, 30, 3);
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), PARAGRAPH).unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([run_command(SetMargins), pause()]);
+    actions.push(record(&seen, |context| {
+        let modal = context.tree.modal().unwrap();
+        let message = context
+            .tree
+            .get::<crate::widgets::editor::margins_dialog::MarginsDialog>(modal)
+            .unwrap()
+            .markup
+            .base
+            .message;
+        let texts: Vec<String> = margins_fields(context)
+            .into_iter()
+            .map(|field| {
+                context
+                    .tree
+                    .get::<navml::widgets::dialog::field::Field>(field)
+                    .unwrap()
+                    .value
+                    .get_untracked()
+            })
+            .collect();
+        (
+            texts,
+            context.tree.geometry(message).visible.get_untracked(),
+        )
+    }));
+    actions.extend(typed("6"));
+    actions.extend([press("enter"), pause()]);
+    let after = Arc::new(Mutex::new(Vec::new()));
+    actions.push(record(&after, |context| {
+        editor(&context.tree).margins.get()
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        (
+            vec!["1".to_string(), "30".to_string(), "3".to_string()],
+            false
+        )
+    );
+    // Typing replaced the selected left margin.
+    assert_eq!(after.lock().unwrap()[0], (6, 30, 3));
+}
+
+#[test]
+fn formatting_is_disabled_while_the_block_is_hidden() {
+    use crate::widgets::editor::commands::FLeft;
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"ab cd\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let enabled = |seen: &Arc<Mutex<Vec<bool>>>| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            tree.get::<FileEditor>(id)
+                .unwrap()
+                .enables(id, tree, &FLeft)
+        })
+    };
+    let mut actions = edit_text();
+    actions.push(enabled(&seen));
+    actions.push(shifted_key("end"));
+    actions.push(enabled(&seen));
+    actions.push(alt("h"));
+    actions.push(enabled(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [false, true, false]);
 }

@@ -17,4 +17,5 @@ pub mod edit_window;
 pub mod file_editor;
 pub mod find_dialog;
 pub mod goto_line_dialog;
+pub mod margins_dialog;
 pub mod replace_query;
