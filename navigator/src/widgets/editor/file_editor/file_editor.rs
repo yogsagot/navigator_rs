@@ -51,11 +51,11 @@ use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
     BlockEnd, BlockRead, BlockStart, BlockWrite, CapitalizeBlock, Clear, ClipboardCopy,
     ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine, DeleteToEnd,
-    DeleteWordLeft, DeleteWordRight, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime,
-    LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
-    MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, ScreenBottom, ScreenTop,
-    ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock,
-    UpcaseBlock, VerticalBlocks, WordLeft, WordRight, movement_extend,
+    DeleteWordLeft, DeleteWordRight, GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine,
+    InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd,
+    MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker,
+    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
+    UnindentBlock, UpcaseBlock, VerticalBlocks, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 
@@ -222,6 +222,12 @@ fn capitalized(text: &str) -> String {
     out
 }
 
+/// Markers 1 to 9: `(line, col)` where set.
+pub type Markers = [Option<(usize, usize)>; MARKERS];
+
+/// How many markers there are: ^K1 to ^K9.
+pub const MARKERS: usize = 9;
+
 /// The inside of an editor window: a text, its cursor, and the keys that
 /// edit it.
 #[derive(Clone)]
@@ -262,6 +268,9 @@ pub struct FileEditor {
     /// A block end ^K B or ^K K set with no block marked, waiting for the
     /// other.
     half_mark: HalfMark,
+    /// DN's `MarkPos`: markers 1 to 9, each a `(line, col)` or None.  Fixed
+    /// places, as DN's were -- an edit above one does not move it.
+    markers: Rc<Cell<Markers>>,
     /// Whether the text differs from what was last saved.
     pub modified: Computed<bool>,
     pub line_count: Computed<usize>,
@@ -351,6 +360,7 @@ impl FileEditor {
             column_block,
             drag_from: Rc::default(),
             half_mark,
+            markers: Rc::default(),
             modified,
             line_count,
             info_text,
@@ -385,12 +395,76 @@ impl FileEditor {
             self.half_mark.clone(),
         );
         self.unmark();
+        self.markers.set([None; MARKERS]);
         self.path.set(Some(path.to_path_buf()));
         for cell in [self.line, self.col, self.top, self.left] {
             cell.set(0);
         }
         self.bump();
         Ok(())
+    }
+
+    // -- ^K1-9 and ^Q1-9 -----------------------------------------------------
+
+    /// `cmPlaceMarker`: the cursor's place kept as marker `marker` (1 to 9;
+    /// any other is ignored).
+    pub fn place_marker(&self, marker: usize) {
+        let mut markers = self.markers.get();
+        if let Some(slot) = marker.checked_sub(1).and_then(|at| markers.get_mut(at)) {
+            *slot = Some((self.line.get_untracked(), self.col.get_untracked()));
+            self.markers.set(markers);
+        }
+    }
+
+    /// `cmGotoMarker`: the cursor to a marker that is set, in the middle of
+    /// the window (`Pos := Delta - Size div 2`, then `CenterScreen`).  A
+    /// marker past a text that has since got shorter lands on its last line.
+    pub fn goto_marker(&self, marker: usize) {
+        let place = marker
+            .checked_sub(1)
+            .and_then(|at| self.markers.get().get(at).copied().flatten());
+        let Some((line, col)) = place else {
+            return;
+        };
+        self.moved();
+        self.go_column(line as i64, col as i64);
+        let (rows, cols) = (self.rows(), self.columns_shown());
+        let last = self.line_total().saturating_sub(1);
+        let line = self.line.get_untracked();
+        self.top.set(line.saturating_sub(rows / 2).min(last));
+        self.left
+            .set(self.col.get_untracked().saturating_sub(cols / 2));
+    }
+
+    /// The markers as the edit history keeps them: `line:col` nine times,
+    /// comma-separated, empty where unset.
+    pub fn markers_text(&self) -> String {
+        self.markers
+            .get()
+            .iter()
+            .map(|marker| match marker {
+                Some((line, col)) => format!("{line}:{col}"),
+                None => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// [`FileEditor::markers_text`]'s form read back; anything unreadable is
+    /// unset.
+    pub fn restore_markers(&self, text: &str) {
+        let mut markers = [None; MARKERS];
+        for (slot, part) in markers.iter_mut().zip(text.split(',')) {
+            let (line, col) = part.split_once(':').unwrap_or((part, ""));
+            let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+            if digits(line)
+                && digits(col)
+                && let (Ok(line), Ok(col)) = (line.parse(), col.parse())
+            {
+                *slot = Some((line, col));
+            }
+        }
+        self.markers.set(markers);
     }
 
     /// Write the text to [`FileEditor::path`].
@@ -1250,6 +1324,8 @@ impl FileEditor {
             self.recase(&|text| text.to_lowercase());
         } else if command.is::<CapitalizeBlock>() {
             self.recase(&capitalized);
+        } else if let Some(&PlaceMarker(marker)) = command.downcast_ref() {
+            self.place_marker(marker);
         } else if command.is::<InsertDate>() {
             self.insert_now(&datetime::format_date(DATE_FORMAT, datetime::today()));
         } else if command.is::<InsertTime>() {
@@ -1731,7 +1807,10 @@ impl FileEditor {
     fn command(&self, command: &dyn Any) -> bool {
         let before = self.here();
         let done = self.run(command);
-        match movement_extend(command) {
+        // Going to a marker is a movement without Shift, as Python's
+        // `_marking` reads a missing `extend`.
+        let extend = movement_extend(command).or(command.is::<GotoMarker>().then_some(false));
+        match extend {
             Some(true) => self.extend_block(before),
             Some(false) if !persistent_blocks() => self.unmark(),
             _ => {}
@@ -1740,7 +1819,9 @@ impl FileEditor {
     }
 
     fn run(&self, command: &dyn Any) -> bool {
-        if command.is::<MoveLeft>() {
+        if let Some(&GotoMarker(marker)) = command.downcast_ref() {
+            self.goto_marker(marker);
+        } else if command.is::<MoveLeft>() {
             self.move_left();
         } else if command.is::<MoveRight>() {
             self.move_right();
@@ -1961,6 +2042,16 @@ impl Widget for FileEditor {
             "l" => MarkLine,
             "r" => BlockRead,
             "w" => BlockWrite,
+            // ^K'1' to ^K'9': the digit alone, as DN's table has it.
+            "1" => PlaceMarker(1),
+            "2" => PlaceMarker(2),
+            "3" => PlaceMarker(3),
+            "4" => PlaceMarker(4),
+            "5" => PlaceMarker(5),
+            "6" => PlaceMarker(6),
+            "7" => PlaceMarker(7),
+            "8" => PlaceMarker(8),
+            "9" => PlaceMarker(9),
         }));
         keys.extend(wordstar!("ctrl+q" {
             "b" => MoveBlockStart,
@@ -1969,6 +2060,15 @@ impl Widget for FileEditor {
             "l" => Undo,
             "d" => InsertDate,
             "t" => InsertTime,
+            "1" => GotoMarker(1),
+            "2" => GotoMarker(2),
+            "3" => GotoMarker(3),
+            "4" => GotoMarker(4),
+            "5" => GotoMarker(5),
+            "6" => GotoMarker(6),
+            "7" => GotoMarker(7),
+            "8" => GotoMarker(8),
+            "9" => GotoMarker(9),
         }));
         keys
     }
@@ -1976,6 +2076,8 @@ impl Widget for FileEditor {
     fn handles(&self) -> Vec<EventType> {
         vec![
             EventType::of::<MoveLeft>(),
+            EventType::of::<PlaceMarker>(),
+            EventType::of::<GotoMarker>(),
             EventType::of::<MoveRight>(),
             EventType::of::<MoveUp>(),
             EventType::of::<MoveDown>(),

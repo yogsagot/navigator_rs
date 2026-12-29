@@ -164,6 +164,7 @@ impl EditWindow {
                 "vertical_blocks",
                 editor.vertical_blocks.get_untracked().into(),
             ),
+            ("marks", editor.markers_text().into()),
         ]);
         recorded(EditRecord::store(&path, &values));
     }
@@ -195,6 +196,9 @@ impl EditWindow {
         };
         editor.overwrite.set(record.overwrite);
         editor.vertical_blocks.set(record.vertical_blocks);
+        // The markers are the text's, not the window's place: back whatever
+        // *Store editor position* says, as `fMarks` came back.
+        editor.restore_markers(&record.marks);
         // *Store editor position*: without it the cursor starts at the top, in
         // the window it was given.
         if !crate::settings::shared()

@@ -176,3 +176,40 @@ commands! {
     /// `cmSaveText`: F2.
     SaveText => "Save";
 }
+
+/// `cmPlaceMarker`: ^K1 to ^K9 -- the cursor's place kept as marker *n*,
+/// counted from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceMarker(pub usize);
+
+impl Default for PlaceMarker {
+    fn default() -> PlaceMarker {
+        PlaceMarker(1)
+    }
+}
+
+impl CustomEvent for PlaceMarker {}
+
+impl Command for PlaceMarker {
+    fn title(&self) -> &'static str {
+        "Place marker"
+    }
+}
+
+/// `cmGotoMarker`: ^Q1 to ^Q9 -- the cursor to marker *n*, centred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GotoMarker(pub usize);
+
+impl Default for GotoMarker {
+    fn default() -> GotoMarker {
+        GotoMarker(1)
+    }
+}
+
+impl CustomEvent for GotoMarker {}
+
+impl Command for GotoMarker {
+    fn title(&self) -> &'static str {
+        "Go to marker"
+    }
+}

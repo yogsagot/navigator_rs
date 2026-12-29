@@ -23,6 +23,8 @@ use tempfile::TempDir;
 
 use super::{desktop, quiet_navigator, row_of, typed};
 use crate::Navigator;
+use crate::models::edit_record::EditRecord;
+use crate::models::file_record::FileRecord;
 use crate::widgets::editor::edit_window::EditWindow;
 use crate::widgets::editor::edit_window::edit_window::BLOCK_FILE_HISTORY;
 use crate::widgets::editor::file_editor::FileEditor;
@@ -2890,4 +2892,161 @@ fn ctrl_k_r_unmarks_a_rectangle() {
     );
     assert_eq!(seen.rectangle, None);
     assert_eq!(seen.block_text, "XY");
+}
+
+// -- ^K1-9 and ^Q1-9: markers --------------------------------------------------------------------
+
+/// `count` numbered lines.
+fn numbered(count: usize) -> Vec<u8> {
+    (0..count)
+        .flat_map(|n| format!("line {n:03}\n").into_bytes())
+        .collect()
+}
+
+/// Ctrl+Q then `key`, typed as a plain key.
+fn ctrl_q(key: &str) -> Vec<Action> {
+    let mut actions = vec![ctrl("q")];
+    actions.extend(typed(key));
+    actions
+}
+
+#[test]
+fn ctrl_k_digit_places_a_marker_and_ctrl_q_digit_returns_to_it() {
+    let seen = text_editor(
+        &numbered(10),
+        then(vec![
+            vec![press("down"), press("down"), press("right")],
+            ctrl_k("3"),
+            vec![ctrl("pagedown")],
+            ctrl_q("3"),
+        ]),
+    );
+    assert_eq!(seen.cursor, (2, 1));
+}
+
+#[test]
+fn going_to_a_marker_centres_it() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut keys: Vec<Action> = (0..4).map(|_| press("pagedown")).collect();
+    keys.extend(ctrl_k("1"));
+    keys.push(ctrl("pageup"));
+    keys.extend(ctrl_q("1"));
+    keys.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let id = tree.get::<EditWindow>(window).unwrap().editor;
+        let height = tree.frame(id).height as usize;
+        let editor = editor(tree);
+        (
+            editor.top.get_untracked(),
+            editor.line.get_untracked(),
+            height,
+        )
+    }));
+    text_editor(&numbered(200), keys);
+    let (top, line, height) = seen.lock().unwrap()[0];
+    assert_eq!(top, line.saturating_sub(height / 2));
+    assert!(top > 0);
+}
+
+#[test]
+fn an_unset_marker_goes_nowhere() {
+    let seen = text_editor(&numbered(10), then(vec![vec![press("down")], ctrl_q("7")]));
+    assert_eq!(seen.cursor, (1, 0));
+}
+
+#[test]
+fn a_markers_digit_never_types() {
+    let seen = text_editor(b"abc\n", then(vec![ctrl_k("5"), ctrl_q("5")]));
+    assert_eq!(seen.text, b"abc\n");
+}
+
+#[test]
+fn markers_come_back_with_the_edit_history() {
+    let (_directory, root) = files();
+    std::fs::write(root.join("text.txt"), numbered(10)).unwrap();
+    // The markers come back regardless.
+    crate::settings::shared()
+        .interface
+        .store_editor_position
+        .set(false);
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend((0..4).map(|_| press("down")));
+    actions.extend(ctrl_k("9"));
+    actions.extend([press("escape"), pause()]);
+    actions.extend([press("f4"), pause(), pause()]);
+    actions.extend(ctrl_q("9"));
+    actions.push(record(&seen, |context| {
+        let editor = editor(&context.tree);
+        (editor.line.get_untracked(), editor.col.get_untracked())
+    }));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(seen.lock().unwrap()[0], (4, 0));
+    let record = EditRecord::find(&root.join("text.txt")).unwrap().unwrap();
+    assert_eq!(record.marks, ",,,,,,,,4:0");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn going_to_a_marker_centres_it_sideways_too() {
+    let mut text = vec![b'x'; 200];
+    text.push(b'\n');
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut keys: Vec<Action> = (0..150).map(|_| press("right")).collect();
+    keys.extend(ctrl_k("2"));
+    keys.push(press("home"));
+    keys.extend(ctrl_q("2"));
+    keys.push(record(&seen, |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let id = tree.get::<EditWindow>(window).unwrap().editor;
+        let width = tree.frame(id).width as usize;
+        (editor(tree).left.get_untracked(), width)
+    }));
+    text_editor(&text, keys);
+    let (left, width) = seen.lock().unwrap()[0];
+    assert_eq!(left, 150 - width / 2);
+}
+
+#[test]
+fn going_to_a_marker_ends_the_typing_run() {
+    // Typed "ab" from the marker, back to it, "c": one undo takes "c" alone.
+    let seen = text_editor(
+        b"\n",
+        then(vec![
+            ctrl_k("1"),
+            typed("ab"),
+            ctrl_q("1"),
+            typed("c"),
+            vec![chord("backspace", false, false, true)],
+        ]),
+    );
+    assert_eq!(seen.text, b"ab\n");
+}
+
+#[test]
+fn without_persistent_blocks_going_to_a_marker_unmarks() {
+    without_persistent_blocks();
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![ctrl_k("1"), shifted_times("right", 2), ctrl_q("1")]),
+    );
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn a_marker_with_a_sign_is_unreadable() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"abc\n",
+        vec![record(&seen, |context| {
+            let editor = editor(&context.tree);
+            editor.restore_markers("+1:2,3:4,x:1,5,6:7:8");
+            editor.markers_text()
+        })],
+    );
+    assert_eq!(seen.lock().unwrap()[0], ",3:4,,,,,,,");
 }

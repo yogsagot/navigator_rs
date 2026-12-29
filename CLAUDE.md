@@ -1669,6 +1669,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   line names the listed directory), the name line's guard on Left/Right (the line takes both itself), `scan`'s
   `absolute` (the dialog passes an absolute path). The pty driver's `filedialog` mode writes, appends, and reads
   `two.py` found by a search in the Files list.
+- Markers (Python's `00cf41e80`): ^K1..^K9 and ^Q1..^Q9 are DN's `cmPlaceMarker`/`cmGotoMarker` (nav's tuple
+  structs `PlaceMarker(n)`/`GotoMarker(n)`, default 1, in the editor's `wordstar!` tables as bare digits).
+  `FileEditor::markers` is an `Rc<Cell<Markers>>` (`[Option<(line, col)>; MARKERS]`, fixed places an edit does not
+  move, cleared by `open`); `place_marker`, `goto_marker` (a movement without Shift, so `command` treats it as one
+  for *Persistent blocks*; the cursor centred both ways), `markers_text`/`restore_markers` (`line:col` nine times,
+  comma-separated; anything but plain digits unset). `EditRecord` gained `marks: String`, written by
+  `remember_history` and read back by `recall_history` whatever *Store editor position* says. Tests beyond Python's
+  (mutations showed them uncaught): the sideways centring, the typing run ended, unmarking without persistent
+  blocks, a signed number unreadable. Equivalent mutants left: `goto_marker`'s `.min(last)` (the line is never past
+  the last) and `open`'s reset (an editor is opened once). The pty driver's `markers` mode places, goes to an unset
+  and a set marker, and gets it back from the history.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1680,7 +1691,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d6ddd96b5` "Read block/write block" (the file dialog). (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `00cf41e80` "Markers". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1691,7 +1702,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `00cf41e80` "Markers". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `ecbf34fad` "Calc block, sort block". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
