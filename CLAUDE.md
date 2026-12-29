@@ -1809,6 +1809,27 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   read-only directories, since the save renames a temporary over a read-only file). Equivalent mutant left: the
   filter leaving the running window out (it is lifted, so `tree.get` finds no `EditWindow` there). The pty driver's
   `saveall` mode saves `one.txt` with Ctrl+F2, closes unasked, `cat`s it and puts the fixture back.
+- SmartPad (Python's `3d681d014`): **Alt+Q is DN's notepad** (`OpenSmartpad` "SmartPad" in `crate::commands`, the
+  application's table, ≡ > *SmartPad (TM)*), handled by the `Shell` (and disabled with the rest while a program has
+  the keys). nav's **`crate::smartpad`**: `stamp_text()` (`InsertInfo`'s `──────< date time >` and 36 rules, through
+  navml's `datetime` clock, which a test pins with `set_clock`) and `open_smartpad(tree, desktop)` -- the open pad
+  activated, else a new `EditWindow::insert_with(.., new = true, smartpad = true)` on `settings::smartpad_path()`
+  (`SMARTPAD_NAME` `SmartPad.DN` in `$SMARTPAD`'s directory, `~` expanded, else the state directory; the thread-local
+  `settings::hooks::SMARTPAD` stands in for the variable, which the parallel tests would share) located two cells in
+  from the desktop's edges -- stamped either way, then the console put away. The window's flag is an
+  `Arc<AtomicBool>` (`EditWindow::is_smartpad`), since the close question's closure must be `Send`:
+  `EditWindow::title_for` gives *SmartPad(TM) - * (title, Window > List, F3 and Save as), `remember_history` keeps
+  nothing, `save` raises no `FileSaved`, and closing saves unasked. `FileEditor::stamp(line)` puts the line after the
+  text's end (a break first if the last line has text), an empty line under it, the cursor there on the bottom row,
+  and leaves an unchanged text unchanged. A departure: a pad that will not open is said (*Cannot open ...*), where
+  Python's handler raises. Tests: `navigator/src/tests/smartpad.rs` (Python's `test_smartpad.py`); beyond Python's
+  (mutations showed them uncaught): a last line without a break, a changed pad staying changed, the stamp on the
+  bottom row after scrolling, no panel re-read, the window list's name, the console put away by a second Alt+Q, the
+  variable's `~`. Equivalent mutants left: the seal before stamping (a group begun with no merge never joins
+  typing), the second `bump` (`modified` is lazy, and `end` already bumped), `refit`, `flush_effects` and the size's
+  `max(1)` (`locate` raises it to the minimum, and the loop lays it out). The pty driver gained a `smartpad` option
+  (a shared `SMARTPAD` directory, removed after each side); its `smartpad` mode notes, re-stamps and leaves the
+  console, the screens differing only in the stamps' time.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1820,7 +1841,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4eb3b46da` "Ctrl+F2 Save all". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `3d681d014` "SmartPad". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1831,7 +1852,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `3d681d014` "SmartPad". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `7894f3a6a` "Find Replace". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

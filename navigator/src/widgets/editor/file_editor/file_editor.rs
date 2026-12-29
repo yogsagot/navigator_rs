@@ -1872,6 +1872,42 @@ impl FileEditor {
         (start, start + length + 1)
     }
 
+    /// SmartPad's `InsertInfo`: `line` after the text's end, an empty line
+    /// under it, and the cursor there.
+    ///
+    /// DN put the two lines into the text without marking it modified, so a
+    /// pad opened and closed untouched is not saved for the stamp alone; a
+    /// text already changed stays changed.
+    pub fn stamp(&self, line: &str) {
+        let was_modified = self.modified.get_untracked();
+        self.moved();
+        self.begin(None);
+        let (end, newline, lead) = {
+            let buffer = self.buffer.borrow();
+            let document = &buffer.document;
+            let end = document.end();
+            let lead = !document.lines[end.line].is_empty();
+            (end, document.newline, lead)
+        };
+        let mut inserted = Text::new();
+        if lead {
+            inserted.extend(newline.text());
+        }
+        inserted.extend(text(line));
+        inserted.extend(newline.text());
+        self.insert_at(end, &inserted);
+        self.end();
+        if !was_modified {
+            self.buffer.borrow_mut().mark_saved();
+            self.bump();
+        }
+        let end = self.buffer.borrow().document.end();
+        self.go(end);
+        let rows = self.rows();
+        self.top
+            .set(self.line.get_untracked().saturating_sub(rows - 1));
+    }
+
     /// `ScrollTo(Delta.X, I-1)`: line `number`, counted from 1, at the same
     /// column; past the end, the last line.
     pub fn go_to_line(&self, number: u64) {

@@ -43,6 +43,9 @@ commands! {
     /// command line, Ctrl+P (and the info line's code, `cmSpecChar`) in the
     /// editor, which answers it nearer the keyboard.
     AsciiTable => "Character table";
+    /// `cmOpenSmartpad`: Alt+Q, ≡ > *SmartPad (TM)* -- the notepad, opened or
+    /// brought up.
+    OpenSmartpad => "SmartPad";
     /// Ctrl+O: put the windows away to show the console, or bring them back.
     ToggleConsole => "";
 }

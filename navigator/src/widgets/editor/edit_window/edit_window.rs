@@ -16,6 +16,8 @@ use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use navkit::application::Waker;
 use navkit::commands::{Binding, Command};
@@ -71,6 +73,10 @@ impl CustomEvent for FileSaved {}
 /// A file in an editor window: F4, and File > Edit.
 pub struct EditWindow {
     pub markup: EditWindowMarkup,
+    /// SmartPad's window (`crate::smartpad`): its own title, no edit history,
+    /// and saved without a question on the way out.  Shared with the close
+    /// question, which must be `Send`.
+    smartpad: Arc<AtomicBool>,
 }
 
 impl std::ops::Deref for EditWindow {
@@ -101,16 +107,42 @@ impl EditWindow {
         path: &Path,
         new: bool,
     ) -> io::Result<WidgetId> {
+        EditWindow::insert_with(tree, frame, path, new, false)
+    }
+
+    /// [`EditWindow::insert_for`], SmartPad's window when `smartpad`.
+    pub fn insert_with(
+        tree: &mut Tree,
+        frame: Frame,
+        path: &Path,
+        new: bool,
+        smartpad: bool,
+    ) -> io::Result<WidgetId> {
         let id = tree.insert_building(frame, EditWindow::build);
         let window = tree.get::<EditWindow>(id).expect("an EditWindow");
+        window.smartpad.store(smartpad, Ordering::Relaxed);
         let (editor, title) = (window.editor, window.base.title);
         if let Err(error) = EditWindow::editor_of(tree, editor).open(path, new) {
             tree.discard(id);
             return Err(error);
         }
-        // `dlEditTitle`: `Edit - ` and the whole name.
-        title.set(format!("Edit - {}", path.display()));
+        title.set(EditWindow::title_for(smartpad, path));
         Ok(id)
+    }
+
+    /// `dlEditTitle` -- `Edit - ` and the whole name -- or SmartPad's own.
+    pub fn title_for(smartpad: bool, path: &Path) -> String {
+        let prefix = if smartpad {
+            "SmartPad(TM) - "
+        } else {
+            "Edit - "
+        };
+        format!("{prefix}{}", path.display())
+    }
+
+    /// Whether this is SmartPad's window.
+    pub fn is_smartpad(&self) -> bool {
+        self.smartpad.load(Ordering::Relaxed)
     }
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> EditWindow {
@@ -125,14 +157,17 @@ impl EditWindow {
             let on = EditWindow::editor_of(tree, editor);
             (on.path, on.modified)
         };
+        let smartpad = Arc::new(AtomicBool::new(false));
         // Window > List's line: the title, which already says `Edit - `.
+        let named = smartpad.clone();
         markup.base.set_list_name(move |_, _| {
             let path = path.get_untracked().unwrap_or_default();
-            format!("Edit - {}", path.display())
+            EditWindow::title_for(named.load(Ordering::Relaxed), &path)
         });
+        let asking = smartpad.clone();
         markup.base.set_close_question(
             move |_| modified.get_untracked(),
-            move |waker| Box::pin(ask_to_close(waker, editor)),
+            move |waker| Box::pin(ask_to_close(waker, editor, asking.load(Ordering::Relaxed))),
         );
         // The keyboard is handed in when the desktop activates the window,
         // not from `mounted`: that runs inside `Desktop::open`'s `add`, before
@@ -141,16 +176,20 @@ impl EditWindow {
         markup.base.set_take_keyboard(move |tree, _| {
             tree.focus(editor);
         });
-        EditWindow { markup }
+        EditWindow { markup, smartpad }
     }
 
     // -- the File Edit History ------------------------------------------------
 
-    /// `StoreEditInfo`: this file's record, as the editor is now.
+    /// `StoreEditInfo`: this file's record, as the editor is now -- never
+    /// SmartPad's (`not SmartPad and ... StoreEditInfo`).
     ///
     /// `&self`, so it can run while the window is out of the tree, as it is
     /// while it unmounts.
     pub fn remember_history(&self, tree: &Tree) {
+        if self.is_smartpad() {
+            return;
+        }
         let Some(editor) = tree.get::<FileEditor>(self.editor) else {
             return;
         };
@@ -243,9 +282,13 @@ pub async fn save(waker: Waker, editor: WidgetId) -> bool {
             let on = tree.get::<FileEditor>(editor)?;
             let path = on.path.get_untracked().unwrap_or_default();
             let result = on.save().map_err(|error| error_text(&error));
-            if result.is_ok() {
+            let window = tree.parent(editor).unwrap_or(editor);
+            let smartpad = tree
+                .get::<EditWindow>(window)
+                .is_some_and(EditWindow::is_smartpad);
+            // `FileChanged`, which SmartPad's own file never set off.
+            if result.is_ok() && !smartpad {
                 // From the window, as Python's `self.emit` is.
-                let window = tree.parent(editor).unwrap_or(editor);
                 tree.emit_soon(window, FileSaved { path: path.clone() });
             }
             Some((path, result))
@@ -703,8 +746,10 @@ pub async fn load_text(waker: Waker, editor: WidgetId) {
             if let Err(error) = tree.get::<FileEditor>(editor)?.open(&path, false) {
                 return Some(Err(error_text(&error)));
             }
-            let title = tree.get::<EditWindow>(window)?.base.title;
-            title.set(format!("Edit - {}", path.display()));
+            let on = tree.get::<EditWindow>(window)?;
+            on.base
+                .title
+                .set(EditWindow::title_for(on.is_smartpad(), &path));
             EditWindow::recall_history(tree, window);
             tree.focus(editor);
             Some(Ok(()))
@@ -757,8 +802,10 @@ pub async fn save_as(waker: Waker, editor: WidgetId) {
                 return Some(Err(error_text(&error)));
             }
             let window = tree.parent(editor)?;
-            let title = tree.get::<EditWindow>(window)?.base.title;
-            title.set(format!("Edit - {}", path.display()));
+            let on = tree.get::<EditWindow>(window)?;
+            on.base
+                .title
+                .set(EditWindow::title_for(on.is_smartpad(), &path));
             tree.emit_soon(window, FileSaved { path });
             Some(Ok(()))
         })
@@ -773,9 +820,12 @@ pub async fn save_as(waker: Waker, editor: WidgetId) {
     }
 }
 
-/// `dlQueryModified`: save, lose, or stay open.  True when the window may
-/// close.
-async fn ask_to_close(waker: Waker, editor: WidgetId) -> bool {
+/// `dlQueryModified`: save, lose, or stay open -- SmartPad saves unasked.
+/// True when the window may close.
+async fn ask_to_close(waker: Waker, editor: WidgetId, smartpad: bool) -> bool {
+    if smartpad {
+        return save(waker, editor).await;
+    }
     let name = edited_name(&waker, editor).await;
     let Ok(answer) = Dialog::execute(&waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());

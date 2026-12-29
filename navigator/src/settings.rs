@@ -143,6 +143,41 @@ pub fn state_dir() -> PathBuf {
     state_dir_from(std::env::var_os("XDG_STATE_HOME").as_deref(), &home)
 }
 
+/// SmartPad's file: DN's `'SmartPad' + '.DN'`.
+pub const SMARTPAD_NAME: &str = "SmartPad.DN";
+
+/// SmartPad's file: in the directory `$SMARTPAD` names, as DN read it, else
+/// beside the database -- where DN's fell back to its own directory.
+pub fn smartpad_path() -> PathBuf {
+    smartpad_path_from(
+        hooks::SMARTPAD
+            .with(|cell| cell.borrow().clone())
+            .or_else(|| {
+                // A test names its directory through the hook, never the
+                // process's environment, which the parallel tests share.
+                if cfg!(test) {
+                    None
+                } else {
+                    std::env::var_os("SMARTPAD")
+                }
+            }),
+    )
+}
+
+/// [`smartpad_path`] with `$SMARTPAD` given: blank is unset, a leading `~`
+/// is the home directory.
+pub fn smartpad_path_from(variable: Option<std::ffi::OsString>) -> PathBuf {
+    let directory = variable
+        .map(|value| value.to_string_lossy().trim().to_string())
+        .filter(|value| !value.is_empty());
+    match directory {
+        Some(directory) => {
+            PathBuf::from(crate::filecopy::expand_user(&directory)).join(SMARTPAD_NAME)
+        }
+        None => state_dir().join(SMARTPAD_NAME),
+    }
+}
+
 /// Where the database lives unless `--database` says otherwise.
 pub fn database_path() -> PathBuf {
     state_dir().join(DATABASE_NAME)
@@ -160,6 +195,9 @@ pub(crate) mod hooks {
         /// The directory [`super::state_dir`] answers in place of the
         /// environment's.
         pub static STATE_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        /// `$SMARTPAD`, as [`super::smartpad_path`] reads it in place of the
+        /// environment's.
+        pub static SMARTPAD: RefCell<Option<std::ffi::OsString>> = const { RefCell::new(None) };
     }
 }
 

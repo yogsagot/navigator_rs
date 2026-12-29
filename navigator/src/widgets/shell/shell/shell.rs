@@ -25,7 +25,7 @@ use navml::widgets::menu::menu_bar::MenuBar;
 use navml::widgets::dialog::history::history::close;
 use navml::widgets::dialog::list_viewer::Item;
 
-use crate::commands::AsciiTable;
+use crate::commands::{AsciiTable, OpenSmartpad};
 use crate::file_history::{open_editor, open_viewer};
 use crate::models::file_record::history_limit;
 use crate::scheme::default_scheme;
@@ -1434,6 +1434,7 @@ impl Widget for Shell {
             EventType::of::<HideRight>(),
             EventType::of::<About>(),
             EventType::of::<AsciiTable>(),
+            EventType::of::<OpenSmartpad>(),
             EventType::of::<ViewHistory>(),
             EventType::of::<EditHistory>(),
             EventType::of::<SystemSetup>(),
@@ -1630,6 +1631,35 @@ impl Widget for Shell {
                         Dialog::execute(&waker, |tree| AboutDialog::insert(tree, Frame::default()))
                             .await;
                 });
+            }
+            return handled(true);
+        }
+        if event.downcast_ref::<OpenSmartpad>().is_some() {
+            // Alt+Q, ≡ > *SmartPad (TM)*: `OpenSmartpad` (`crate::smartpad`).
+            // A departure: a pad that will not open is said, where Python's
+            // handler raises.
+            match crate::smartpad::open_smartpad(tree, self.desktop) {
+                Ok(_) => self.hide_console(tree),
+                Err(error) => {
+                    let message = format!(
+                        "Cannot open {}: {}",
+                        crate::settings::smartpad_path().display(),
+                        crate::widgets::manager::panel::panel::error_text(&error)
+                    );
+                    if let Some(waker) = tree.waker() {
+                        let _ = tree.spawn(async move {
+                            let _ = Dialog::execute(&waker, move |tree| {
+                                let id = Dialog::insert(tree, Frame::default());
+                                let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+                                dialog.modal().title.set("Error".to_string());
+                                dialog.prompt.set(message);
+                                dialog.buttons.set("ok".to_string());
+                                id
+                            })
+                            .await;
+                        });
+                    }
+                }
             }
             return handled(true);
         }

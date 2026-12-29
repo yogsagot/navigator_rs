@@ -72,6 +72,8 @@ mod link_dialog;
 mod print_file;
 /// Python's `tests/test_settings.py`.
 mod settings;
+/// Python's `tests/test_smartpad.py`.
+mod smartpad;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::{Help, Quit, ToggleConsole};
@@ -4525,8 +4527,9 @@ fn the_application_keeps_only_what_is_global() {
             // File Edit History and File View History: Utilities, nobody's panel's.
             "alt+pageup",
             "alt+pagedown",
-            // Utilities > Character table, for the command line.
+            // Utilities > Character table, for the command line; the SmartPad.
             "ctrl+b",
+            "alt+q",
             // The command line's, while it has text; the panel's otherwise.
             "enter",
             "home",
