@@ -50,6 +50,8 @@ use super::{Navigator, USAGE, filetypes, icons, parse_arguments, version_banner}
 mod ascii_chart;
 /// Python's `tests/test_attr_dialog.py`.
 mod attr_dialog;
+/// Python's `tests/test_background_reads.py`.
+mod background_reads;
 /// Python's `tests/test_bookmarks.py`.
 mod bookmarks;
 /// Python's `tests/test_copy_dialog.py`.
@@ -58,6 +60,8 @@ mod copy_dialog;
 mod delete_dialog;
 /// Python's `tests/test_editor.py`.
 mod editor;
+/// Python's `tests/test_editor_loading.py`.
+mod editor_loading;
 /// Python's `tests/test_file_history.py`.
 mod file_history;
 /// Python's `tests/test_fileattr.py`.
@@ -68,6 +72,8 @@ mod filecopy;
 mod fileerase;
 /// Python's `tests/test_link_dialog.py`.
 mod link_dialog;
+/// Python's `tests/test_panel_scan.py`.
+mod panel_scan;
 /// Python's `tests/test_print_file.py`.
 mod print_file;
 /// Python's `tests/test_settings.py`.

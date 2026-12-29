@@ -38,13 +38,17 @@ use crate::fileattr::{self, AttrJob, AttrRequest};
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
 use crate::filelink::{self, LinkRequest};
+use crate::job::FileJob;
 use crate::job::Job;
 use crate::models::bookmark::Bookmark;
 use crate::printing::Spooler;
+use crate::progress::{PROGRESS_DELAY, PROGRESS_TICK, close_box, run_with_progress};
 use crate::settings;
 use crate::subshell::shell_quote;
 use crate::widgets::editor::edit_file_dialog::EditFileDialog;
+use crate::widgets::editor::loading::slow_delay;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
+use crate::widgets::file_ops::attr_dialog::attr_dialog::gatherer;
 use crate::widgets::file_ops::copy_dialog::CopyDialog;
 use crate::widgets::file_ops::copy_progress::CopyProgress;
 use crate::widgets::file_ops::delete_dialog::DeleteDialog;
@@ -53,6 +57,7 @@ use crate::widgets::file_ops::erase_query::EraseQuery;
 use crate::widgets::file_ops::link_dialog::LinkDialog;
 use crate::widgets::file_ops::mkdir_dialog::MkdirDialog;
 use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
+use crate::widgets::file_ops::write_win::WriteWin;
 use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::commands::{
     ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, EditNamed, GoParent,
@@ -70,10 +75,8 @@ use crate::widgets::shell::shell::Shell;
 use crate::widgets::tree::change_dir_dialog::ChangeDirDialog;
 use crate::widgets::tree::directory_tree::DirectoryTree;
 use crate::widgets::tree::directory_tree::directory_tree::{path_of, show_path};
-use crate::widgets::viewer::file_viewer::{FileViewer, ViewMode};
-use crate::widgets::viewer::file_window::file_window::{PROGRESS_DELAY, PROGRESS_TICK, close_box};
+use crate::widgets::viewer::file_viewer::ViewMode;
 use crate::widgets::viewer::quick_viewer::QuickViewer;
-use crate::widgets::viewer::quick_viewer::quick_viewer::show_in;
 use navml::widgets::dialog::commands::QuickSearch;
 
 /// The markup half, generated from `manager.nml` into `OUT_DIR`, in its own
@@ -995,10 +998,10 @@ impl Manager {
         let (replacement, quick, active, left) =
             (self.replacement, self.quick, self.active_panel, self.left);
         let [left_cells, right_cells] = self.panel_cells;
-        let viewer = tree
-            .get::<FileViewer>(self.quick_viewer)
-            .expect("a FileViewer")
-            .clone();
+        let opener = tree
+            .get::<QuickViewer>(quick)
+            .expect("a QuickViewer")
+            .opener(tree);
         tree.effect(id, move || {
             if replacement.get() != Some(quick) {
                 return;
@@ -1015,7 +1018,7 @@ impl Manager {
             let shown = entry
                 .filter(|entry| !entry.is_dir)
                 .map(|entry| directory.join(entry.name));
-            untracked(|| show_in(&viewer, shown.as_deref()));
+            untracked(|| opener.show(shown.as_deref()));
         })
         .named("Manager.quick_view_follows_panel");
     }
@@ -1176,17 +1179,11 @@ async fn view_file(
     name: String,
     mode: Option<ViewMode>,
 ) {
-    let (sender, receiver) = oneshot::channel();
     let path = directory.join(&name);
-    waker.call(move |context| {
-        let refused = open_viewer(&mut context.tree, desktop, &path, mode)
-            .err()
-            .map(|error| error_text(&error));
-        let _ = sender.send(refused);
-    });
-    let Ok(Some(reason)) = receiver.await else {
+    let Err(error) = open_viewer(&waker, desktop, &path, mode).await else {
         return;
     };
+    let reason = error_text(&error);
     let _ = Dialog::execute(&waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
@@ -1264,14 +1261,10 @@ pub async fn edit_named(
     if problem.is_none()
         && let Some(desktop) = desktop
     {
-        problem = waker
-            .ask(move |context| {
-                open_editor(&mut context.tree, desktop, &path, true)
-                    .err()
-                    .map(|error| error_text(&error))
-            })
+        problem = open_editor(&waker, desktop, &path, true)
             .await
-            .flatten();
+            .err()
+            .map(|error| error_text(&error));
     }
     let Some(reason) = problem else {
         return;
@@ -1290,17 +1283,10 @@ pub async fn edit_named(
 /// Open `name` in `directory` in an editor on `desktop`, or say why not.
 async fn edit_file(waker: Waker, desktop: WidgetId, directory: PathBuf, name: String) {
     let path = directory.join(&name);
-    let refused = waker
-        .ask(move |context| {
-            open_editor(&mut context.tree, desktop, &path, false)
-                .err()
-                .map(|error| error_text(&error))
-        })
-        .await
-        .flatten();
-    let Some(reason) = refused else {
+    let Err(error) = open_editor(&waker, desktop, &path, false).await else {
         return;
     };
+    let reason = error_text(&error);
     let _ = Dialog::execute(&waker, move |tree| {
         let id = Dialog::insert(tree, Frame::default());
         let dialog = tree.get::<Dialog>(id).expect("a Dialog");
@@ -1405,7 +1391,8 @@ pub const DELETE_BOOKMARK_KEY: &str = "delete";
 /// tildes are doubled so the caption shows them rather than marking a key.
 /// A labelled bookmark shows its label, and its path where a menu shows an
 /// entry's key.  An entry whose directory is gone -- a drive no longer
-/// mounted -- is greyed.  A line parts the bookmarks from the mounts, and
+/// mounted -- is greyed: one not in `present`, or, without it, one that is
+/// not a directory now.  A line parts the bookmarks from the mounts, and
 /// both from the toggle.
 pub fn bookmark_menu(
     tree: &mut Tree,
@@ -1413,6 +1400,7 @@ pub fn bookmark_menu(
     bookmarked: bool,
     mounts: &[PathBuf],
     home: &str,
+    present: Option<&HashSet<String>>,
 ) -> (WidgetId, WidgetId) {
     let menu = SubMenu::insert(tree, Frame::default());
     let home = home.trim_end_matches('/');
@@ -1450,7 +1438,11 @@ pub fn bookmark_menu(
             Place::End,
         )
         .expect("the end is always there");
-        tree.geometry(item).disabled.set(!Path::new(path).is_dir());
+        let there = present.map_or_else(
+            || Path::new(path).is_dir(),
+            |present| present.contains(path),
+        );
+        tree.geometry(item).disabled.set(!there);
     }
     if !entries.is_empty() {
         add_line(tree, menu, Place::End).expect("the end is always there");
@@ -1500,6 +1492,40 @@ struct BookmarkBox {
 pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
     let mut keep: Option<i32> = None;
     loop {
+        // The mounts, and which places are there to go to, on a thread: a
+        // dead network mount answers `is_dir` in minutes.  The bookmarks are
+        // the database's, read on the loop, as is a test's stand-in for the
+        // mount table.
+        let Some((marked_paths, mounted)) = waker
+            .ask(|_context| {
+                let rows = bookmarks::bookmarks().expect("the bookmarks");
+                let paths: Vec<String> = rows.into_iter().map(|row| row.path).collect();
+                (
+                    paths,
+                    bookmarks::hooks::MOUNTED.with(|mounted| mounted.borrow().clone()),
+                )
+            })
+            .await
+        else {
+            return;
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let mounts = mounted.unwrap_or_else(bookmarks::mounted_places_here);
+            let present: HashSet<String> = marked_paths
+                .into_iter()
+                .chain(
+                    mounts
+                        .iter()
+                        .map(|path| path.to_string_lossy().into_owned()),
+                )
+                .filter(|place| Path::new(place).is_dir())
+                .collect();
+            let _ = sender.send((mounts, present));
+        });
+        let Ok((found, present)) = receiver.await else {
+            return;
+        };
         let shown = waker
             .ask(move |context| {
                 let tree = &mut context.tree;
@@ -1509,7 +1535,7 @@ pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
                 let path = tree.get::<Panel>(panel)?.path.get_untracked();
                 let rows = bookmarks::bookmarks().expect("the bookmarks");
                 let marked: HashSet<&str> = rows.iter().map(|row| row.path.as_str()).collect();
-                let mounts: Vec<PathBuf> = bookmarks::mounted_now()
+                let mounts: Vec<PathBuf> = found
                     .into_iter()
                     .filter(|mount| !marked.contains(bookmarks::key_of(mount).as_str()))
                     .collect();
@@ -1521,6 +1547,7 @@ pub async fn choose_bookmark(waker: Waker, manager: WidgetId, panel: WidgetId) {
                     here.is_some(),
                     &mounts,
                     &home.to_string_lossy(),
+                    Some(&present),
                 );
                 let items = sub_menu::entries(tree, menu);
                 let mut places: Vec<Option<String>> =
@@ -2106,8 +2133,26 @@ pub async fn change_attributes(waker: Waker, change: DeleteFiles) {
         entries,
         here,
     } = change;
+    // What the dialog shows is asked of the system on a thread: a stat per
+    // entry, and user and group lists a directory server may be slow with.
+    let looking = FileJob::new();
+    let box_job = looking.clone();
+    let paths = entries.iter().map(|entry| here.join(&entry.name)).collect();
+    let facts = run_with_progress(
+        &waker,
+        gatherer(paths),
+        || looking.stop(),
+        move |tree| {
+            WriteWin::insert_for(tree, Frame::default(), "Reading file attributes", box_job)
+        },
+        slow_delay(),
+    )
+    .await;
+    if looking.is_stopped() {
+        return;
+    }
     let Ok(answer) = Dialog::execute(&waker, move |tree| {
-        AttrDialog::insert_for(tree, Frame::default(), &entries, &here)
+        AttrDialog::insert_with(tree, Frame::default(), &entries, &here, facts)
     })
     .await
     else {

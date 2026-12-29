@@ -2132,7 +2132,8 @@ fn without_auto_indent_enter_starts_the_new_line_at_the_margin() {
         vec![
             cursor_on("plain"),
             press("f4"),
-            Action::call(|_| {}),
+            // Read on a thread: the editor is up once nothing is waiting.
+            Action::until(|context| context.tree.tasks().is_empty()),
             press("end"),
             press("enter"),
             character('x'),

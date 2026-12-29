@@ -184,6 +184,35 @@ pub const GAUGE_NAMES: [&str; GAUGES.len()] = {
     names
 };
 
+/// A spinner's frames, drawn one after another in one cell.  DOS Navigator
+/// had none -- its boxes said *Reading file* and stood still -- so the default
+/// is drawn from CP437's half blocks, which every VGA and Linux console font
+/// has, going round as a quarter turn each frame.  Braille spins more smoothly
+/// where the font has it; the Linux console's does not, so it is asked for by
+/// name.  Frames are `&str`s: the sets differ in length.
+pub const DOS_SPINNER: &str = "▌▀▐▄";
+pub const BRAILLE_SPINNER: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+pub const ASCII_SPINNER: &str = "|/-\\";
+
+/// The sets a spinner's `frames` declaration may name.
+pub const SPINNERS: [(&str, &str); 3] = [
+    ("dos", DOS_SPINNER),
+    ("braille", BRAILLE_SPINNER),
+    ("ascii", ASCII_SPINNER),
+];
+pub const DEFAULT_SPINNER: &str = "dos";
+
+/// The names of [`SPINNERS`]: the vocabulary of a spinner's `frames`.
+pub const SPINNER_NAMES: [&str; SPINNERS.len()] = {
+    let mut names = [""; SPINNERS.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = SPINNERS[index].0;
+        index += 1;
+    }
+    names
+};
+
 /// The names of [`SCROLLBARS`]: the vocabulary of the `chars` property a
 /// scroll bar and an input line declare.
 pub const SCROLLBAR_NAMES: [&str; SCROLLBARS.len()] = {
@@ -260,6 +289,15 @@ pub fn gauge(name: &str, tier: u8) -> GaugeChars {
         return ASCII_GAUGE;
     }
     named(&GAUGES, name, DEFAULT_GAUGE)
+}
+
+/// The named spinner's frames, degraded to what `tier` can render; an
+/// unknown name is the default's.
+pub fn spinner(name: &str, tier: u8) -> &'static str {
+    if tier < GLYPHS_UNICODE {
+        return ASCII_SPINNER;
+    }
+    named(&SPINNERS, name, DEFAULT_SPINNER)
 }
 
 /// The named check and radio marks, degraded to what `tier` can render.

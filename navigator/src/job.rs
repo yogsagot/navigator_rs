@@ -13,7 +13,8 @@
 //! job is generic over what is asked (`Q`) and answered (`R`), where
 //! Python's takes anything.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -160,5 +161,95 @@ impl<Q, R> Job<Q, R> {
                 }
             }
         }
+    }
+}
+
+/// What stopped a file read or write short of its end: the system's error,
+/// the user's *Cancel*, or a text the memory left would not hold.  Python
+/// raises `OSError`, `Stopped` and `NotEnoughMemory`.
+#[derive(Debug)]
+pub enum FileError {
+    Io(io::Error),
+    Stopped,
+    NotEnoughMemory,
+}
+
+impl From<io::Error> for FileError {
+    fn from(error: io::Error) -> FileError {
+        FileError::Io(error)
+    }
+}
+
+impl From<Stopped> for FileError {
+    fn from(_: Stopped) -> FileError {
+        FileError::Stopped
+    }
+}
+
+/// A file being read or written: how far it has got, out of how far it goes
+/// (0 if not known), and whether stopping it half way is safe.  Asks nothing;
+/// clones share it.  Python's `FileJob` in `widgets/editor/loading.py`.
+#[derive(Clone)]
+pub struct FileJob {
+    job: Job<(), ()>,
+    progress: Arc<FileProgress>,
+}
+
+struct FileProgress {
+    position: AtomicI64,
+    total: AtomicI64,
+    cancellable: AtomicBool,
+}
+
+impl Default for FileJob {
+    fn default() -> FileJob {
+        FileJob::new()
+    }
+}
+
+impl std::ops::Deref for FileJob {
+    type Target = Job<(), ()>;
+
+    fn deref(&self) -> &Job<(), ()> {
+        &self.job
+    }
+}
+
+impl FileJob {
+    pub fn new() -> FileJob {
+        FileJob {
+            job: Job::new(),
+            progress: Arc::new(FileProgress {
+                position: AtomicI64::new(0),
+                total: AtomicI64::new(0),
+                cancellable: AtomicBool::new(true),
+            }),
+        }
+    }
+
+    pub fn position(&self) -> i64 {
+        self.progress.position.load(Ordering::Relaxed)
+    }
+
+    pub fn set_position(&self, position: i64) {
+        self.progress.position.store(position, Ordering::Relaxed);
+    }
+
+    pub fn total(&self) -> i64 {
+        self.progress.total.load(Ordering::Relaxed)
+    }
+
+    pub fn set_total(&self, total: i64) {
+        self.progress.total.store(total, Ordering::Relaxed);
+    }
+
+    pub fn is_cancellable(&self) -> bool {
+        self.progress.cancellable.load(Ordering::Relaxed)
+    }
+
+    pub fn set_cancellable(&self, cancellable: bool) {
+        self.progress
+            .cancellable
+            .store(cancellable, Ordering::Relaxed);
     }
 }

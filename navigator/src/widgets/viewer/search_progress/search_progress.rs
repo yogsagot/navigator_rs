@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use navkit::timers::Repeat;
 use navml::widgets::dialog::button::Button;
 
+use crate::progress::PROGRESS_TICK;
 use crate::viewer::SearchJob;
-use crate::widgets::viewer::file_window::file_window::PROGRESS_TICK;
 
 use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
 use navkit::screen::Surface;

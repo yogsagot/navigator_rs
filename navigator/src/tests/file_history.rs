@@ -92,6 +92,22 @@ fn active(context: &AppContext) -> WidgetId {
         .expect("an active window")
 }
 
+/// Waits for the file F3 or F4 opened: it is read on a thread first.
+fn opened() -> Action {
+    Action::until(|context| {
+        let tree = &context.tree;
+        let desktop = tree.get::<Shell>(tree.root().unwrap()).unwrap().desktop;
+        tree.modal().is_none()
+            && tree
+                .get::<Desktop>(desktop)
+                .and_then(|desktop| desktop.active_window.get_untracked())
+                .is_some_and(|window| {
+                    tree.get::<FileWindow>(window).is_some()
+                        || tree.get::<EditWindow>(window).is_some()
+                })
+    })
+}
+
 fn viewer(context: &AppContext) -> &FileViewer {
     let window = context.tree.get::<FileWindow>(active(context)).unwrap();
     context.tree.get::<FileViewer>(window.viewer).unwrap()
@@ -154,7 +170,7 @@ fn a_viewer_opens_again_where_and_how_it_was_left() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             press("pagedown"),
             press("pagedown"),
             press("f6"),
@@ -163,7 +179,7 @@ fn a_viewer_opens_again_where_and_how_it_was_left() {
             press("escape"),
             pause(),
             press("f3"),
-            pause(),
+            opened(),
             record(&seen, |context| viewer(context).top.get()),
             record(&seen, |context| i64::from(viewer(context).filter.get())),
             record(&seen, |context| {
@@ -196,12 +212,12 @@ fn the_mode_comes_back_unless_as_text_asks_for_one() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             press("f4"),
             press("escape"),
             pause(),
             press("f3"),
-            pause(),
+            opened(),
             record(&modes, |context| viewer(context).mode.get()),
             press("escape"),
             pause(),
@@ -235,7 +251,7 @@ fn a_file_that_shrank_is_shown_from_its_start() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             record(&tops, |context| viewer(context).top.get()),
         ],
     )
@@ -249,7 +265,7 @@ fn leaving_navigator_records_the_viewers_still_open() {
     let mut app = navigator(&root);
     run_app(
         &mut app,
-        vec![press("end"), press("f3"), pause(), press("f2")],
+        vec![press("end"), press("f3"), opened(), press("f2")],
     )
     .unwrap();
     let record = ViewRecord::find(&root.join("text.txt")).unwrap().unwrap();
@@ -268,7 +284,7 @@ fn with_tracking_off_nothing_is_recorded_or_restored() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             press("f2"),
             record(&modes, |context| viewer(context).mode.get()),
         ],
@@ -309,7 +325,7 @@ fn without_store_viewer_position_only_the_mode_comes_back() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             record(&seen, |context| {
                 let viewer = viewer(context);
                 (
@@ -352,7 +368,7 @@ fn an_editor_opens_again_with_its_cursor_and_insert_mode() {
         vec![
             press("end"),
             press("f4"),
-            pause(),
+            opened(),
             press("pagedown"),
             press("pagedown"),
             press("right"),
@@ -361,7 +377,7 @@ fn an_editor_opens_again_with_its_cursor_and_insert_mode() {
             press("escape"),
             pause(),
             press("f4"),
-            pause(),
+            opened(),
             record(&seen, at),
         ],
     )
@@ -405,7 +421,7 @@ fn without_store_editor_position_the_cursor_starts_at_the_top() {
         vec![
             press("end"),
             press("f4"),
-            pause(),
+            opened(),
             record(&seen, |context| {
                 let editor = editor(context);
                 (
@@ -839,7 +855,7 @@ fn a_viewer_left_zoomed_unzooms_to_where_it_stood() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             Action::call(|context| {
                 let window = active(context);
                 Window::with(&mut context.tree, window, |window, _| {
@@ -851,7 +867,7 @@ fn a_viewer_left_zoomed_unzooms_to_where_it_stood() {
             press("escape"),
             pause(),
             press("f3"),
-            pause(),
+            opened(),
             record(&seen, |context| rectangle(context)),
             Action::call(|context| {
                 let window = active(context);
@@ -887,7 +903,7 @@ fn a_rectangle_wider_than_the_desktop_is_cut_to_it() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             record(&seen, |context| rectangle(context)),
         ],
     )
@@ -903,7 +919,7 @@ fn leaving_navigator_records_the_editors_still_open() {
     let mut app = navigator(&root);
     run_app(
         &mut app,
-        vec![press("end"), press("f4"), pause(), press("insert")],
+        vec![press("end"), press("f4"), opened(), press("insert")],
     )
     .unwrap();
     let record = EditRecord::find(&root.join("text.txt")).unwrap().unwrap();
@@ -930,7 +946,7 @@ fn an_editor_gets_back_its_vertical_blocks_and_its_sideways_scroll() {
         vec![
             press("end"),
             press("f4"),
-            pause(),
+            opened(),
             record(&seen, |context| {
                 let editor = editor(context);
                 (
@@ -970,7 +986,7 @@ fn a_viewer_gets_back_only_what_still_makes_sense() {
         vec![
             press("end"),
             press("f3"),
-            pause(),
+            opened(),
             record(&seen, |context| {
                 let viewer = viewer(context);
                 (

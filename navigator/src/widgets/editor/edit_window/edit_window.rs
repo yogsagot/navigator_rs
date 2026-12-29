@@ -34,8 +34,10 @@ use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
 use crate::commands::PrintFile;
-use crate::editor::document::{Code, Pos, decode, encode_into};
-use crate::editor::save::write_file;
+use crate::editor::document::{
+    Code, Document, ENCODE_STEP, Pos, READ_CHUNK, encode_into, encode_lines, read_text,
+};
+use crate::editor::save::write_chunks;
 use crate::editor::search::{SearchData, search_data};
 use crate::file_history::{place_window, recorded, window_values};
 use crate::fileerase::writable;
@@ -49,6 +51,7 @@ use crate::widgets::editor::commands::{
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use crate::widgets::editor::find_dialog::{FindChoice, FindDialog};
 use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
+use crate::widgets::editor::loading::{load_document, read_in_background, write_in_background};
 use crate::widgets::editor::margins_dialog::MarginsDialog;
 use crate::widgets::editor::margins_dialog::margins_dialog::Margins;
 use crate::widgets::editor::replace_query::{ReplaceChoice, ReplaceQuery};
@@ -87,6 +90,10 @@ pub struct EditWindow {
     /// `ReplaceAll`: whether the last Replace was *Change all*, which
     /// Shift+F7 keeps.  Shared with the search's task.
     replace_all: Rc<Cell<bool>>,
+    /// One save at a time: a second F2, or *Yes* to *Save?* while one is
+    /// still writing, waits for it and then writes what the text is then.
+    /// An `Arc`, since the task that saves fetches it through `Waker::ask`.
+    saving: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::ops::Deref for EditWindow {
@@ -111,6 +118,7 @@ impl EditWindow {
     /// constructor raising `OSError` -- so the caller can say so before a
     /// window that shows nothing is opened.  With `new`, a file that does not
     /// exist yet is an empty text that saving creates.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn insert_for(
         tree: &mut Tree,
         frame: Frame,
@@ -121,6 +129,7 @@ impl EditWindow {
     }
 
     /// [`EditWindow::insert_for`], SmartPad's window when `smartpad`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn insert_with(
         tree: &mut Tree,
         frame: Frame,
@@ -138,6 +147,24 @@ impl EditWindow {
         }
         title.set(EditWindow::title_for(smartpad, path));
         Ok(id)
+    }
+
+    /// The window on `document`, already read from `path` on a thread
+    /// (`widgets::editor::loading`): it reads nothing itself.
+    pub fn insert_on(
+        tree: &mut Tree,
+        frame: Frame,
+        path: &Path,
+        document: Document,
+        smartpad: bool,
+    ) -> WidgetId {
+        let id = tree.insert_building(frame, EditWindow::build);
+        let window = tree.get::<EditWindow>(id).expect("an EditWindow");
+        window.smartpad.store(smartpad, Ordering::Relaxed);
+        let (editor, title) = (window.editor, window.base.title);
+        EditWindow::editor_of(tree, editor).use_document(path, document);
+        title.set(EditWindow::title_for(smartpad, path));
+        id
     }
 
     /// `dlEditTitle` -- `Edit - ` and the whole name -- or SmartPad's own.
@@ -190,6 +217,7 @@ impl EditWindow {
             markup,
             smartpad,
             replace_all: Rc::default(),
+            saving: Arc::default(),
         }
     }
 
@@ -288,45 +316,128 @@ impl EditWindow {
 }
 
 /// F2, and *Yes* when closing: write the file, or say why not.  True when
-/// written.  A failure is said, and the text stays changed.
+/// written.  A failure is said, and the text stays changed; *Cancel* on
+/// *Writing file* leaves it changed too.
 pub async fn save(waker: Waker, editor: WidgetId) -> bool {
-    let written = waker
+    let Some((path, smartpad)) = waker
         .ask(move |context| {
-            let tree = &mut context.tree;
-            let on = tree.get::<FileEditor>(editor)?;
-            let path = on.path.get_untracked().unwrap_or_default();
-            let result = on.save().map_err(|error| error_text(&error));
+            let tree = &context.tree;
+            let path = tree.get::<FileEditor>(editor)?.path.get_untracked();
             let window = tree.parent(editor).unwrap_or(editor);
             let smartpad = tree
                 .get::<EditWindow>(window)
                 .is_some_and(EditWindow::is_smartpad);
-            // `FileChanged`, which SmartPad's own file never set off.
-            if result.is_ok() && !smartpad {
-                // From the window, as Python's `self.emit` is.
-                tree.emit_soon(window, FileSaved { path: path.clone() });
+            Some((path, smartpad))
+        })
+        .await
+        .flatten()
+    else {
+        return false;
+    };
+    let written = match &path {
+        Some(path) => write(&waker, editor, path.clone())
+            .await
+            .map_err(|error| error_text(&error)),
+        None => Err("no file name".to_string()),
+    };
+    let path = path.unwrap_or_default();
+    match written {
+        Ok(true) => {
+            if !smartpad {
+                // `FileChanged`, which SmartPad's own file never set off --
+                // from the window, as Python's `self.emit` is, if it is
+                // still open.
+                waker.call(move |context| emit_saved(&mut context.tree, editor, path));
             }
-            Some((path, result))
+            true
+        }
+        Ok(false) => false,
+        Err(reason) => {
+            let _ = Dialog::execute(&waker, move |tree| {
+                let id = Dialog::insert(tree, Frame::default());
+                let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+                dialog.modal().title.set("Error".to_string());
+                dialog
+                    .prompt
+                    .set(format!("Cannot write {}: {reason}", path.display()));
+                dialog.buttons.set("ok".to_string());
+                id
+            })
+            .await;
+            false
+        }
+    }
+}
+
+/// `FileSaved` from the editor's window, if it is still open on the
+/// desktop.
+fn emit_saved(tree: &mut Tree, editor: WidgetId, path: PathBuf) {
+    if !tree.contains(editor) {
+        return;
+    }
+    let window = tree.parent(editor).unwrap_or(editor);
+    if tree.parent(window).is_some() {
+        tree.emit_soon(window, FileSaved { path });
+    }
+}
+
+/// The text to `path`, on a thread: DN's `SaveFile` behind `WriteMsg`.
+///
+/// The text is taken as it is when the write starts; what is typed while it
+/// runs is not in the file, and leaves the text changed.  *Writing file*
+/// comes up if it takes a while, and *Cancel* there leaves the file as it
+/// was.  True once written, false if cancelled.
+async fn write(waker: &Waker, editor: WidgetId, path: PathBuf) -> io::Result<bool> {
+    let lock = waker
+        .ask(move |context| {
+            let tree = &context.tree;
+            let window = tree.parent(editor)?;
+            Some(tree.get::<EditWindow>(window)?.saving.clone())
         })
         .await
         .flatten();
-    let Some((path, result)) = written else {
-        return false;
+    let _held = match &lock {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
     };
-    let Err(reason) = result else {
-        return true;
+    let Some((lines, endings, point)) = waker
+        .ask(move |context| Some(context.tree.get::<FileEditor>(editor)?.snapshot()))
+        .await
+        .flatten()
+    else {
+        return Ok(false);
     };
-    let _ = Dialog::execute(&waker, move |tree| {
-        let id = Dialog::insert(tree, Frame::default());
-        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
-        dialog.modal().title.set("Error".to_string());
-        dialog
-            .prompt
-            .set(format!("Cannot write {}: {reason}", path.display()));
-        dialog.buttons.set("ok".to_string());
-        id
-    })
-    .await;
-    false
+    let total = lines.len() as i64;
+    let written = write_in_background(
+        waker,
+        move |job| {
+            write_chunks(
+                &path,
+                encode_lines(&lines, &endings, Some(job), ENCODE_STEP),
+                Some(job),
+            )
+        },
+        total,
+    )
+    .await?;
+    if written {
+        waker
+            .ask(move |context| {
+                if let Some(on) = context.tree.get::<FileEditor>(editor) {
+                    on.saved(point);
+                }
+            })
+            .await;
+    }
+    Ok(written)
+}
+
+/// Put a file's mode back after a write that had to make it writable;
+/// a failure is no failure of the write.
+fn restore_mode(path: &Path, restore: Option<u32>) {
+    if let Some(mode) = restore {
+        let _ = std::fs::set_permissions(path, Permissions::from_mode(mode & 0o7777));
+    }
 }
 
 // -- ^K R and ^K W -------------------------------------------------------------
@@ -514,31 +625,34 @@ pub async fn write_block(waker: Waker, editor: WidgetId) {
     let Some((append, restore)) = check_for_over(&waker, &path, true).await else {
         return;
     };
-    let written = if append {
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .and_then(|mut file| file.write_all(&data))
-    } else {
-        write_file(&path, &data)
-    }
-    .and_then(|()| match restore {
-        Some(mode) => std::fs::set_permissions(&path, Permissions::from_mode(mode & 0o7777)),
-        None => Ok(()),
-    });
-    if let Err(error) = written {
-        let reason = error_text(&error);
-        say(&waker, format!("Cannot write {}: {reason}", path.display())).await;
-        return;
-    }
-    waker.call(move |context| {
-        let tree = &mut context.tree;
-        // From the window, as Python's `self.emit` is.
-        if tree.contains(editor) {
-            let window = tree.parent(editor).unwrap_or(editor);
-            tree.emit_soon(window, FileSaved { path });
+    let target = path.clone();
+    let written = write_in_background(
+        &waker,
+        move |job| {
+            if append {
+                // One write: all of it, or none.
+                job.set_cancellable(false);
+                OpenOptions::new()
+                    .append(true)
+                    .open(&target)
+                    .and_then(|mut file| file.write_all(&data))?;
+                Ok(())
+            } else {
+                write_chunks(&target, std::iter::once(data), Some(job))
+            }
+        },
+        0,
+    )
+    .await;
+    restore_mode(&path, restore);
+    match written {
+        Err(error) => {
+            let reason = error_text(&error);
+            say(&waker, format!("Cannot write {}: {reason}", path.display())).await;
         }
-    });
+        Ok(false) => {}
+        Ok(true) => waker.call(move |context| emit_saved(&mut context.tree, editor, path)),
+    }
 }
 
 /// ^K R, `BlockRead`: a file's text at the cursor, which the editor marks.
@@ -546,8 +660,16 @@ pub async fn read_block(waker: Waker, editor: WidgetId) {
     let Some(path) = block_file(&waker, editor, "Paste from File", "~P~aste from").await else {
         return;
     };
-    let data = match std::fs::read(&path) {
-        Ok(data) => data,
+    let source = path.clone();
+    let text = match read_in_background(
+        &waker,
+        move |job, budget| read_text(&source, Some(job), READ_CHUNK, budget),
+        "Reading file",
+    )
+    .await
+    {
+        Ok(Some(text)) => text,
+        Ok(None) => return,
         Err(error) => {
             let reason = error_text(&error);
             say(&waker, format!("Cannot read {}: {reason}", path.display())).await;
@@ -556,7 +678,7 @@ pub async fn read_block(waker: Waker, editor: WidgetId) {
     };
     waker.call(move |context| {
         if let Some(on) = context.tree.get::<FileEditor>(editor) {
-            on.read_block(&decode(&data));
+            on.read_block(&text);
         }
     });
 }
@@ -985,28 +1107,32 @@ pub async fn load_text(waker: Waker, editor: WidgetId) {
     else {
         return;
     };
-    let shown = path.clone();
-    let opened = waker
+    let document = match load_document(&waker, &path, false).await {
+        Ok(Some(document)) => document,
+        // Cancelled, or too large -- said already: the text stays.
+        Ok(None) => return,
+        Err(error) => {
+            let reason = error_text(&error);
+            say(&waker, format!("Cannot open {}: {reason}", path.display())).await;
+            return;
+        }
+    };
+    waker
         .ask(move |context| {
             let tree = &mut context.tree;
             let window = tree.parent(editor)?;
             tree.get::<EditWindow>(window)?.remember_history(tree);
-            if let Err(error) = tree.get::<FileEditor>(editor)?.open(&path, false) {
-                return Some(Err(error_text(&error)));
-            }
+            tree.get::<FileEditor>(editor)?
+                .use_document(&path, document);
             let on = tree.get::<EditWindow>(window)?;
             on.base
                 .title
                 .set(EditWindow::title_for(on.is_smartpad(), &path));
             EditWindow::recall_history(tree, window);
             tree.focus(editor);
-            Some(Ok(()))
+            Some(())
         })
-        .await
-        .flatten();
-    if let Some(Err(reason)) = opened {
-        say(&waker, format!("Cannot open {}: {reason}", shown.display())).await;
-    }
+        .await;
 }
 
 /// `SaveFileAs`: the text under a name asked in *Save File As*, `hsEditSave`.
@@ -1032,39 +1158,30 @@ pub async fn save_as(waker: Waker, editor: WidgetId) {
     let Some((_, restore)) = check_for_over(&waker, &path, false).await else {
         return;
     };
-    let shown = path.clone();
-    let saved = waker
-        .ask(move |context| {
+    let written = write(&waker, editor, path.clone()).await;
+    restore_mode(&path, restore);
+    match written {
+        Err(error) => {
+            let reason = error_text(&error);
+            say(&waker, format!("Cannot write {}: {reason}", path.display())).await;
+        }
+        Ok(false) => {}
+        Ok(true) => waker.call(move |context| {
             let tree = &mut context.tree;
-            let on = tree.get::<FileEditor>(editor)?;
-            let old = on.path.get_untracked();
+            let Some(on) = tree.get::<FileEditor>(editor) else {
+                return;
+            };
             on.path.set(Some(path.clone()));
-            let written = on.save().and_then(|()| match restore {
-                Some(mode) => {
-                    std::fs::set_permissions(&path, Permissions::from_mode(mode & 0o7777))
-                }
-                None => Ok(()),
-            });
-            if let Err(error) = written {
-                on.path.set(old);
-                return Some(Err(error_text(&error)));
+            let Some(window) = tree.parent(editor) else {
+                return;
+            };
+            if let Some(on) = tree.get::<EditWindow>(window) {
+                on.base
+                    .title
+                    .set(EditWindow::title_for(on.is_smartpad(), &path));
             }
-            let window = tree.parent(editor)?;
-            let on = tree.get::<EditWindow>(window)?;
-            on.base
-                .title
-                .set(EditWindow::title_for(on.is_smartpad(), &path));
-            tree.emit_soon(window, FileSaved { path });
-            Some(Ok(()))
-        })
-        .await
-        .flatten();
-    if let Some(Err(reason)) = saved {
-        say(
-            &waker,
-            format!("Cannot write {}: {reason}", shown.display()),
-        )
-        .await;
+            emit_saved(tree, editor, path);
+        }),
     }
 }
 

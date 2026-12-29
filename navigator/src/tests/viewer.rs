@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use navkit::application::{AppContext, Application};
 use navkit::testing::{Action, run_app, run_app_settling};
@@ -679,16 +679,52 @@ fn f5_goes_to_a_hex_address() {
 
 /// A search that takes long enough to put its progress up, until `release`.
 fn slow_search() -> Arc<AtomicBool> {
+    slow_search_seen().0
+}
+
+/// [`slow_search`], and the jobs it held.
+fn slow_search_seen() -> (Arc<AtomicBool>, Arc<Mutex<Vec<SearchJob>>>) {
     let release = Arc::new(AtomicBool::new(false));
-    let held = release.clone();
+    let jobs: Arc<Mutex<Vec<SearchJob>>> = Arc::default();
+    let (held, seen) = (release.clone(), jobs.clone());
     slow_searches(Arc::new(move |job: &SearchJob, size: i64| {
-        while !(held.load(Ordering::Relaxed) || job.is_stopped()) {
+        seen.lock().unwrap().push(job.clone());
+        // Bounded, so a search nobody stops fails a test instead of hanging
+        // it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(held.load(Ordering::Relaxed) || job.is_stopped()) && Instant::now() < deadline {
             job.set_position(size / 2);
             std::thread::sleep(Duration::from_millis(10));
         }
     }));
     set_last_search(Some(ViewSearch::new("line 050")));
-    release
+    (release, jobs)
+}
+
+#[test]
+fn quitting_during_a_search_stops_its_thread() {
+    // Never released: the search's task, dropped as the loop stops, stops
+    // its job -- the thread does not search on.
+    let (_directory, root) = files();
+    let (_release, jobs) = slow_search_seen();
+    let mut app = navigator(&root);
+    let started = Instant::now();
+    run_app_settling(
+        &mut app,
+        vec![
+            KeyEvent::new("end").into(),
+            KeyEvent::new("f3").into(),
+            Action::call(|_| {}),
+            with("f7", false, true),
+            Action::call(|_| {}),
+            Action::call(|_| {}),
+        ],
+        Duration::from_millis(100),
+    )
+    .unwrap();
+    let jobs = jobs.lock().unwrap();
+    assert!(!jobs.is_empty() && jobs[0].is_stopped(), "{jobs:?}");
+    assert!(started.elapsed() < Duration::from_millis(2500));
 }
 
 /// The one row widget `id` paints at its own size.

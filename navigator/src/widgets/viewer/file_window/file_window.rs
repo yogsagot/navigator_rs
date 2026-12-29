@@ -8,14 +8,13 @@
 
 use std::io;
 use std::path::Path;
-use std::time::Duration;
 
 use navkit::application::Waker;
 use navkit::commands::{Binding, Command};
 use navkit::events::{CustomEvent, DoubleClickEvent, EventType, MouseClickEvent};
-use navkit::widget::{Geometry, find_mut};
+use navkit::widget::Geometry;
 use navkit::{Frame, Handled, KeyEvent, Surface, Tree, Widget, WidgetId, handled};
-use navml::widgets::dialog::dialog::{Answer, Dialog};
+use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 use tokio::sync::oneshot;
@@ -23,6 +22,7 @@ use tokio::sync::oneshot;
 use crate::file_history::{place_window, recorded, window_values};
 use crate::models::file_record::FileRecord;
 use crate::models::view_record::ViewRecord;
+use crate::progress::{PROGRESS_DELAY, run_with_progress};
 use crate::viewer::{
     FILTER_TAGS, Finder, SearchJob, ViewSearch, ViewSource, last_search, set_last_search,
 };
@@ -45,13 +45,6 @@ mod file_window_nml {
 }
 
 pub use file_window_nml::{FileWindowEvents, FileWindowMarkup};
-
-/// How long a search runs before it shows its progress: DN's two timer
-/// ticks (`NewTimer(Tmr, 2)`) at 18.2 Hz.
-pub const PROGRESS_DELAY: Duration = Duration::from_micros(109_890);
-
-/// How often the gauge is brought up to date.
-pub const PROGRESS_TICK: Duration = Duration::from_millis(100);
 
 /// A file in a viewer window: F3, and File > View > As Text / As Hex.
 pub struct FileWindow {
@@ -80,6 +73,7 @@ impl FileWindow {
     /// An error if `path` cannot be read, before anything is built, so the
     /// caller can say so rather than open a window that shows nothing --
     /// Python's constructor raising `OSError`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn insert_for(
         tree: &mut Tree,
         frame: Frame,
@@ -87,6 +81,17 @@ impl FileWindow {
         mode: Option<ViewMode>,
     ) -> io::Result<WidgetId> {
         let source = ViewSource::new(path)?;
+        Ok(FileWindow::insert_on(tree, frame, source, mode))
+    }
+
+    /// The window on `source`, opened already on a thread (`open_viewer`):
+    /// it opens nothing itself.
+    pub fn insert_on(
+        tree: &mut Tree,
+        frame: Frame,
+        source: ViewSource,
+        mode: Option<ViewMode>,
+    ) -> WidgetId {
         let settings = crate::settings::shared();
         let mode = mode.unwrap_or(if settings.viewer.hex_mode.get_untracked() {
             ViewMode::Hex
@@ -107,7 +112,7 @@ impl FileWindow {
         // `TWindow.Init(R, FileName, 0)`: the title is the whole name.
         let shown = viewer.path.get_untracked().unwrap_or_default();
         title.set(shown.display().to_string());
-        Ok(id)
+        id
     }
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> FileWindow {
@@ -352,7 +357,7 @@ async fn search_again(waker: Waker, viewer: WidgetId, reverse: bool) {
 ///
 /// Run on a thread, because a gigabyte is not searched between two frames;
 /// the loop keeps painting -- the clock keeps ticking -- while it looks.  A
-/// search still going after [`PROGRESS_DELAY`] puts up *Search Progress*,
+/// search still going after [`PROGRESS_DELAY`](crate::progress::PROGRESS_DELAY) puts up *Search Progress*,
 /// and *Stop* in it ends the search where it is.
 async fn search_file(waker: &Waker, viewer: WidgetId, search: ViewSearch, backward: bool) {
     let (sender, receiver) = oneshot::channel::<Option<(Finder, i64)>>();
@@ -375,15 +380,15 @@ async fn search_file(waker: &Waker, viewer: WidgetId, search: ViewSearch, backwa
     let (pattern, span) = search.compile();
     let job = SearchJob::new();
     job.set_position(start);
-    let (done, mut work) = oneshot::channel();
-    let thread_job = job.clone();
-    std::thread::spawn(move || {
-        let _ = done.send(finder.find(&pattern, start, backward, span, Some(&thread_job)));
-    });
-    let found = match tokio::time::timeout(PROGRESS_DELAY, &mut work).await {
-        Ok(found) => found.ok().flatten(),
-        Err(_) => watch(waker, work, &job, size).await,
-    };
+    let (thread_job, box_job) = (job.clone(), job.clone());
+    let found = run_with_progress(
+        waker,
+        move || finder.find(&pattern, start, backward, span, Some(&thread_job)),
+        || job.stop(),
+        move |tree| SearchProgress::insert_for(tree, Frame::default(), size, box_job),
+        PROGRESS_DELAY,
+    )
+    .await;
     if job.is_stopped() {
         // DN's -2: stopped, so nothing is said about finding nothing.
         return;
@@ -405,56 +410,6 @@ async fn search_file(waker: &Waker, viewer: WidgetId, search: ViewSearch, backwa
             viewer.show_hit(offset, length);
         }
     });
-}
-
-/// Show *Search Progress* until `work` ends, or stop it if *Stop* comes
-/// first; answer what the work found.
-///
-/// The box reads `job` itself on a repeat it registers when it is mounted
-/// (Python's watcher registers the repeat): a repeat holds the tree's
-/// handles, which do not cross to this task.
-async fn watch(
-    waker: &Waker,
-    mut work: oneshot::Receiver<Option<(i64, i64)>>,
-    job: &SearchJob,
-    total: i64,
-) -> Option<(i64, i64)> {
-    let (shown, showing) = oneshot::channel();
-    let box_job = job.clone();
-    let mut answer = std::pin::pin!(Dialog::execute(waker, move |tree| {
-        let id = SearchProgress::insert_for(tree, Frame::default(), total, box_job);
-        let _ = shown.send(id);
-        id
-    }));
-    tokio::select! {
-        found = &mut work => {
-            // The box may not be up yet -- the loop builds it when `answer`
-            // is first polled -- so wait for its id while driving it.
-            let close = async {
-                if let Ok(id) = showing.await {
-                    waker.call(move |context| close_box(&mut context.tree, id));
-                }
-            };
-            let _ = tokio::join!(close, answer);
-            found.ok().flatten()
-        }
-        _ = &mut answer => {
-            job.stop();
-            work.await.ok().flatten()
-        }
-    }
-}
-
-/// Take the progress box `id` down, answering nothing: Python's
-/// `box.close(None)`.
-pub(crate) fn close_box(tree: &mut Tree, id: WidgetId) {
-    let Some(mut taken) = tree.lift_widget(id) else {
-        return;
-    };
-    if let Some(dialog) = find_mut::<Dialog>(&mut *taken) {
-        dialog.close(id, tree, Answer::CANCEL);
-    }
-    tree.restore_widget(id, taken);
 }
 
 impl Widget for FileWindow {

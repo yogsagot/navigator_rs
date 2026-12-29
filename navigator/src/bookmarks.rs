@@ -300,10 +300,20 @@ pub fn mounted_places(mounts: &Path, places: &Places) -> Vec<PathBuf> {
 /// What is mounted now, for the box: [`mounted_places`] of this system,
 /// unless a test has said what is (`hooks::MOUNTED`, where Python's tests
 /// monkeypatch the function).
+///
+/// The bookmarks box reads the stand-in and the table apart, since it looks
+/// at the mounts on a thread ([`mounted_places_here`]); kept as the one call
+/// for code on the loop.
+#[allow(dead_code)]
 pub fn mounted_now() -> Vec<PathBuf> {
     hooks::MOUNTED
         .with(|mounted| mounted.borrow().clone())
-        .unwrap_or_else(|| mounted_places(Path::new("/proc/self/mounts"), &Places::of_this_user()))
+        .unwrap_or_else(mounted_places_here)
+}
+
+/// [`mounted_places`] of this system, with no stand-in: what a thread runs.
+pub fn mounted_places_here() -> Vec<PathBuf> {
+    mounted_places(Path::new("/proc/self/mounts"), &Places::of_this_user())
 }
 
 /// What a test sets in place of the system's.

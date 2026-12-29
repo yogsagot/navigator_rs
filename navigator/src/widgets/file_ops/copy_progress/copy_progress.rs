@@ -21,8 +21,8 @@ use navml::widgets::dialog::control::escape_caption;
 use navml::widgets::dialog::dialog::{Answer, Dialog};
 
 use crate::filecopy::CopyJob;
+use crate::progress::PROGRESS_TICK;
 use crate::viewer::group_digits;
-use crate::widgets::viewer::file_window::file_window::PROGRESS_TICK;
 
 #[allow(dead_code)]
 mod copy_progress_nml {

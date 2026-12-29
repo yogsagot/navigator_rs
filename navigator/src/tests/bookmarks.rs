@@ -84,6 +84,12 @@ fn pause() -> Action {
     Action::call(|_| {})
 }
 
+/// Waits for the box to be up: it is built once the mounts have been looked
+/// at on a thread, which can take the loop a frame or two.
+fn box_up() -> Action {
+    Action::until(|context| popup(&context.tree).is_some())
+}
+
 fn record<T: Send + 'static>(
     seen: &Arc<Mutex<Vec<T>>>,
     read: impl FnOnce(&mut AppContext) -> T + Send + 'static,
@@ -241,7 +247,14 @@ fn the_box_offers_add_or_remove_and_greys_a_directory_that_is_gone() {
     add_bookmark(&root.join("gone")).unwrap();
     fs::remove_dir(root.join("gone")).unwrap();
     let mut tree = Tree::new();
-    let (menu, toggle) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], "/nowhere");
+    let (menu, toggle) = bookmark_menu(
+        &mut tree,
+        &bookmarks().unwrap(),
+        false,
+        &[],
+        "/nowhere",
+        None,
+    );
     let listed = entries(&tree, menu);
     let disabled: Vec<bool> = listed[..2]
         .iter()
@@ -250,7 +263,14 @@ fn the_box_offers_add_or_remove_and_greys_a_directory_that_is_gone() {
     assert_eq!(disabled, vec![false, true]);
     assert_eq!(parse_shortcut(&text_of(&tree, listed[0])).2, "1");
     assert_eq!(parse_shortcut(&text_of(&tree, toggle)).0, "Add this folder");
-    let (_, toggle) = bookmark_menu(&mut tree, &bookmarks().unwrap(), true, &[], "/nowhere");
+    let (_, toggle) = bookmark_menu(
+        &mut tree,
+        &bookmarks().unwrap(),
+        true,
+        &[],
+        "/nowhere",
+        None,
+    );
     assert_eq!(
         parse_shortcut(&text_of(&tree, toggle)).0,
         "Remove this folder"
@@ -263,7 +283,14 @@ fn the_home_directory_is_spelled_with_a_tilde_that_marks_no_key() {
     let home = directory.path();
     add_bookmark(&home.join("docs")).unwrap();
     let mut tree = Tree::new();
-    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], &text(home));
+    let (menu, _) = bookmark_menu(
+        &mut tree,
+        &bookmarks().unwrap(),
+        false,
+        &[],
+        &text(home),
+        None,
+    );
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, entries(&tree, menu)[0]));
     assert_eq!((caption.as_str(), letter.as_str()), ("1 ~/docs", "1"));
 }
@@ -278,7 +305,7 @@ fn alt_f1_sends_the_left_panel_where_the_bookmark_says() {
     let mut actions = vec![
         KeyEvent::new("tab").into(),
         alt("f1"),
-        pause(),
+        box_up(),
         record(&seen, |context| captions(&context.tree)),
     ];
     actions.extend(typed("2"));
@@ -302,7 +329,7 @@ fn alt_f2_and_escape_change_nothing() {
         &mut app,
         vec![
             alt("f2"),
-            pause(),
+            box_up(),
             record(&opened, |context| popup(&context.tree).is_some()),
             KeyEvent::new("escape").into(),
             pause(),
@@ -325,7 +352,7 @@ fn the_box_opens_on_the_panels_own_bookmark() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             record(&current, |context| {
                 popup_box(&context.tree).current.get_untracked()
             }),
@@ -343,7 +370,7 @@ fn add_bookmarks_the_panels_directory_and_remove_reopens_without_it() {
     let mut app = navigator(&root.join("start"));
     let added = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut actions = vec![alt("c"), pause()];
+    let mut actions = vec![alt("c"), box_up()];
     actions.extend(typed("a"));
     actions.push(pause());
     actions.push(record(&added, |context| {
@@ -351,7 +378,7 @@ fn add_bookmarks_the_panels_directory_and_remove_reopens_without_it() {
     }));
     actions.extend([
         alt("c"),
-        pause(),
+        box_up(),
         record(&seen, |context| captions(&context.tree)),
     ]);
     actions.extend(typed("r"));
@@ -374,7 +401,7 @@ fn alt_f1_brings_a_hidden_left_side_back() {
     let (_directory, root) = places();
     add_bookmark(&root.join("first")).unwrap();
     let mut app = navigator(&root.join("start"));
-    let mut actions = vec![ctrl("f1").into(), alt("f1"), pause()];
+    let mut actions = vec![ctrl("f1").into(), alt("f1"), box_up()];
     actions.extend(typed("1"));
     actions.push(pause());
     run_app(&mut app, actions).unwrap();
@@ -390,7 +417,7 @@ fn alt_f2_puts_the_panel_back_in_place_of_the_tree() {
     let (_directory, root) = places();
     add_bookmark(&root.join("first")).unwrap();
     let mut app = navigator(&root.join("start"));
-    let mut actions = vec![ctrl("t").into(), pause(), alt("f2"), pause()];
+    let mut actions = vec![ctrl("t").into(), pause(), alt("f2"), box_up()];
     actions.extend(typed("1"));
     actions.push(pause());
     run_app(&mut app, actions).unwrap();
@@ -407,7 +434,7 @@ fn a_greyed_bookmark_cannot_be_chosen() {
     fs::remove_dir(root.join("gone")).unwrap();
     let mut app = navigator(&root.join("start"));
     let still = Arc::new(Mutex::new(Vec::new()));
-    let mut actions = vec![alt("f1"), pause()];
+    let mut actions = vec![alt("f1"), box_up()];
     actions.extend(typed("1"));
     actions.push(pause());
     actions.push(record(&still, |context| popup(&context.tree).is_some()));
@@ -522,6 +549,7 @@ fn home_is_spelled_with_a_tilde_only_where_a_name_ends() {
         false,
         &[],
         "/x/me/",
+        None,
     );
     let shown: Vec<String> = entries(&tree, menu)[..2]
         .iter()
@@ -540,13 +568,13 @@ fn past_the_marked_keys_a_bookmark_has_none_and_no_bookmarks_no_line() {
             ..Bookmark::default()
         })
         .collect();
-    let (menu, _) = bookmark_menu(&mut tree, &rows, false, &[], "/home/none");
+    let (menu, _) = bookmark_menu(&mut tree, &rows, false, &[], "/home/none", None);
     let listed = entries(&tree, menu);
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, listed[33]));
     assert_eq!((caption.as_str(), letter.as_str()), ("z /nowhere/33", "z"));
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, listed[34]));
     assert_eq!((caption.as_str(), letter.as_str()), ("  /nowhere/34", ""));
-    let (menu, toggle) = bookmark_menu(&mut tree, &[], false, &[], "/home/none");
+    let (menu, toggle) = bookmark_menu(&mut tree, &[], false, &[], "/home/none", None);
     assert_eq!(entries(&tree, menu), vec![toggle]);
 }
 
@@ -563,7 +591,7 @@ fn the_box_s_keys_move_skip_the_line_and_a_ctrl_letter_chooses_nothing() {
             popup_box(&context.tree).current.get_untracked()
         })
     };
-    let mut actions = vec![alt("f1"), pause(), current(&seen)];
+    let mut actions = vec![alt("f1"), box_up(), current(&seen)];
     for name in ["end", "up", "down", "home"] {
         actions.push(KeyEvent::new(name).into());
         actions.push(current(&seen));
@@ -598,7 +626,7 @@ fn a_click_chooses_on_release_and_a_press_outside_closes() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             record(&frames, |context| box_frame(&context.tree)),
             KeyEvent::new("escape").into(),
             pause(),
@@ -613,7 +641,7 @@ fn a_click_chooses_on_release_and_a_press_outside_closes() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             mouse(x, y, MouseAction::Press),
             pause(),
             record(&seen, |context| {
@@ -635,7 +663,7 @@ fn a_click_chooses_on_release_and_a_press_outside_closes() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             mouse(0, 23, MouseAction::Press),
             pause(),
             pause(),
@@ -669,7 +697,7 @@ fn the_box_is_centred_on_the_panel_one_row_under_its_top() {
         &mut app,
         vec![
             alt("f2"),
-            pause(),
+            box_up(),
             place(&seen, false),
             KeyEvent::new("escape").into(),
             pause(),
@@ -677,7 +705,7 @@ fn the_box_is_centred_on_the_panel_one_row_under_its_top() {
             ctrl("f1").into(),
             pause(),
             alt("f1"),
-            pause(),
+            box_up(),
             place(&seen, true),
             KeyEvent::new("escape").into(),
         ],
@@ -702,7 +730,7 @@ fn a_box_too_big_for_the_screen_is_cut_to_it_and_kept_on_it() {
         &mut app,
         vec![
             alt("f2"),
-            pause(),
+            box_up(),
             record(&wide, |context| box_frame(&context.tree)),
             KeyEvent::new("escape").into(),
         ],
@@ -718,7 +746,7 @@ fn a_box_too_big_for_the_screen_is_cut_to_it_and_kept_on_it() {
         &mut app,
         vec![
             alt("f2"),
-            pause(),
+            box_up(),
             record(&tall, |context| box_frame(&context.tree)),
             KeyEvent::new("escape").into(),
         ],
@@ -740,7 +768,7 @@ fn the_popup_and_its_menu_leave_the_arena_when_it_closes() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             Action::call(move |context| {
                 let id = popup(&context.tree).unwrap();
                 let menu = context.tree.get::<PopupMenu>(id).unwrap().menu;
@@ -767,7 +795,7 @@ fn a_popup_taken_down_another_way_answers_nothing_and_goes() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             Action::call(move |context| {
                 let id = popup(&context.tree).unwrap();
                 note.lock().unwrap().push(id);
@@ -791,7 +819,7 @@ fn after_a_removal_the_box_reopens_on_the_same_row() {
     }
     let mut app = navigator(&root.join("start"));
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut actions = vec![alt("f1"), pause()];
+    let mut actions = vec![alt("f1"), box_up()];
     actions.extend(typed("r"));
     actions.extend([
         pause(),
@@ -814,7 +842,7 @@ fn alt_c_is_for_the_active_panel() {
     let (_directory, root) = places();
     add_bookmark(&root.join("first")).unwrap();
     let mut app = navigator(&root.join("start"));
-    let mut actions = vec![KeyEvent::new("tab").into(), alt("c"), pause()];
+    let mut actions = vec![KeyEvent::new("tab").into(), alt("c"), box_up()];
     actions.extend(typed("1"));
     actions.push(pause());
     run_app(&mut app, actions).unwrap();
@@ -897,7 +925,14 @@ fn a_label_is_shown_in_place_of_the_path_which_moves_to_the_key_column() {
     assert!(label_bookmark(&home.join("work"), "  ~Projects  ").unwrap());
     assert!(!label_bookmark(&home.join("elsewhere"), "No").unwrap());
     let mut tree = Tree::new();
-    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], &text(home));
+    let (menu, _) = bookmark_menu(
+        &mut tree,
+        &bookmarks().unwrap(),
+        false,
+        &[],
+        &text(home),
+        None,
+    );
     let listed = entries(&tree, menu);
     let item = |entry| tree.get::<MenuItem>(entry).unwrap();
     let (caption, _, letter) = parse_shortcut(&text_of(&tree, listed[0]));
@@ -906,7 +941,14 @@ fn a_label_is_shown_in_place_of_the_path_which_moves_to_the_key_column() {
     assert_eq!(parse_shortcut(&text_of(&tree, listed[1])).0, "2 ~/play");
     assert_eq!(item(listed[1]).key.get(), "");
     label_bookmark(&home.join("work"), "").unwrap();
-    let (menu, _) = bookmark_menu(&mut tree, &bookmarks().unwrap(), false, &[], &text(home));
+    let (menu, _) = bookmark_menu(
+        &mut tree,
+        &bookmarks().unwrap(),
+        false,
+        &[],
+        &text(home),
+        None,
+    );
     assert_eq!(
         parse_shortcut(&text_of(&tree, entries(&tree, menu)[0])).0,
         "1 ~/work"
@@ -987,21 +1029,21 @@ fn ctrl_up_and_down_move_the_selected_bookmark_and_keep_it_selected() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             key("down"),
             key("down"),
             pause(),
             ctrl_key("up"),
-            pause(),
+            box_up(),
             ctrl_key("up"),
-            pause(),
+            box_up(),
             ctrl_key("up"),
-            pause(),
+            box_up(),
             record(&order, |context| {
                 (paths(), popup_box(&context.tree).current.get_untracked())
             }),
             ctrl_key("down"),
-            pause(),
+            box_up(),
             record(&after, |_| paths()),
             key("enter"),
             pause(),
@@ -1027,7 +1069,7 @@ fn ctrl_down_on_add_moves_nothing_and_leaves_the_box_open() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             key("end"),
             pause(),
             ctrl_key("down"),
@@ -1061,7 +1103,7 @@ fn f2_labels_the_selected_bookmark_and_the_box_comes_back() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             key("down"),
             key("f2"),
             pause(),
@@ -1112,7 +1154,7 @@ fn an_emptied_label_goes_and_cancel_keeps_it() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             key("f2"),
             pause(),
             key("escape"),
@@ -1158,7 +1200,7 @@ fn del_removes_the_selected_bookmark_and_selects_the_next() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             key("down"),
             key("delete"),
             pause(),
@@ -1215,7 +1257,7 @@ fn mounts_not_bookmarked_follow_the_bookmarks_and_can_be_chosen() {
     let (disk, first) = (root.join("disk"), root.join("first"));
     let mut actions = vec![
         alt("f1"),
-        pause(),
+        box_up(),
         record(&shown, |context| {
             (captions(&context.tree), lines(&context.tree))
         }),
@@ -1231,16 +1273,16 @@ fn mounts_not_bookmarked_follow_the_bookmarks_and_can_be_chosen() {
         }),
         Action::call(move |_| mounted(vec![disk, first])),
         alt("f1"),
-        pause(),
+        box_up(),
         record(&unplugged, |context| captions(&context.tree)),
         key("down"),
         pause(),
         key("delete"),
-        pause(),
+        box_up(),
         key("f2"),
-        pause(),
+        box_up(),
         ctrl_key("up"),
-        pause(),
+        box_up(),
         record(&still, |context| {
             (
                 captions(&context.tree),
@@ -1292,7 +1334,7 @@ fn the_box_opens_on_the_mount_the_panel_is_at_and_add_bookmarks_it() {
     let shown = Arc::new(Mutex::new(Vec::new()));
     let mut actions = vec![
         alt("f1"),
-        pause(),
+        box_up(),
         record(&current, |context| {
             popup_box(&context.tree).current.get_untracked()
         }),
@@ -1301,7 +1343,7 @@ fn the_box_opens_on_the_mount_the_panel_is_at_and_add_bookmarks_it() {
     actions.extend([
         pause(),
         alt("f1"),
-        pause(),
+        box_up(),
         record(&shown, |context| {
             (captions(&context.tree), lines(&context.tree))
         }),
@@ -1361,7 +1403,7 @@ fn del_on_the_last_bookmark_selects_the_one_before() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             key("down"),
             key("down"),
             key("delete"),
@@ -1387,7 +1429,7 @@ fn with_no_bookmarks_the_mounts_need_no_line_above_them() {
         &mut app,
         vec![
             alt("f1"),
-            pause(),
+            box_up(),
             record(&seen, |context| lines(&context.tree)),
             key("escape"),
             pause(),
@@ -1403,7 +1445,7 @@ fn the_label_dialog_opens_with_its_text_selected_so_typing_replaces_it() {
     add_bookmark(&root.join("first")).unwrap();
     label_bookmark(&root.join("first"), "Old").unwrap();
     let mut app = navigator(&root.join("start"));
-    let mut actions = vec![alt("f1"), pause(), key("f2"), pause()];
+    let mut actions = vec![alt("f1"), box_up(), key("f2"), pause()];
     actions.extend(typed("New"));
     actions.extend([key("enter"), pause(), key("escape"), pause()]);
     run_app(&mut app, actions).unwrap();
@@ -1474,7 +1516,7 @@ fn adding_from_the_box_marks_the_row_in_the_other_panel_at_once() {
         pause(),
         gutter(&seen),
         alt("f2"),
-        pause(),
+        box_up(),
     ];
     actions.extend(typed("a"));
     actions.extend([pause(), gutter(&seen)]);

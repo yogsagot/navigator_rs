@@ -72,9 +72,11 @@ use navkit::events::{
 };
 use navkit::glyphs;
 use navkit::reactive::{Computed, Reactive};
+use navkit::timers::Repeats;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Style, Surface, Tree, Widget, WidgetId};
 
+use crate::background::Background;
 use crate::quick_search;
 use crate::widgets::dialog::commands::QuickSearch;
 use crate::widgets::dialog::list_viewer::{
@@ -87,6 +89,16 @@ pub type Loader = Rc<dyn Fn(&TreeNode) -> io::Result<Vec<TreeNode>>>;
 
 /// Answers "has it any children?" without reading them all.
 pub type Probe = Rc<dyn Fn(&TreeNode) -> io::Result<bool>>;
+
+/// A node's [`Probe`] as work a thread can run, for a tree whose probes may
+/// wait -- a directory on a dead mount.  Python's `probe_in_background`
+/// runs the node's own probe on a thread; a Rust node is not `Send`, so the
+/// tree is given what makes the thread's part of it, or None to probe on the
+/// spot.
+pub type Offload = Rc<dyn Fn(&TreeNode) -> Option<Box<dyn FnOnce() -> io::Result<bool> + Send>>>;
+
+/// Where unopened nodes are probed, for a tree that probes off the loop.
+static PROBES: Background = Background::new("navml-probe", 4);
 
 struct NodeState {
     name: String,
@@ -219,6 +231,17 @@ impl TreeNode {
             *self.0.children.borrow_mut() = None;
             self.0.has_children.set(None);
         }
+    }
+
+    /// What is known of whether there is anything to open, without asking:
+    /// Python's `_has_children`.
+    pub fn known_children(&self) -> Option<bool> {
+        self.0.has_children.get()
+    }
+
+    /// Whether the node has a probe to ask.
+    pub fn has_probe(&self) -> bool {
+        self.0.probe.is_some()
     }
 
     /// Whether there is anything to open, asked as cheaply as possible.
@@ -514,6 +537,14 @@ pub struct TreeView {
     pub caret_on_name: bool,
     /// Whether a search is on: [`Widget::edits_text_now`]'s answer.
     searching: Computed<bool>,
+    /// Set for a tree whose probes run on a thread: Python's
+    /// `probe_in_background`.  The row shows `[+]` until the answer is in,
+    /// which is what a node with no probe shows.
+    pub offload: Option<Offload>,
+    /// The nodes whose probe is on a thread now, and the tree's repeats that
+    /// collect the answers, kept from `mounted`.
+    probing: Rc<RefCell<Vec<TreeNode>>>,
+    repeats: RefCell<Option<Repeats>>,
     pub selected_node: Computed<Option<TreeNode>>,
     /// How far the rows are scrolled sideways: `Delta.X`.
     ///
@@ -585,6 +616,9 @@ impl TreeView {
             caret_on_name: true,
             searching: Computed::new(move || search.with(Option::is_some))
                 .named("TreeView.searching"),
+            offload: None,
+            probing: Rc::default(),
+            repeats: RefCell::new(None),
             selected_node,
             shift,
         }
@@ -618,7 +652,7 @@ impl TreeView {
         let [tee, corner, horizontal, _, down] = self.chars();
         let start = if row.more { tee } else { corner };
         let node = &row.node;
-        if node.has_children() && (!node.is_loaded() || !node.children().is_empty()) {
+        if self.node_has_children(node) && (!node.is_loaded() || !node.children().is_empty()) {
             if self.collapsible.get() {
                 let mark = if node.is_expanded() { '-' } else { '+' };
                 return format!("{start}{horizontal}[{mark}] ");
@@ -626,6 +660,37 @@ impl TreeView {
             return format!("{start}{horizontal}{horizontal}{down}");
         }
         format!("{start}{}", horizontal.to_string().repeat(3))
+    }
+
+    /// [`TreeNode::has_children`], for painting: never waits on a probe when
+    /// [`TreeView::offload`] says it may be slow.
+    pub fn node_has_children(&self, node: &TreeNode) -> bool {
+        let Some(offload) = &self.offload else {
+            return node.has_children();
+        };
+        if node.known_children().is_some() || !node.has_probe() {
+            return node.has_children();
+        }
+        let repeats = self.repeats.borrow().clone();
+        let Some(repeats) = repeats.filter(Repeats::is_running) else {
+            return node.has_children();
+        };
+        if self.probing.borrow().contains(node) {
+            return true;
+        }
+        let Some(work) = offload(node) else {
+            return node.has_children();
+        };
+        self.probing.borrow_mut().push(node.clone());
+        let (probing, revision, probed) = (self.probing.clone(), self.revision, node.clone());
+        PROBES.run(&repeats, work, move |answer| {
+            probing.borrow_mut().retain(|node| node != &probed);
+            if probed.known_children().is_none() {
+                probed.0.has_children.set(Some(answer.unwrap_or(false)));
+                revision.set(revision.get_untracked() + 1);
+            }
+        });
+        true
     }
 
     /// Where a row's name starts, in DOS Navigator's columns.
@@ -909,6 +974,7 @@ impl Widget for TreeView {
     /// The rows first, then `ListViewer`'s two: the rows have to exist
     /// before a cursor can be clamped onto them.
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        *self.repeats.borrow_mut() = Some(tree.repeats());
         let cells = self.cells();
         tree.effect(id, move || cells.flatten())
             .named("TreeView.flatten");

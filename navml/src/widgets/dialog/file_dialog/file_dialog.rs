@@ -37,7 +37,9 @@
 //! would ask for a dot.  The directory listed first is the caller's, where
 //! DN's was its current one.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use navkit::events::{CustomEvent, KeyEvent, MouseClickEvent};
 use navkit::reactive::Reactive;
@@ -45,6 +47,7 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId};
 
+use crate::background::Background;
 use crate::component::Component;
 use crate::history;
 use crate::widgets::dialog::button::{Button, ClickEvent};
@@ -124,6 +127,23 @@ impl Default for FileDialogSetup {
     }
 }
 
+/// What a test puts in a read's way: Python's monkeypatched `scan`.  Read on
+/// the loop's thread when the read starts, run on the reader's before it.
+pub mod hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    pub type BeforeScan = Arc<dyn Fn(&Path) + Send + Sync>;
+
+    thread_local! {
+        pub static BEFORE_SCAN: RefCell<Option<BeforeScan>> = const { RefCell::new(None) };
+    }
+}
+
+/// Where a file dialog reads the directories it is taken to.
+static READER: Background = Background::new("navml-files", 2);
+
 /// `TFileDialog`: a file's name, typed or picked from the directory it is
 /// in.
 pub struct FileDialog {
@@ -141,6 +161,8 @@ pub struct FileDialog {
     /// may be out of the tree.
     files_cells: ListCells,
     dirs_cells: ListCells,
+    /// Counts the reads asked for, so one overtaken by another is dropped.
+    reading: Rc<Cell<u64>>,
 }
 
 impl std::ops::Deref for FileDialog {
@@ -194,7 +216,7 @@ impl FileDialog {
             .expect("an InputLine")
             .select_all();
         let dialog = tree.get::<FileDialog>(id).expect("a FileDialog");
-        dialog.read_directory(tree);
+        dialog.read_now(tree);
         id
     }
 
@@ -226,6 +248,7 @@ impl FileDialog {
             wildcard: Reactive::new(EVERYTHING.to_string()).named("FileDialog.wildcard"),
             files_cells,
             dirs_cells,
+            reading: Rc::default(),
         }
     }
 
@@ -247,7 +270,53 @@ impl FileDialog {
     // -- the lists ----------------------------------------------------------
 
     /// `ReadDirectory`: both lists again, and the path in the info pane.
-    pub fn read_directory(&self, tree: &Tree) {
+    ///
+    /// Read on a thread while the application runs, so a directory on a dead
+    /// mount does not stop the screen; `then` runs once the lists are filled,
+    /// unless another read was asked for meanwhile.  The first read, from
+    /// [`FileDialog::insert_with`], is of a directory a panel has just
+    /// listed, and is done on the spot, as Python's constructor's is.
+    pub fn read_directory(
+        &self,
+        tree: &mut Tree,
+        then: impl FnOnce(&mut Tree, &ListCells) + 'static,
+    ) {
+        self.reading.set(self.reading.get() + 1);
+        let (reading, current) = (self.reading.clone(), self.reading.get());
+        let (directory, wildcard, hidden) = (
+            self.directory.clone(),
+            self.wildcard.get_untracked(),
+            self.hidden,
+        );
+        let (files, dirs) = (self.files_cells, self.dirs_cells);
+        let path = tree
+            .get::<FileInfoPane>(self.info)
+            .expect("a FileInfoPane")
+            .path;
+        let shown = directory.join(&wildcard).display().to_string();
+        let before = hooks::BEFORE_SCAN.with(|hook| hook.borrow().clone());
+        READER.run_in(
+            tree,
+            move || {
+                if let Some(before) = before {
+                    before(&directory);
+                }
+                scan(&directory, &wildcard, hidden)
+            },
+            move |tree, (found_files, found_dirs)| {
+                if reading.get() != current {
+                    return;
+                }
+                files.show(found_files);
+                dirs.show(found_dirs);
+                path.set(shown);
+                then(tree, &files);
+            },
+        );
+    }
+
+    /// [`FileDialog::read_directory`] on the spot, with nothing after.
+    fn read_now(&self, tree: &Tree) {
         let wildcard = self.wildcard.get_untracked();
         let (files, dirs) = scan(&self.directory, &wildcard, self.hidden);
         self.files_cells.show(files);
@@ -256,6 +325,11 @@ impl FileDialog {
             .expect("a FileInfoPane")
             .path
             .set(self.directory.join(&wildcard).display().to_string());
+    }
+
+    /// What the *Files* list holds now.
+    pub fn listed_files(&self) -> Vec<FileItem> {
+        self.files_cells.file_items()
     }
 
     /// This dialog's own buttons.
@@ -313,22 +387,25 @@ impl FileDialog {
 
     /// List `directory` through `wildcard`; the keyboard to the files, or
     /// kept on the directories if it was there or there are no files.
-    fn change_to(&mut self, tree: &mut Tree, directory: PathBuf, wildcard: String) {
+    pub fn change_to(&mut self, tree: &mut Tree, directory: PathBuf, wildcard: String) {
         let in_dirs = tree.geometry(self.dirs).is_focused();
         self.directory = directory;
         self.wildcard.set(wildcard);
-        self.read_directory(tree);
-        let no_files = self.files_cells.items.with(Vec::is_empty);
-        if in_dirs || no_files {
-            if let Some(first) = self.dirs_cells.file_items().into_iter().next() {
-                tree.get::<FileInfoPane>(self.info)
-                    .expect("a FileInfoPane")
-                    .item
-                    .set(Some(first));
+        let (dirs, info, files_list) = (self.dirs_cells, self.info, self.files);
+        // In the call that fills the lists: the keyboard moves with what is
+        // shown, never from an effect after it.
+        self.read_directory(tree, move |tree, files| {
+            let no_files = files.items.with(Vec::is_empty);
+            if in_dirs || no_files {
+                if let Some(first) = dirs.file_items().into_iter().next()
+                    && let Some(pane) = tree.get::<FileInfoPane>(info)
+                {
+                    pane.item.set(Some(first));
+                }
+            } else {
+                tree.focus(files_list);
             }
-        } else {
-            tree.focus(self.files);
-        }
+        });
     }
 
     /// `ErrMsg`, and the name line to be typed again.

@@ -279,7 +279,22 @@ pub enum Action {
     /// would.  Only the reactive runtime's wake hook can get a parked loop to
     /// notice what it changes.
     Now(Box<dyn FnOnce()>),
+    /// Wait until the predicate holds, asked on the loop every few
+    /// milliseconds: Python's conftest `Until`, for work on a thread -- a file
+    /// read, a search -- whose end is not a fixed number of steps away.  The
+    /// run fails if the timeout passes first, rather than letting the next
+    /// action act too soon.
+    Until(Until),
 }
+
+/// The predicate and timeout of an [`Action::Until`].
+pub struct Until {
+    predicate: Arc<dyn Fn(&mut AppContext) -> bool + Send + Sync>,
+    timeout: Duration,
+}
+
+/// How long an [`Action::until`] waits by default: Python's two seconds.
+pub const UNTIL_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Action {
     pub fn call(call: impl FnOnce(&mut AppContext) + Send + 'static) -> Action {
@@ -288,6 +303,22 @@ impl Action {
 
     pub fn now(call: impl FnOnce() + 'static) -> Action {
         Action::Now(Box::new(call))
+    }
+
+    /// Wait until `predicate` holds, for at most [`UNTIL_TIMEOUT`].
+    pub fn until(predicate: impl Fn(&mut AppContext) -> bool + Send + Sync + 'static) -> Action {
+        Action::until_within(UNTIL_TIMEOUT, predicate)
+    }
+
+    /// [`Action::until`] with a timeout of its own.
+    pub fn until_within(
+        timeout: Duration,
+        predicate: impl Fn(&mut AppContext) -> bool + Send + Sync + 'static,
+    ) -> Action {
+        Action::Until(Until {
+            predicate: Arc::new(predicate),
+            timeout,
+        })
     }
 }
 
@@ -339,14 +370,36 @@ pub fn run_app_settling<H: Hooks>(
                 Action::Batch(events) => events.into_iter().for_each(|event| waker.post(event)),
                 Action::Call(call) => waker.call(call),
                 Action::Now(call) => call(),
+                Action::Until(until) => {
+                    let deadline = tokio::time::Instant::now() + until.timeout;
+                    loop {
+                        let predicate = until.predicate.clone();
+                        if waker.ask(move |context| predicate(context)).await != Some(false) {
+                            break;
+                        }
+                        if tokio::time::Instant::now() > deadline {
+                            waker.call(|context| context.exit());
+                            return Some(until.timeout);
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    continue;
+                }
             }
             tokio::time::sleep(settle).await;
         }
         waker.call(|context| context.exit());
+        None
     };
     runtime.block_on(async {
         let run = async {
-            let (result, ()) = tokio::join!(app.run_async(), drive);
+            let (result, waited_out) = tokio::join!(app.run_async(), drive);
+            if let Some(timeout) = waited_out {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Until: still waiting after {timeout:?}"),
+                ));
+            }
             result
         };
         tokio::time::timeout(Duration::from_secs(5), run)

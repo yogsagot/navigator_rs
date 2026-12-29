@@ -1,0 +1,65 @@
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::static_text::StaticText;
+use navml::widgets::progress_bar::ProgressBar;
+use navml::widgets::spinner::Spinner;
+
+#: A file being read or written: DOS Navigator's `WriteMsg`, the
+#: `TWriteWin` `ReadBlock` put up with *Reading file* and saving with
+#: *Writing file*.
+#:
+#: DN's was a plain box, its message centred and nothing else; Esc, read
+#: between blocks, was the only way out.  Three departures, all for files DN
+#: never met: a spinner beside the message, so a slow disk is not taken for a
+#: hung program; `StrGrd`'s gauge and the percentage under it, whenever the
+#: size is known; and *Cancel*, which says what Esc does.
+WriteWin(Dialog):
+    modal_width: 34
+    modal_height: 9
+    title: ""
+    buttons: "ok"
+    closable: false
+
+    property notice: ""
+    #: How far the work has got, and how far it goes; a total of 0 is not
+    #: known, and shows neither gauge nor percentage.
+    property position: 0i64
+    property total: 0i64
+    #: False for work that cannot stop half way -- a file written in place --
+    #: which takes *Cancel* away and lets Esc and Enter do nothing.
+    property cancellable: true
+
+    Spinner:
+        id: spinner
+        x: ((parent.width - parent.notice.chars().count() as i32) / 2 - 2).max(1)
+        y: 1
+        width: 1
+        height: 1
+
+    StaticText:
+        id: notice_row
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        text: parent.notice.clone()
+
+    ProgressBar:
+        id: bar
+        x: 2
+        y: 3
+        width: (parent.width - 4).max(0)
+        height: 1
+        visible: parent.total > 0
+        value: parent.position
+        total: parent.total
+
+    StaticText:
+        id: percent_row
+        x: 2
+        y: 4
+        width: (parent.width - 4).max(0)
+        height: 1
+        align: "center"
+        visible: parent.total > 0
+        text: format!("{}%", bar.percent)

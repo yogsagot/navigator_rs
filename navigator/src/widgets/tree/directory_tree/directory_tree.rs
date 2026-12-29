@@ -15,7 +15,7 @@
 //! from then on; what the panel does in return is `Manager`'s to say.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -23,8 +23,10 @@ use std::rc::Rc;
 
 use navkit::events::{CustomEvent, DoubleClickEvent, KeyEvent, MouseClickEvent};
 use navkit::reactive::Computed;
+use navkit::timers::Repeats;
 use navkit::widget::Geometry;
 use navkit::{Frame, Handled, Surface, Tree, Widget, WidgetId};
+use navml::background::Background;
 use navml::widgets::dialog::tree_view::{TreeCells, TreeNode, TreeView};
 
 use crate::widgets::char_count;
@@ -82,7 +84,13 @@ fn has_subdirectory(node: &TreeNode) -> io::Result<bool> {
     let Some(Directory { path, hidden }) = directory_of(node) else {
         return Ok(false);
     };
-    for item in fs::read_dir(&path)? {
+    holds_directory(&path, hidden)
+}
+
+/// Whether `path` holds a directory that is listed: what a thread runs for
+/// [`has_subdirectory`].
+fn holds_directory(path: &Path, hidden: bool) -> io::Result<bool> {
+    for item in fs::read_dir(path)? {
         let Ok(item) = item else { continue };
         if !listed(&item.file_name().to_string_lossy(), hidden) {
             continue;
@@ -163,6 +171,27 @@ pub fn show_path(cells: TreeCells, path: &Path) {
     cells.select(&node);
 }
 
+/// Where the file counts under the tree are taken: a directory of a hundred
+/// thousand files, or one on a dead mount, is counted without the screen
+/// waiting for it.
+static COUNTS: Background = Background::new("nav-count", 2);
+
+/// What a test puts in a thread's way, on its own thread: Python's
+/// monkeypatched `count_files` and `_has_subdirectory`.  Read on the loop's
+/// thread when the work starts, and run on the worker's before it.
+pub mod hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    pub type Before = Arc<dyn Fn(&Path) + Send + Sync>;
+
+    thread_local! {
+        pub static BEFORE_COUNT: RefCell<Option<Before>> = const { RefCell::new(None) };
+        pub static BEFORE_PROBE: RefCell<Option<Before>> = const { RefCell::new(None) };
+    }
+}
+
 /// How many files `path` holds directly, and their bytes together.
 ///
 /// What `TDirRec` carried as `NumFiles` and `Size`: files only, and only this
@@ -237,6 +266,8 @@ pub struct DirectoryTree {
     /// Whether dot-directories are listed, and what re-reads the tree when
     /// that changes: see [`HiddenSwitch`].
     switch: HiddenSwitch,
+    /// The tree's repeats, which collect the counts, kept from `mounted`.
+    repeats: RefCell<Option<Repeats>>,
 }
 
 /// A directory tree's `show_hidden`, as a handle an effect can hold: the
@@ -252,8 +283,11 @@ pub struct HiddenSwitch {
     /// [`DirectoryTree::set_show_hidden`].
     shown: Rc<Cell<bool>>,
     /// `count_files` per path, cleared by a re-read: counting runs when the
-    /// cursor stops on a directory, not on every repaint.
+    /// cursor stops on a directory, not on every repaint -- and on a thread,
+    /// the line left blank until the count is in.
     counts: Rc<RefCell<HashMap<PathBuf, (u64, u64)>>>,
+    /// The paths being counted on a thread now.
+    counting: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
 impl HiddenSwitch {
@@ -274,6 +308,7 @@ impl HiddenSwitch {
     pub fn reload(&self) {
         let here = self.selected_path.get_untracked();
         self.counts.borrow_mut().clear();
+        self.counting.borrow_mut().clear();
         self.cells.root.set(Some(directory_root(self.shown.get())));
         if let Some(here) = here {
             show_path(self.cells, &here);
@@ -298,8 +333,22 @@ impl DirectoryTree {
     }
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> DirectoryTree {
-        let view = TreeView::build(tree, id, geometry);
+        let mut view = TreeView::build(tree, id, geometry);
         view.root.set(Some(directory_root(true)));
+        // Whether a branch has anything in it is asked on a thread: one
+        // stuck automount under `/` would otherwise stop the whole tree
+        // painting.
+        view.offload = Some(Rc::new(|node: &TreeNode| {
+            let Directory { path, hidden } = directory_of(node)?;
+            let before = hooks::BEFORE_PROBE.with(|hook| hook.borrow().clone());
+            Some(Box::new(move || {
+                if let Some(before) = before {
+                    before(&path);
+                }
+                holds_directory(&path, hidden)
+            })
+                as Box<dyn FnOnce() -> io::Result<bool> + Send>)
+        }));
         // The listing rows, less the two the info band takes.
         let (header, inset) = (view.list.header, view.list.inset);
         view.list.rows.bind(move || {
@@ -315,11 +364,13 @@ impl DirectoryTree {
             selected_path,
             shown: Rc::new(Cell::new(true)),
             counts: Rc::new(RefCell::new(HashMap::new())),
+            counting: Rc::default(),
         };
         DirectoryTree {
             view,
             selected_path,
             switch,
+            repeats: RefCell::new(None),
         }
     }
 
@@ -348,6 +399,49 @@ impl DirectoryTree {
     /// List dot-directories or not, re-reading the tree if that changes it.
     pub fn set_show_hidden(&self, shown: bool) {
         self.switch.set(shown);
+    }
+
+    /// Have `path`'s files counted, on a thread while the application runs:
+    /// the count lands in the switch's `counts`, and the tree is painted
+    /// again then.
+    fn count(&self, path: &Path) {
+        let switch = &self.switch;
+        if switch.counts.borrow().contains_key(path) || switch.counting.borrow().contains(path) {
+            return;
+        }
+        let Some(repeats) = self.repeats.borrow().clone() else {
+            // Not mounted: counted on the spot, as before any loop runs.
+            switch
+                .counts
+                .borrow_mut()
+                .insert(path.to_path_buf(), count_files(path));
+            return;
+        };
+        switch.counting.borrow_mut().insert(path.to_path_buf());
+        let before = hooks::BEFORE_COUNT.with(|hook| hook.borrow().clone());
+        let (counts, counting) = (switch.counts.clone(), switch.counting.clone());
+        let (work, done) = (path.to_path_buf(), path.to_path_buf());
+        COUNTS.run(
+            &repeats,
+            move || {
+                if let Some(before) = before {
+                    before(&work);
+                }
+                count_files(&work)
+            },
+            move |count| {
+                // Unless a re-read cleared it meanwhile.
+                if counting.borrow_mut().remove(&done) {
+                    counts.borrow_mut().insert(done, count);
+                }
+            },
+        );
+    }
+
+    /// What `path` was counted to, if it has been.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn count_of(&self, path: &Path) -> Option<(u64, u64)> {
+        self.switch.counts.borrow().get(path).copied()
     }
 
     /// The switch, for an effect to hold.
@@ -381,6 +475,7 @@ impl Widget for DirectoryTree {
     }
 
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
+        *self.repeats.borrow_mut() = Some(tree.repeats());
         self.view.mounted(id, tree);
     }
 
@@ -393,12 +488,8 @@ impl Widget for DirectoryTree {
         if frame.height < 2 * inset + DirectoryTree::INFO_ROWS {
             return;
         }
-        let (files, size) = *self
-            .switch
-            .counts
-            .borrow_mut()
-            .entry(path.clone())
-            .or_insert_with(|| count_files(&path));
+        self.count(&path);
+        let counted = self.switch.counts.borrow().get(&path).copied();
         let style = self
             .view
             .list
@@ -419,7 +510,8 @@ impl Widget for DirectoryTree {
             };
         }
         // `TTreeInfoView.Draw` starts its text one column in: `B[1]`.
-        for (offset, line) in [text, files_line(files, size)].iter().enumerate() {
+        let count = counted.map_or_else(String::new, |(files, size)| files_line(files, size));
+        for (offset, line) in [text, count].iter().enumerate() {
             let y = top + offset as i32;
             surface.fill(inset, y, inner, 1, ' ', style);
             surface.draw_text(inset + 1, y, line, style, Some((inner - 1).max(0)));

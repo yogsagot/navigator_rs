@@ -373,6 +373,56 @@ impl std::ops::Deref for AttrDialog {
     }
 }
 
+/// Everything the dialog shows that has to be asked of the system: every
+/// file's `stat`, and the user and group names and lists -- which NSS may
+/// fetch from a directory server.  Python's `gather` answers a dict.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    pub survey: Survey,
+    pub user: String,
+    pub users: Vec<String>,
+    pub can_chown_user: bool,
+    pub group: String,
+    pub groups: Vec<String>,
+}
+
+/// [`Facts`] of `paths`, in one call a thread can make
+/// (`manager::change_attributes`), so the screen does not wait for them.
+pub fn gather(paths: &[PathBuf]) -> Facts {
+    let survey = fileattr::survey(paths);
+    Facts {
+        user: survey.uid.map(fileattr::user_name).unwrap_or_default(),
+        users: fileattr::users(),
+        can_chown_user: fileattr::can_chown_user(),
+        group: survey.gid.map(fileattr::group_name).unwrap_or_default(),
+        groups: fileattr::assignable_groups(),
+        survey,
+    }
+}
+
+/// What gathers [`Facts`] of `paths` on another thread: made on the loop's,
+/// where a test's stand-ins are (`fileattr::hooks::ASSIGNABLE_GROUPS`, and
+/// [`hooks::BEFORE_GATHER`] for a slow survey), and run on the worker.
+pub fn gatherer(paths: Vec<PathBuf>) -> impl FnOnce() -> Facts + Send + 'static {
+    #[cfg(test)]
+    let groups = fileattr::hooks::ASSIGNABLE_GROUPS.with(|slot| slot.borrow().clone());
+    #[cfg(test)]
+    let before = hooks::BEFORE_GATHER.with(|slot| slot.borrow().clone());
+    move || {
+        #[cfg(test)]
+        if let Some(before) = before {
+            before();
+        }
+        #[allow(unused_mut)]
+        let mut facts = gather(&paths);
+        #[cfg(test)]
+        if let Some(groups) = groups {
+            facts.groups = groups;
+        }
+        facts
+    }
+}
+
 impl AttrDialog {
     /// Nothing selected, in the working directory.  Every component offers
     /// one; nav opens the dialog with [`AttrDialog::insert_for`].
@@ -382,15 +432,29 @@ impl AttrDialog {
         AttrDialog::insert_for(tree, frame, &[], &here)
     }
 
-    /// `entries` are the panel's selection in `here`.
+    /// `entries` are the panel's selection in `here`, asked of the system
+    /// here and now.
     pub fn insert_for(
         tree: &mut Tree,
         frame: Frame,
         entries: &[DirEntry],
         here: &Path,
     ) -> WidgetId {
+        let paths: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
+        AttrDialog::insert_with(tree, frame, entries, here, gather(&paths))
+    }
+
+    /// [`AttrDialog::insert_for`] with the `facts` [`gather`] found of them,
+    /// on a thread.
+    pub fn insert_with(
+        tree: &mut Tree,
+        frame: Frame,
+        entries: &[DirEntry],
+        here: &Path,
+        facts: Facts,
+    ) -> WidgetId {
         tree.insert_building(frame, |tree, id, geometry| {
-            AttrDialog::build_for(tree, id, geometry, entries, here)
+            AttrDialog::build_for(tree, id, geometry, entries, here, facts)
         })
     }
 
@@ -399,7 +463,7 @@ impl AttrDialog {
     #[allow(dead_code)]
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> AttrDialog {
         let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-        AttrDialog::build_for(tree, id, geometry, &[], &here)
+        AttrDialog::build_for(tree, id, geometry, &[], &here, gather(&[]))
     }
 
     /// The dialog over `entries` in `here`, opened on what they are now.
@@ -409,12 +473,13 @@ impl AttrDialog {
         geometry: Geometry,
         entries: &[DirEntry],
         here: &Path,
+        facts: Facts,
     ) -> AttrDialog {
         let base = Dialog::build(tree, id, geometry);
         let mut markup = AttrDialogMarkup::build(tree, id, base);
         tree.geometry(markup.base.message).visible.set(false);
         let paths: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
-        let survey = fileattr::survey(&paths);
+        let survey = facts.survey;
 
         let text_of =
             |tree: &Tree, id: WidgetId| tree.get::<StaticText>(id).expect("a StaticText").text;
@@ -439,23 +504,22 @@ impl AttrDialog {
 
         let user_field = tree.get::<ChoiceField>(markup.user).expect("a ChoiceField");
         let (user, user_entry) = (user_field.value, user_field.entry);
-        user.set(survey.uid.map(fileattr::user_name).unwrap_or_default());
+        user.set(facts.user);
         user_field
             .choices
-            .set(with_current(fileattr::users(), &user.get_untracked()));
+            .set(with_current(facts.users, &user.get_untracked()));
         tree.geometry(markup.user)
             .disabled
-            .set(!fileattr::can_chown_user());
+            .set(!facts.can_chown_user);
 
         let group_field = tree
             .get::<ChoiceField>(markup.group)
             .expect("a ChoiceField");
         let (group, group_entry) = (group_field.value, group_field.entry);
-        group.set(survey.gid.map(fileattr::group_name).unwrap_or_default());
-        group_field.choices.set(with_current(
-            fileattr::assignable_groups(),
-            &group.get_untracked(),
-        ));
+        group.set(facts.group);
+        group_field
+            .choices
+            .set(with_current(facts.groups, &group.get_untracked()));
 
         let date_field = tree.get::<DateField>(markup.date).expect("a DateField");
         let (date, date_entry) = (date_field.value, date_field.entry);
@@ -704,5 +768,17 @@ impl Widget for AttrDialog {
 
     fn type_names(&self) -> Vec<&'static str> {
         AttrDialogMarkup::TYPE_NAMES.to_vec()
+    }
+}
+
+/// A test's slow system, where Python's monkeypatches `fileattr.survey`.
+#[cfg(test)]
+pub mod hooks {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    thread_local! {
+        pub static BEFORE_GATHER: RefCell<Option<Arc<dyn Fn() + Send + Sync>>> =
+            const { RefCell::new(None) };
     }
 }

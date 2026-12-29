@@ -28,6 +28,7 @@ pub mod layout;
 pub mod menu;
 pub mod progress_bar;
 pub mod spacer;
+pub mod spinner;
 pub mod timer;
 pub mod window;
 pub mod window_list;
@@ -74,6 +75,7 @@ pub use menu::popup_menu::PopupMenu;
 pub use menu::sub_menu::SubMenu;
 pub use progress_bar::ProgressBar;
 pub use spacer::Spacer;
+pub use spinner::Spinner;
 pub use timer::Timer;
 pub use window::Window;
 pub use window_list::WindowList;
@@ -98,4 +100,5 @@ pub fn register_properties() {
     layout::dock_layout::DOCK.register();
     dialog::scroll_bar::CHARS.register();
     progress_bar::CHARS.register();
+    spinner::FRAMES.register();
 }

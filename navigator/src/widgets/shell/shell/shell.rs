@@ -1098,19 +1098,13 @@ async fn file_history(waker: navkit::application::Waker, kind: HistoryKind, desk
         return;
     };
     let opened = PathBuf::from(&path);
-    let refused = waker
-        .ask(move |context| {
-            let tree = &mut context.tree;
-            let result = if viewing {
-                open_viewer(tree, desktop, &opened, None)
-            } else {
-                open_editor(tree, desktop, &opened, false)
-            };
-            result.err().map(|error| error_text(&error))
-        })
-        .await
-        .flatten();
-    if let Some(reason) = refused {
+    let result = if viewing {
+        open_viewer(&waker, desktop, &opened, None).await
+    } else {
+        open_editor(&waker, desktop, &opened, false).await
+    };
+    if let Err(error) = result {
+        let reason = error_text(&error);
         let title = if viewing {
             "Cannot view file"
         } else {
@@ -1312,18 +1306,7 @@ impl Shell {
     /// for a shell that is lifted out of the tree and so cannot be called by
     /// id.
     fn hide_console(&self, tree: &mut Tree) {
-        if !self.console_visible.get() {
-            return;
-        }
-        let desktop = self.desktop;
-        let Some(window) = tree
-            .get::<Desktop>(desktop)
-            .and_then(|on| on.active_window.get())
-        else {
-            return;
-        };
-        self.console_visible.set(false);
-        Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
+        hide_console_in(tree, self.desktop, self.console_visible);
     }
 
     /// Show the console if it is not showing already.
@@ -1638,28 +1621,36 @@ impl Widget for Shell {
             // Alt+Q, ≡ > *SmartPad (TM)*: `OpenSmartpad` (`crate::smartpad`).
             // A departure: a pad that will not open is said, where Python's
             // handler raises.
-            match crate::smartpad::open_smartpad(tree, self.desktop) {
-                Ok(_) => self.hide_console(tree),
-                Err(error) => {
+            // The pad is read on a thread; the console is put away once its
+            // window is up, as before.
+            if let Some(waker) = tree.waker() {
+                let (desktop, console_visible) = (self.desktop, self.console_visible);
+                let _ = tree.spawn(async move {
+                    let error = match crate::smartpad::open_smartpad(&waker, desktop).await {
+                        Ok(Some(_)) => {
+                            waker.call(move |context| {
+                                hide_console_in(&mut context.tree, desktop, console_visible);
+                            });
+                            return;
+                        }
+                        Ok(None) => return,
+                        Err(error) => error,
+                    };
                     let message = format!(
                         "Cannot open {}: {}",
                         crate::settings::smartpad_path().display(),
                         crate::widgets::manager::panel::panel::error_text(&error)
                     );
-                    if let Some(waker) = tree.waker() {
-                        let _ = tree.spawn(async move {
-                            let _ = Dialog::execute(&waker, move |tree| {
-                                let id = Dialog::insert(tree, Frame::default());
-                                let dialog = tree.get::<Dialog>(id).expect("a Dialog");
-                                dialog.modal().title.set("Error".to_string());
-                                dialog.prompt.set(message);
-                                dialog.buttons.set("ok".to_string());
-                                id
-                            })
-                            .await;
-                        });
-                    }
-                }
+                    let _ = Dialog::execute(&waker, move |tree| {
+                        let id = Dialog::insert(tree, Frame::default());
+                        let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+                        dialog.modal().title.set("Error".to_string());
+                        dialog.prompt.set(message);
+                        dialog.buttons.set("ok".to_string());
+                        id
+                    })
+                    .await;
+                });
             }
             return handled(true);
         }
@@ -1868,4 +1859,20 @@ async fn ascii_table(waker: navkit::application::Waker, line: WidgetId) {
             found.type_text(&glyph(code).to_string());
         }
     });
+}
+
+/// The windows over the console, the active one activated: `hide_console`
+/// over the shell's cells, for a task that cannot lift the shell.
+fn hide_console_in(tree: &mut Tree, desktop: WidgetId, console_visible: Reactive<bool>) {
+    if !console_visible.get() {
+        return;
+    }
+    let Some(window) = tree
+        .get::<Desktop>(desktop)
+        .and_then(|on| on.active_window.get())
+    else {
+        return;
+    };
+    console_visible.set(false);
+    Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
 }

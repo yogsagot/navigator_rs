@@ -6,17 +6,27 @@
 //! compared the names).  A directory, `..` or a file that will not open shows
 //! nothing, which is what `ReadFile` failing left on DN's screen.
 //!
+//! **The file is opened on a thread**, since the cursor moves on every key
+//! and a file on a dead mount, or one of `/proc`'s that is read whole, would
+//! stop the panel with it.  Only the file the cursor is on when an opening
+//! lands is shown.
+//!
 //! **The keys that move are the viewer's**; F3, F4 and the rest stay the
 //! file panel's, whose status line DN kept showing while the quick view was
 //! up.
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use navkit::timers::Repeats;
 use navkit::widget::Geometry;
 use navkit::{Frame, Surface, Tree, Widget, WidgetId};
+use navml::background::Background;
 use navml::component::Component;
 use navml::widgets::dialog::scroll_bar::ScrollEvent;
 
+use crate::viewer::opener;
 use crate::widgets::char_count;
 use crate::widgets::viewer::file_viewer::FileViewer;
 use crate::widgets::viewer::file_viewer::file_viewer::bar_offset;
@@ -35,6 +45,8 @@ pub use quick_viewer_nml::{QuickViewerEvents, QuickViewerMarkup};
 pub struct QuickViewer {
     pub markup: QuickViewerMarkup,
     geometry: Geometry,
+    /// The file asked for last; an opening of any other lands on nothing.
+    wanted: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl std::ops::Deref for QuickViewer {
@@ -57,7 +69,24 @@ impl QuickViewer {
         tree.geometry(markup.bar)
             .visible
             .bind(move || viewer.is_focused());
-        QuickViewer { markup, geometry }
+        QuickViewer {
+            markup,
+            geometry,
+            wanted: Rc::default(),
+        }
+    }
+
+    /// What shows a file in this quick view, for an effect to hold: the
+    /// viewer and the file it was asked for last, shared with this widget.
+    pub fn opener(&self, tree: &Tree) -> QuickOpener {
+        QuickOpener {
+            viewer: tree
+                .get::<FileViewer>(self.viewer)
+                .expect("a FileViewer")
+                .clone(),
+            wanted: self.wanted.clone(),
+            repeats: tree.repeats(),
+        }
     }
 
     /// The file's name across the top frame.
@@ -77,24 +106,52 @@ impl QuickViewer {
     }
 }
 
-/// Show `path` in the quick view's `viewer`, unless it is already showing;
-/// nothing for anything but a file.  Python's `QuickViewer.show`, over the
-/// viewer: the manager's effect calls it holding a clone of the viewer,
-/// since it cannot hold the tree.
-pub fn show_in(viewer: &FileViewer, path: Option<&Path>) {
-    if let Some(path) = path
-        && viewer.path.get_untracked().as_deref() == Some(path)
-        && viewer.has_source()
-    {
-        return;
-    }
-    match path {
-        Some(path) if path.is_file() => {
-            if viewer.open(path).is_err() {
-                viewer.close_file();
-            }
+/// Where the quick view opens its files.
+static OPENER: Background = Background::new("nav-quick", 2);
+
+/// The quick view's viewer and the file it was asked for last, as handles an
+/// effect can hold: the manager's effect shows files through one, since it
+/// cannot hold the tree.
+#[derive(Clone)]
+pub struct QuickOpener {
+    pub viewer: FileViewer,
+    wanted: Rc<RefCell<Option<PathBuf>>>,
+    repeats: Repeats,
+}
+
+impl QuickOpener {
+    /// Show `path`, unless it is already showing; nothing for anything but a
+    /// file.  Python's `QuickViewer.show`: the file is opened on a thread,
+    /// and shown only if it is still the one asked for when it lands.
+    pub fn show(&self, path: Option<&Path>) {
+        let viewer = &self.viewer;
+        if let Some(path) = path
+            && viewer.path.get_untracked().as_deref() == Some(path)
+            && viewer.has_source()
+        {
+            *self.wanted.borrow_mut() = Some(path.to_path_buf());
+            return;
         }
-        _ => viewer.close_file(),
+        *self.wanted.borrow_mut() = path.map(Path::to_path_buf);
+        let Some(path) = path else {
+            viewer.close_file();
+            return;
+        };
+        let (viewer, wanted, path) = (viewer.clone(), self.wanted.clone(), path.to_path_buf());
+        OPENER.run(&self.repeats, opener(&path), move |opened| {
+            let is_wanted = wanted.borrow().as_deref() == Some(path.as_path());
+            match opened {
+                // Not a file -- a directory, a device -- or not readable.
+                Err(_) => {
+                    if is_wanted {
+                        viewer.close_file();
+                    }
+                }
+                // The cursor has moved on.
+                Ok(source) if !is_wanted => source.close(),
+                Ok(source) => viewer.show(source),
+            }
+        });
     }
 }
 

@@ -49,9 +49,10 @@ pub struct Group {
     pub changes: Vec<Change>,
 }
 
-/// Which state of the text was saved last.
+/// Which state of the text was saved last -- or, from
+/// [`EditBuffer::save_point`], which one a save that started is writing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SavePoint {
+pub enum SavePoint {
     /// With no group on the stack: the text as loaded, or emptied by undo.
     Empty,
     /// With this group on top.
@@ -255,11 +256,34 @@ impl EditBuffer {
         top != self.saved
     }
 
+    /// The text as it is now, which the save is writing.
     pub fn mark_saved(&mut self) {
+        let point = self.save_point();
+        self.saved = point;
+    }
+
+    /// What [`EditBuffer::mark_saved_at`] is to be told once a save started
+    /// now lands: the text as it is now.  A save runs on a thread, and what
+    /// is typed meanwhile was not written.
+    pub fn save_point(&mut self) -> SavePoint {
         self.seal();
-        self.saved = match self.top_serial() {
+        match self.top_serial() {
             Some(serial) => SavePoint::Group(serial),
             None => SavePoint::Empty,
+        }
+    }
+
+    /// The text as it was at `point` is what is on disk.  A point undone while
+    /// its save ran is no state the text can come back to by editing forward,
+    /// so nothing then counts as saved.
+    pub fn mark_saved_at(&mut self, point: SavePoint) {
+        self.saved = match point {
+            SavePoint::Group(serial)
+                if !self.undo_stack.iter().any(|group| group.serial == serial) =>
+            {
+                SavePoint::Lost
+            }
+            point => point,
         };
     }
 }

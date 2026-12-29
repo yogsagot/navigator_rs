@@ -15,6 +15,19 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+use crate::job::{FileError, FileJob};
+
+/// How much of a file is read at a time: large, so a read is a handful of
+/// system calls, and the work per byte stays in tight loops.
+pub const READ_CHUNK: usize = 4 << 20;
+
+/// What a line costs in memory beyond its characters: its `Vec`'s header
+/// and its slot in `endings`.  Python counts CPython's string headers.
+pub const LINE_COST: u64 = 25;
+
+/// What a character costs: a [`Code`] is four bytes.
+pub const CODE_COST: u64 = 4;
+
 /// One unit of text: a code point, or a byte that was not UTF-8.
 ///
 /// Python decodes a file with `surrogateescape`, which keeps an undecodable
@@ -275,6 +288,213 @@ pub fn with_breaks(text: &[Code], newline: Ending) -> Text {
     out
 }
 
+/// The terminator used most; a tie goes to the one met first, as
+/// `Counter.most_common` keeps insertion order.
+fn most_used(counts: &[(Ending, usize)]) -> Ending {
+    let mut newline = DEFAULT_NEWLINE;
+    let mut most = 0;
+    for &(ending, count) in counts {
+        if count > most {
+            (newline, most) = (ending, count);
+        }
+    }
+    newline
+}
+
+/// Count `endings` into `counts`, in the order first met.
+fn count_endings(counts: &mut Vec<(Ending, usize)>, endings: &[Ending]) {
+    for &ending in endings.iter().filter(|&&ending| ending != Ending::Nothing) {
+        match counts.iter_mut().find(|(seen, _)| *seen == ending) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((ending, 1)),
+        }
+    }
+}
+
+/// A text read a chunk at a time into lines and their terminators.
+///
+/// Gives exactly what [`Document::from_bytes`] gives for the whole, however
+/// the bytes are cut.  Each chunk is taken up to its last line break -- a CR
+/// or LF byte is never part of a UTF-8 sequence, so a run of whole lines
+/// decodes as its lines would one by one -- and what follows the break waits
+/// for the next chunk.  **A CR at a chunk's very end waits too**, since the
+/// LF that would make it one CRLF may be the next chunk's first byte: DN's
+/// `ReadBlock` stepped its file back one byte for the same CR.
+#[derive(Default)]
+pub struct LineReader {
+    lines: Vec<Text>,
+    endings: Vec<Ending>,
+    counts: Vec<(Ending, usize)>,
+    /// Bytes after the last break taken, not yet decoded.
+    pending: Vec<u8>,
+    /// The decoded characters.
+    codes: u64,
+}
+
+impl LineReader {
+    pub fn new() -> LineReader {
+        LineReader::default()
+    }
+
+    pub fn feed(&mut self, chunk: &[u8]) {
+        let end = chunk.len() - usize::from(chunk.ends_with(b"\r"));
+        let Some(cut) = chunk[..end]
+            .iter()
+            .rposition(|&byte| byte == b'\n' || byte == b'\r')
+        else {
+            self.pending.extend_from_slice(chunk);
+            return;
+        };
+        let mut head = std::mem::take(&mut self.pending);
+        head.extend_from_slice(&chunk[..=cut]);
+        self.pending = chunk[cut + 1..].to_vec();
+        let (mut pieces, mut endings) = split_units(&head, b'\r', b'\n');
+        // The empty piece after the break the head ends with.
+        pieces.pop();
+        endings.pop();
+        self.take(pieces, endings);
+    }
+
+    /// The document, with whatever followed the last break as its last line.
+    pub fn finish(mut self) -> Document {
+        let pending = std::mem::take(&mut self.pending);
+        let (pieces, endings) = split_units(&pending, b'\r', b'\n');
+        self.take(pieces, endings);
+        Document {
+            newline: most_used(&self.counts),
+            lines: self.lines,
+            endings: self.endings,
+        }
+    }
+
+    fn take(&mut self, pieces: Vec<&[u8]>, endings: Vec<Ending>) {
+        for piece in pieces {
+            let line = decode(piece);
+            self.codes += line.len() as u64;
+            self.lines.push(line);
+        }
+        count_endings(&mut self.counts, &endings);
+        self.endings.extend(endings);
+    }
+
+    /// Roughly what the text read so far takes in memory, in bytes.
+    pub fn estimate(&self) -> u64 {
+        self.codes * CODE_COST + self.pending.len() as u64 + LINE_COST * self.lines.len() as u64
+    }
+}
+
+/// `lines` and their `endings` as bytes, `step` lines to a chunk: a save's.
+/// A `job` sees `position` as the lines done so far.
+pub fn encode_lines<'a>(
+    lines: &'a [Text],
+    endings: &'a [Ending],
+    job: Option<&'a FileJob>,
+    step: usize,
+) -> impl Iterator<Item = Vec<u8>> + 'a {
+    let step = step.max(1);
+    (0..lines.len()).step_by(step).map(move |start| {
+        let stop = (start + step).min(lines.len());
+        let mut out = Vec::new();
+        for (line, ending) in lines[start..stop].iter().zip(&endings[start..stop]) {
+            encode_into(line, &mut out);
+            out.extend_from_slice(ending.bytes());
+        }
+        if let Some(job) = job {
+            job.set_position(stop as i64);
+        }
+        out
+    })
+}
+
+/// How many lines a save encodes at a time: Python's `step`.
+pub const ENCODE_STEP: usize = 65536;
+
+/// `path`'s text as one run, line breaks and all: ^K R's block.  Read as
+/// [`read_document`] reads, a chunk at a time.
+pub fn read_text(
+    path: &Path,
+    job: Option<&FileJob>,
+    chunk: usize,
+    budget: Option<u64>,
+) -> Result<Text, FileError> {
+    let document = read_document(path, job, chunk, budget)?;
+    let mut out = Vec::new();
+    for (line, ending) in document.lines.into_iter().zip(document.endings) {
+        out.extend(line);
+        out.extend(ending.text());
+    }
+    Ok(out)
+}
+
+/// Refuse anything that is not a regular file, before it is opened -- so a
+/// FIFO cannot hang the reader on `open`.  Answers its size.
+fn regular_size(path: &Path) -> io::Result<u64> {
+    let info = std::fs::metadata(path)?;
+    if !info.is_file() {
+        let kind = if info.is_dir() {
+            io::ErrorKind::IsADirectory
+        } else {
+            io::ErrorKind::InvalidInput
+        };
+        return Err(io::Error::new(kind, "Not a regular file"));
+    }
+    Ok(info.len())
+}
+
+/// Read `path` a chunk at a time, for a thread to do while the loop paints.
+///
+/// Refuses anything that is not a regular file.  A `job` sees `total` and
+/// `position` as bytes, and a stop between two chunks ends the read as
+/// [`FileError::Stopped`].  With a `budget` in bytes it answers
+/// [`FileError::NotEnoughMemory`] rather than go past it, as DN's
+/// `ReadBlock` checked `MemAvail`: at once, for a file larger than the
+/// budget; after each chunk, for a text whose lines so far say the whole will
+/// not fit; and for what was read, for a file whose size said nothing
+/// (`/proc`) or whose tail is denser.
+pub fn read_document(
+    path: &Path,
+    job: Option<&FileJob>,
+    chunk: usize,
+    budget: Option<u64>,
+) -> Result<Document, FileError> {
+    let size = regular_size(path)?;
+    if budget.is_some_and(|budget| size > budget) {
+        return Err(FileError::NotEnoughMemory);
+    }
+    if let Some(job) = job {
+        job.set_total(size as i64);
+        job.set_position(0);
+    }
+    let mut reader = LineReader::new();
+    let mut done = 0u64;
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0; chunk.max(1)];
+    loop {
+        if job.is_some_and(|job| job.is_stopped()) {
+            return Err(FileError::Stopped);
+        }
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        reader.feed(&buffer[..read]);
+        done += read as u64;
+        if let Some(job) = job {
+            job.set_position(done as i64);
+        }
+        if let Some(budget) = budget {
+            let estimate = reader.estimate();
+            let projected = u128::from(estimate) * u128::from(size) / u128::from(done);
+            if estimate > budget || (done < size && projected > u128::from(budget)) {
+                return Err(FileError::NotEnoughMemory);
+            }
+        }
+    }
+    Ok(reader.finish())
+}
+
 /// Lines of text, their terminators, and the terminator new lines take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
@@ -294,29 +514,16 @@ impl Default for Document {
 }
 
 impl Document {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_bytes(data: &[u8]) -> Document {
         let (pieces, endings) = split_units(data, b'\r', b'\n');
         let lines = pieces.into_iter().map(decode).collect();
-        // The ending used most, the first seen winning a tie, as
-        // `Counter.most_common` keeps insertion order.
-        let mut counts: Vec<(Ending, usize)> = Vec::new();
-        for &ending in endings.iter().filter(|&&ending| ending != Ending::Nothing) {
-            match counts.iter_mut().find(|(seen, _)| *seen == ending) {
-                Some((_, count)) => *count += 1,
-                None => counts.push((ending, 1)),
-            }
-        }
-        let mut newline = DEFAULT_NEWLINE;
-        let mut most = 0;
-        for (ending, count) in counts {
-            if count > most {
-                (newline, most) = (ending, count);
-            }
-        }
+        let mut counts = Vec::new();
+        count_endings(&mut counts, &endings);
         Document {
             lines,
             endings,
-            newline,
+            newline: most_used(&counts),
         }
     }
 
@@ -325,19 +532,14 @@ impl Document {
     /// A file that does not exist is not refused here in any special way:
     /// the caller decides whether an editor may start one, by its
     /// [`io::ErrorKind::NotFound`].
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load(path: &Path) -> io::Result<Document> {
-        let info = std::fs::metadata(path)?;
-        if !info.is_file() {
-            let kind = if info.is_dir() {
-                io::ErrorKind::IsADirectory
-            } else {
-                io::ErrorKind::InvalidInput
-            };
-            return Err(io::Error::new(kind, "Not a regular file"));
+        match read_document(path, None, READ_CHUNK, None) {
+            Ok(document) => Ok(document),
+            Err(FileError::Io(error)) => Err(error),
+            // Neither comes without a job and a budget.
+            Err(_) => Err(io::Error::other("not read")),
         }
-        let mut data = Vec::new();
-        File::open(path)?.read_to_end(&mut data)?;
-        Ok(Document::from_bytes(&data))
     }
 
     /// The bytes this document is: exactly what it was read from, if

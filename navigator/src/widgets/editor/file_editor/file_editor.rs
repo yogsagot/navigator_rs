@@ -42,7 +42,7 @@ use navkit::screen::Surface;
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId, handled};
 
-use crate::editor::buffer::{EditBuffer, Listener, Merge};
+use crate::editor::buffer::{EditBuffer, Listener, Merge, SavePoint};
 use crate::editor::columns;
 use crate::editor::document::{
     Code, DEFAULT_NEWLINE, Document, EditKind, Ending, Pos, Text, newline_named, shifted,
@@ -688,12 +688,21 @@ impl FileEditor {
     /// will create -- Shift+F4's *Edit new file*. A text with no line break
     /// to follow, new or not, breaks lines as the Editor setup's *Line
     /// divisor* says.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn open(&self, path: &Path, new: bool) -> io::Result<()> {
-        let mut document = match Document::load(path) {
+        let document = match Document::load(path) {
             Ok(document) => document,
             Err(error) if new && error.kind() == io::ErrorKind::NotFound => Document::default(),
             Err(error) => return Err(error),
         };
+        self.use_document(path, document);
+        Ok(())
+    }
+
+    /// Edit `document`, already read from `path`, from its start: what
+    /// [`FileEditor::open`] does once the file is read -- for a caller that
+    /// read it on a thread (`widgets::editor::loading`).
+    pub fn use_document(&self, path: &Path, mut document: Document) {
         if document
             .endings
             .iter()
@@ -714,7 +723,6 @@ impl FileEditor {
             cell.set(0);
         }
         self.bump();
-        Ok(())
     }
 
     // -- ^Q[: the bracket pair ----------------------------------------------
@@ -836,7 +844,11 @@ impl FileEditor {
         self.markers.set(markers);
     }
 
-    /// Write the text to [`FileEditor::path`].
+    /// Write the text to [`FileEditor::path`], here and now.  The window
+    /// writes on a thread instead (`EditWindow`'s `write`), through
+    /// [`FileEditor::snapshot`] and [`FileEditor::saved`].  Kept, as
+    /// Python's is, for a caller with nothing to wait for.
+    #[allow(dead_code)]
     pub fn save(&self) -> io::Result<()> {
         let Some(path) = self.path.get_untracked() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
@@ -846,6 +858,22 @@ impl FileEditor {
         self.buffer.borrow_mut().mark_saved();
         self.bump();
         Ok(())
+    }
+
+    /// The text as it is now, for a thread to write: lines, endings, and the
+    /// point [`FileEditor::saved`] is to be given once it is written.
+    /// Copies, which nothing typed next changes.
+    pub fn snapshot(&self) -> (Vec<Text>, Vec<Ending>, SavePoint) {
+        let mut buffer = self.buffer.borrow_mut();
+        let point = buffer.save_point();
+        let document = &buffer.document;
+        (document.lines.clone(), document.endings.clone(), point)
+    }
+
+    /// The text as [`FileEditor::snapshot`] took it is on disk now.
+    pub fn saved(&self, point: SavePoint) {
+        self.buffer.borrow_mut().mark_saved_at(point);
+        self.bump();
     }
 
     /// The line break the document types for Enter.

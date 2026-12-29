@@ -19,6 +19,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use navkit::events::{CustomEvent, EventType, KeyEvent, MouseAction, MouseButton, MouseClickEvent};
 use navkit::glyphs;
@@ -27,8 +29,10 @@ use navkit::reactive::{Computed, Reactive};
 use navkit::screen::char_width;
 use navkit::style::Style;
 use navkit::stylesheet::{StyleProperty, Value};
+use navkit::timers::{Repeat, Repeats};
 use navkit::widget::Geometry;
 use navkit::{DoubleClickEvent, Frame, Handled, Surface, Tree, Widget, WidgetId, handled};
+use navml::background::Background;
 use navml::quick_search;
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
@@ -112,9 +116,19 @@ fn cached_name(kind: char, id: u32) -> String {
 
 /// Stand-ins for what a test cannot change in the process.
 pub(crate) mod hooks {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Run on the scanning thread before a directory is read: a test's
+    /// slow disk, where Python's tests monkeypatch `scan_directory`.
+    pub type BeforeScan = Arc<dyn Fn(&Path) + Send + Sync>;
 
     thread_local! {
+        pub static BEFORE_SCAN: RefCell<Option<BeforeScan>> = const { RefCell::new(None) };
+        /// [`super::SCAN_GRACE`], unless a test says otherwise.
+        pub static SCAN_GRACE: Cell<Option<Duration>> = const { Cell::new(None) };
         /// What [`super::DirEntry::display_owner`] answers for every entry,
         /// if set: the owner column is as wide as the longest owner, so
         /// whoever runs the suite would otherwise decide whether it fits.
@@ -472,9 +486,33 @@ fn has_parent(path: &Path) -> bool {
             .all(|component| component == std::path::Component::CurDir)
 }
 
+/// How long a rescan may hold the frame up before it is left to finish on
+/// its own: long enough for any local directory, short enough not to be
+/// felt.
+pub const SCAN_GRACE: Duration = Duration::from_millis(50);
+
+/// How often a rescan left to finish on its own is looked at.
+const SCAN_POLL: Duration = Duration::from_millis(10);
+
+/// The threads directories are read on.  More than one, so a read stuck on
+/// a dead mount does not hold up the other panel's.
+static SCANNER: Background = Background::new("nav-scan", 4);
+
+/// One read of a directory, and where its cursor is to go once it lands.
+#[derive(Clone)]
+struct ScanRequest {
+    path: PathBuf,
+    return_to: Option<String>,
+    keep: Option<Kept>,
+}
+
+/// What a read found: the listing, and why not if it could not be read.
+type Scanned = (Vec<DirEntry>, Option<String>);
+
 /// Read `path` as a panel lists it: ".." first, then directories, then
 /// files; an error replaces the listing but keeps "..".  A name starting
-/// with `.` only if `show_hidden`.
+/// with `.` only if `show_hidden`.  Python's `scan_directory`: it touches
+/// nothing but the file system, so a thread may run it.
 fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<String>) {
     let mut entries = Vec::new();
     let mut error = None;
@@ -696,6 +734,16 @@ pub struct Panel {
     /// Set by [`Panel::reload`]: for a re-read of *that* directory to put
     /// back.  Ignored if the panel has gone somewhere else meanwhile.
     keep: Rc<RefCell<Option<Kept>>>,
+    /// Set while a directory the panel has moved to is still being read on
+    /// its thread, which takes a slow disk or a dead network mount longer
+    /// than a frame: the rows say *Reading directory...* meanwhile.
+    pub scanning: Reactive<bool>,
+    /// Counts the reads started, so one that lands after a later one was
+    /// asked for is dropped; the read still on its thread, if any; and the
+    /// repeat waiting for it.
+    generation: Rc<Cell<u64>>,
+    pending: Rc<RefCell<Option<ScanRequest>>>,
+    waiting: Rc<RefCell<Option<Repeat>>>,
 }
 
 impl std::ops::Deref for Panel {
@@ -833,25 +881,136 @@ impl Panel {
             listed: Rc::new(RefCell::new(None)),
             return_to: Rc::new(RefCell::new(None)),
             keep: Rc::new(RefCell::new(None)),
+            scanning: Reactive::new(false).named("Panel.scanning"),
+            generation: Rc::default(),
+            pending: Rc::default(),
+            waiting: Rc::default(),
         }
     }
 
     // -- the listing --------------------------------------------------------
 
     /// Re-read the directory, whenever the path or the token changes.
-    fn rescan(&self) -> impl Fn() + 'static {
+    ///
+    /// **Read on a thread** ([`read_directory`]), so a directory on a slow
+    /// disk or a hung network mount does not stop the screen.  One read
+    /// within [`SCAN_GRACE`] -- which is nearly every one -- is shown in this
+    /// same frame, as it always was; a slower one is shown when it is done,
+    /// unless the panel has moved on by then.  With no application running (a
+    /// test driving the model), the read is waited for.
+    ///
+    /// Python's effect spawns a task to await the read; an effect cannot
+    /// reach the tree to spawn, so it registers a repeat on `repeats` that
+    /// looks for the answer and ends itself, as the manager's locate does.
+    fn rescan(&self, repeats: Repeats) -> impl Fn() + 'static {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
-        let (show_hidden, quick_search, name_scroll) =
-            (self.show_hidden, self.quick_search, self.name_scroll);
-        let (keep, listed, marked) = (self.keep.clone(), self.listed.clone(), self.marked);
-        let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
+        let (show_hidden, keep, listed) =
+            (self.show_hidden, self.keep.clone(), self.listed.clone());
+        let (items, error, scanning) = (self.items, self.error, self.scanning);
+        let (generation, pending, waiting) = (
+            self.generation.clone(),
+            self.pending.clone(),
+            self.waiting.clone(),
+        );
+        let apply = Rc::new(self.applier());
         move || {
             reload_token.get(); // read for the dependency; this is what Ctrl+R moves
             let shown = show_hidden.get();
-            let (listing, problem) = path.with(|path| read_directory(path, shown));
+            let here = path.get();
+            // Taken now, for this read: a later move or reload sets its own.
+            let mut request = ScanRequest {
+                path: here.clone(),
+                return_to: note.borrow_mut().take(),
+                keep: keep.borrow_mut().take(),
+            };
+            if let Some(superseded) = pending.borrow().as_ref()
+                && superseded.path == here
+                && request.return_to.is_none()
+                && request.keep.is_none()
+            {
+                // A read superseded before it landed hands on where the
+                // cursor was to go, unless the new one says otherwise.
+                request.return_to = superseded.return_to.clone();
+                request.keep = superseded.keep.clone();
+            }
+            generation.set(generation.get() + 1);
+            let current = generation.get();
+            if let Some(old) = waiting.borrow_mut().take() {
+                old.cancel();
+            }
+            let (sender, receiver) = mpsc::channel::<Scanned>();
+            let before = hooks::BEFORE_SCAN.with(|hook| hook.borrow().clone());
+            let scanned = here.clone();
+            SCANNER.spawn(move || {
+                if let Some(before) = before {
+                    before(&scanned);
+                }
+                let _ = sender.send(read_directory(&scanned, shown));
+            });
+            if !repeats.is_running() {
+                if let Ok((listing, problem)) = receiver.recv() {
+                    apply(request, listing, problem);
+                }
+                return;
+            }
+            let grace = hooks::SCAN_GRACE.with(Cell::get).unwrap_or(SCAN_GRACE);
+            match receiver.recv_timeout(grace) {
+                Ok((listing, problem)) => apply(request, listing, problem),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if listed.borrow().as_ref() != Some(&here) {
+                        // Somewhere new: its rows are not the last directory's.
+                        items.set(Vec::new());
+                        error.set(None);
+                        scanning.set(true);
+                    }
+                    *pending.borrow_mut() = Some(request.clone());
+                    let (apply, generation, waiting_slot) =
+                        (apply.clone(), generation.clone(), waiting.clone());
+                    let request = RefCell::new(Some(request));
+                    let repeat = repeats.call_every(SCAN_POLL, move |_tree| {
+                        let landed = match receiver.try_recv() {
+                            Ok(scanned) => Some(Some(scanned)),
+                            Err(mpsc::TryRecvError::Empty) => None,
+                            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+                        };
+                        if let Some(scanned) = landed {
+                            if let Some(repeat) = waiting_slot.borrow_mut().take() {
+                                repeat.cancel();
+                            }
+                            // Unless the panel has been somewhere else, or
+                            // re-read, since.
+                            if let (Some((listing, problem)), Some(request)) =
+                                (scanned, request.borrow_mut().take())
+                                && generation.get() == current
+                            {
+                                apply(request, listing, problem);
+                            }
+                        }
+                        Box::pin(async {})
+                    });
+                    *waiting.borrow_mut() = Some(repeat);
+                }
+            }
+        }
+    }
+
+    /// What shows a read of a request's path: Python's `_apply`.
+    fn applier(&self) -> impl Fn(ScanRequest, Vec<DirEntry>, Option<String>) + 'static {
+        let (quick_search, name_scroll) = (self.quick_search, self.name_scroll);
+        let (listed, marked, pending, scanning) = (
+            self.listed.clone(),
+            self.marked,
+            self.pending.clone(),
+            self.scanning,
+        );
+        let (items, error, cursor, scroll) = (self.items, self.error, self.cursor, self.scroll);
+        move |request, listing, problem| {
+            *pending.borrow_mut() = None;
+            scanning.set(false);
+            let here = request.path;
             // Peeked, not read: the rescan must not depend on the tags, or
             // every Insert would re-read the directory.
-            let here = path.get_untracked();
             let mut tags = marked.get_untracked();
             if listed.borrow().as_ref() != Some(&here) {
                 tags.clear();
@@ -861,12 +1020,11 @@ impl Panel {
                 tags.retain(|name| listing.iter().any(|entry| &entry.name == name));
             }
             marked.set(tags);
-            *listed.borrow_mut() = Some(here);
-            let target = note.borrow_mut().take();
-            let kept = keep.borrow_mut().take();
-            if let Some((directory, name, at, scrolled)) = kept
+            *listed.borrow_mut() = Some(here.clone());
+            let target = request.return_to;
+            if let Some((directory, name, at, scrolled)) = request.keep
                 && target.is_none()
-                && path.get_untracked() == directory
+                && here == directory
             {
                 // A re-read of the same directory: the cursor stays on its
                 // entry, or where the entry was if it went, and the view does
@@ -1567,6 +1725,17 @@ impl ListPainter for Panel {
     }
 
     fn render_items(&self, list: &ListViewer, frame: &Frame, surface: &mut dyn Surface) {
+        if self.scanning.get() {
+            let inset = list.inset.get();
+            surface.draw_text(
+                inset + 1,
+                inset + list.header.get(),
+                "Reading directory...",
+                frame.style,
+                Some((frame.width - 4).max(0)),
+            );
+            return;
+        }
         if self.view_mode.get() != ShowMode::List {
             list.render_rows(frame, surface, self);
             return;
@@ -1675,7 +1844,8 @@ impl Widget for Panel {
     /// The rescan before `ListViewer`'s two, because a rescan replaces the
     /// very list they are about to clamp a cursor onto.
     fn mounted(&mut self, id: WidgetId, tree: &mut Tree) {
-        tree.effect(id, self.rescan()).named("Panel.rescan");
+        tree.effect(id, self.rescan(tree.repeats()))
+            .named("Panel.rescan");
         self.base.declare_clamp(id, tree);
         tree.effect(id, self.follow()).named("Panel.follow_cursor");
         // The search ends when the keyboard leaves the panel.

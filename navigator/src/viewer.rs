@@ -35,7 +35,6 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -121,11 +120,11 @@ impl Line {
 /// Where the cached chunks are kept, oldest first.
 #[derive(Default)]
 struct Chunks {
-    order: VecDeque<(i64, Rc<[u8]>)>,
+    order: VecDeque<(i64, Arc<[u8]>)>,
 }
 
 impl Chunks {
-    fn get(&mut self, index: i64) -> Option<Rc<[u8]>> {
+    fn get(&mut self, index: i64) -> Option<Arc<[u8]>> {
         let at = self.order.iter().position(|(i, _)| *i == index)?;
         let entry = self.order.remove(at).expect("found");
         let chunk = entry.1.clone();
@@ -133,7 +132,7 @@ impl Chunks {
         Some(chunk)
     }
 
-    fn put(&mut self, index: i64, chunk: Rc<[u8]>) {
+    fn put(&mut self, index: i64, chunk: Arc<[u8]>) {
         self.order.push_back((index, chunk));
         if self.order.len() > CACHED_CHUNKS {
             self.order.pop_front();
@@ -223,7 +222,7 @@ impl ViewSource {
         Ok(data)
     }
 
-    fn chunk(&self, index: i64) -> Rc<[u8]> {
+    fn chunk(&self, index: i64) -> Arc<[u8]> {
         if let Some(chunk) = self.chunks.borrow_mut().get(index) {
             return chunk;
         }
@@ -237,7 +236,7 @@ impl ViewSource {
             0
         };
         buffer.truncate(count);
-        let chunk: Rc<[u8]> = buffer.into();
+        let chunk: Arc<[u8]> = buffer.into();
         self.chunks.borrow_mut().put(index, chunk.clone());
         chunk
     }
@@ -928,6 +927,34 @@ impl ViewSearch {
 
 thread_local! {
     static LAST_SEARCH: RefCell<Option<ViewSearch>> = const { RefCell::new(None) };
+}
+
+/// Run on the opening thread before a file is opened for a viewer, with its
+/// path: a test's slow disk, where Python's tests monkeypatch `ViewSource`.
+pub type BeforeOpen = Arc<dyn Fn(&Path) + Send + Sync>;
+
+thread_local! {
+    static BEFORE_OPEN: RefCell<Option<BeforeOpen>> = const { RefCell::new(None) };
+}
+
+/// Slow every opening a viewer on this thread starts from now on.
+#[cfg(test)]
+pub fn slow_openings(before: BeforeOpen) {
+    BEFORE_OPEN.with(|slot| *slot.borrow_mut() = Some(before));
+}
+
+/// What opens `path` as a [`ViewSource`] on another thread: taken on the
+/// loop's, where a test's [`BeforeOpen`] is, and run on the thread that
+/// waits for the disk.
+pub fn opener(path: &Path) -> impl FnOnce() -> io::Result<ViewSource> + Send + 'static {
+    let before = BEFORE_OPEN.with(|slot| slot.borrow().clone());
+    let path = path.to_path_buf();
+    move || {
+        if let Some(before) = before {
+            before(&path);
+        }
+        ViewSource::new(path)
+    }
 }
 
 /// The last search, shared by every viewer as DN's `SearchString` was, so

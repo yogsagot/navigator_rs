@@ -28,6 +28,7 @@ use navml::widgets::dialog::button::ClickEvent;
 use navml::widgets::dialog::control::parse_shortcut;
 use navml::widgets::dialog::dialog::Answer;
 use navml::widgets::dialog::static_text::wrapped;
+use navml::widgets::spinner::Spinner;
 use navml::widgets::timer::TimerEvent;
 use navml::widgets::{
     Button, Calendar, CheckBoxes, ChoiceField, ChoiceLine, Cluster, Control, DateButton, DateField,
@@ -42,7 +43,7 @@ type Insert = fn(&mut Tree, Frame) -> WidgetId;
 
 /// Every component the library publishes, by the name its directory has --
 /// a group's components by their path inside it.
-const WIDGETS: [(&str, Insert); 45] = [
+const WIDGETS: [(&str, Insert); 46] = [
     // Named in full: this file's own test root is a `Desktop` too.
     ("desktop", navml::widgets::desktop::Desktop::insert),
     ("dialog/button", Button::insert),
@@ -85,6 +86,7 @@ const WIDGETS: [(&str, Insert); 45] = [
     ("menu/sub_menu", SubMenu::insert),
     ("progress_bar", ProgressBar::insert),
     ("spacer", Spacer::insert),
+    ("spinner", Spinner::insert),
     ("timer", Timer::insert),
     ("window", Window::insert),
     ("window_list", WindowList::insert),
@@ -1130,4 +1132,64 @@ fn a_space_held_while_the_focus_leaves_pops_up_without_a_click() {
     run_app(&mut app, actions).unwrap();
     assert!(clicks.lock().unwrap().is_empty());
     assert!(!is_down(&app, ok));
+}
+
+#[test]
+fn a_spinner_turns_only_while_mounted() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(4, 1));
+    let tree = &mut app.context.tree;
+    let root = Spinner::insert(tree, Frame::default());
+    tree.get::<Spinner>(root).unwrap().interval.set(10);
+    // Not mounted yet: nothing turns it.
+    let unmounted = Spinner::insert(tree, Frame::default());
+    tree.get::<Spinner>(unmounted).unwrap().interval.set(10);
+    app.set_root(Some(root));
+    run_app_settling(
+        &mut app,
+        vec![Action::call(|_| {})],
+        Duration::from_millis(50),
+    )
+    .unwrap();
+    let tree = &app.context.tree;
+    assert!(tree.get::<Spinner>(root).unwrap().frame.get_untracked() >= 3);
+    assert_eq!(
+        tree.get::<Spinner>(unmounted)
+            .unwrap()
+            .frame
+            .get_untracked(),
+        0
+    );
+}
+
+#[test]
+fn a_removed_spinner_stops_turning() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(4, 1));
+    let tree = &mut app.context.tree;
+    let root = tree.insert(Listener::default(), Frame::default());
+    let spinner = Spinner::insert(tree, Frame::default());
+    tree.add(root, spinner);
+    tree.get::<Spinner>(spinner).unwrap().interval.set(10);
+    app.set_root(Some(root));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = seen.clone();
+    let remove = Action::call(move |context| {
+        context.tree.remove(root, spinner);
+        into.lock().unwrap().push(
+            context
+                .tree
+                .get::<Spinner>(spinner)
+                .unwrap()
+                .frame
+                .get_untracked(),
+        );
+    });
+    run_app_settling(&mut app, vec![remove], Duration::from_millis(80)).unwrap();
+    let frame = app
+        .context
+        .tree
+        .get::<Spinner>(spinner)
+        .unwrap()
+        .frame
+        .get_untracked();
+    assert_eq!(frame, seen.lock().unwrap()[0]);
 }

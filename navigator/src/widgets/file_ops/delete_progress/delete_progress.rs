@@ -23,8 +23,8 @@ use navml::widgets::dialog::dialog::{Answer, Dialog};
 
 use crate::fileattr::AttrJob;
 use crate::fileerase::EraseJob;
+use crate::progress::PROGRESS_TICK;
 use crate::viewer::group_digits;
-use crate::widgets::viewer::file_window::file_window::PROGRESS_TICK;
 
 #[allow(dead_code)]
 mod delete_progress_nml {

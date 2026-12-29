@@ -292,7 +292,10 @@ impl FileViewer {
     }
 
     /// Show `path` from its start.  An error if it cannot be read, and then
-    /// nothing changes.
+    /// nothing changes.  Every window opens its file on a thread now
+    /// ([`crate::viewer::opener`], then [`FileViewer::show`]); kept, as
+    /// Python's is, for a caller with nothing to wait for.
+    #[allow(dead_code)]
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<()> {
         self.show(ViewSource::new(path)?);
         Ok(())

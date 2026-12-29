@@ -11,6 +11,12 @@
 //! from its siblings, and **a directory Navigator may not create in**, where
 //! there is nowhere to make the new file.  A symbolic link is followed, so the
 //! file it points at is what changes and the link stays a link.
+//!
+//! **Written on a thread, and stoppable** (the edit window's `write`): the
+//! text comes as chunks, a job sees each one go and may stop the write between
+//! two -- the new file is then removed and the old one was never touched.  A
+//! write in place cannot be stopped half way without leaving half a file, so
+//! it says so ([`FileJob::set_cancellable`]) and runs to its end.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -18,6 +24,8 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::job::{FileError, FileJob};
 
 /// The file a write to `path` changes: a symlink's target, however deep.
 pub fn resolve(path: &Path) -> PathBuf {
@@ -73,11 +81,37 @@ pub(crate) fn temporary_in(directory: &Path, name: &str) -> io::Result<(File, Pa
 
 /// Put `data` in `path`, as safely as the file allows.
 pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    match write_chunks(path, std::iter::once(data.to_vec()), None) {
+        Ok(()) => Ok(()),
+        Err(FileError::Io(error)) => Err(error),
+        // Nothing stops a write without a job.
+        Err(_) => Err(io::Error::other("not written")),
+    }
+}
+
+/// Put the `chunks` in `path`, as [`write_file`] does.  A `job` that is
+/// stopped between chunks ends it as [`FileError::Stopped`], with the old file
+/// as it was -- unless the write is in place, which finishes.
+pub fn write_chunks(
+    path: &Path,
+    chunks: impl IntoIterator<Item = Vec<u8>>,
+    job: Option<&FileJob>,
+) -> Result<(), FileError> {
+    // A test's hold before the first byte, on this thread: after the
+    // in-place decision, as Python's held generator is first read there.
+    let mut before = hooks::BEFORE_FIRST_CHUNK.with(|slot| slot.borrow_mut().take());
+    let mut chunks = chunks.into_iter();
+    let chunks = std::iter::from_fn(move || {
+        if let (Some(before), Some(job)) = (before.take(), job) {
+            before(job);
+        }
+        chunks.next()
+    });
     let target = resolve(path);
     let info = match fs::metadata(&target) {
         Ok(info) => Some(info),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     let directory = match target.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -86,7 +120,10 @@ pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(info) = &info
         && (info.nlink() > 1 || !may_write(&directory))
     {
-        return write_in_place(&target, data);
+        if let Some(job) = job {
+            job.set_cancellable(false);
+        }
+        return Ok(write_in_place(&target, chunks)?);
     }
     let name = target
         .file_name()
@@ -94,7 +131,12 @@ pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
         .unwrap_or_default();
     let (mut file, temporary) = temporary_in(&directory, &name)?;
     let written = (|| {
-        file.write_all(data)?;
+        for chunk in chunks {
+            if job.is_some_and(|job| job.is_stopped()) {
+                return Err(FileError::Stopped);
+            }
+            file.write_all(&chunk)?;
+        }
         file.flush()?;
         file.sync_all()?;
         drop(file);
@@ -108,7 +150,7 @@ pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
                 fs::set_permissions(&temporary, fs::Permissions::from_mode(0o666 & !umask()))?;
             }
         }
-        fs::rename(&temporary, &target)
+        Ok(fs::rename(&temporary, &target)?)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -116,10 +158,28 @@ pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
     written
 }
 
-fn write_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
+fn write_in_place(path: &Path, chunks: impl IntoIterator<Item = Vec<u8>>) -> io::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    file.write_all(data)?;
-    file.set_len(data.len() as u64)?;
+    let mut length = 0;
+    for chunk in chunks {
+        file.write_all(&chunk)?;
+        length += chunk.len() as u64;
+    }
+    file.set_len(length)?;
     file.flush()?;
     file.sync_all()
+}
+
+/// What a test puts in a write's way, on the thread that writes.
+pub mod hooks {
+    use std::cell::RefCell;
+
+    use crate::widgets::editor::loading::hooks::BeforeWrite;
+
+    thread_local! {
+        /// Run once, before [`super::write_chunks`] writes its first chunk,
+        /// and taken by it: set on the worker by
+        /// `loading::write_in_background`.
+        pub static BEFORE_FIRST_CHUNK: RefCell<Option<BeforeWrite>> = const { RefCell::new(None) };
+    }
 }

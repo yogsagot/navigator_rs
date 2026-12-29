@@ -26,15 +26,22 @@
 //! `unmounting`, and Alt+X from `Navigator::on_stop`, since stopping
 //! unmounts nothing.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use navkit::database::{DatabaseError, Value};
-use navkit::{Frame, Tree, WidgetId};
+use navkit::{Frame, Tree, Waker, WidgetId};
 use navml::widgets::desktop::Desktop;
 use navml::widgets::window::Window;
 
+use crate::job::FileJob;
+use crate::progress::run_with_progress;
+use crate::viewer::opener;
 use crate::widgets::editor::edit_window::EditWindow;
+use crate::widgets::editor::loading::{load_document, slow_delay};
+use crate::widgets::file_ops::write_win::WriteWin;
 use crate::widgets::viewer::file_viewer::ViewMode;
 use crate::widgets::viewer::file_window::FileWindow;
 
@@ -187,30 +194,99 @@ pub fn place_window(tree: &mut Tree, window: WidgetId, record: &Placement) {
 /// A viewer on `path`, opened on `desktop` and put back as it was left.
 ///
 /// `mode` is File > View > As Text / As Hex's: asked for, it wins over the
-/// record's.  An error before anything is opened.
-pub fn open_viewer(
-    tree: &mut Tree,
+/// record's.  The file is opened on a thread -- a file on a dead mount, or
+/// one of `/proc`'s read whole, does not stop the screen -- under *Reading
+/// file* if it takes a while.  None if that was cancelled, or the desktop
+/// went meanwhile.  An error before anything is opened.
+pub async fn open_viewer(
+    waker: &Waker,
     desktop: WidgetId,
     path: &Path,
     mode: Option<ViewMode>,
-) -> io::Result<WidgetId> {
-    let window = FileWindow::insert_for(tree, Frame::default(), path, mode)?;
-    Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
-    FileWindow::recall_history(tree, window, mode.is_some());
-    Ok(window)
+) -> io::Result<Option<WidgetId>> {
+    let job = FileJob::new();
+    let box_job = job.clone();
+    let source = run_with_progress(
+        waker,
+        opener(path),
+        || job.stop(),
+        move |tree| WriteWin::insert_for(tree, Frame::default(), "Reading file", box_job),
+        slow_delay(),
+    )
+    .await?;
+    if job.is_stopped() {
+        source.close();
+        return Ok(None);
+    }
+    Ok(waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            if !tree.contains(desktop) {
+                return None;
+            }
+            let window = FileWindow::insert_on(tree, Frame::default(), source, mode);
+            Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+            FileWindow::recall_history(tree, window, mode.is_some());
+            Some(window)
+        })
+        .await
+        .flatten())
+}
+
+thread_local! {
+    /// The files an editor is being opened on, per desktop: pressed twice
+    /// while a large file is still being read, F4 opens it once.
+    static OPENING: RefCell<HashSet<(WidgetId, PathBuf)>> = RefCell::default();
+}
+
+/// Takes a file off [`OPENING`] however the read ends, the task aborted
+/// included.
+struct Opening((WidgetId, PathBuf));
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.with(|opening| opening.borrow_mut().remove(&self.0));
+    }
 }
 
 /// An editor on `path`, opened on `desktop` and put back as it was left.
-pub fn open_editor(
-    tree: &mut Tree,
+///
+/// The file is read on a thread, under *Reading file* if it takes a while
+/// (`widgets::editor::loading`).  The window, or None if the read was
+/// cancelled, the file would not fit in memory -- said already -- or the
+/// same file is already being opened.  An error before anything is opened.
+pub async fn open_editor(
+    waker: &Waker,
     desktop: WidgetId,
     path: &Path,
     new: bool,
-) -> io::Result<WidgetId> {
-    let window = EditWindow::insert_for(tree, Frame::default(), path, new)?;
-    Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
-    EditWindow::recall_history(tree, window);
-    Ok(window)
+) -> io::Result<Option<WidgetId>> {
+    let key = (desktop, path.to_path_buf());
+    if !OPENING.with(|opening| opening.borrow_mut().insert(key.clone())) {
+        return Ok(None);
+    }
+    let opening = Opening(key);
+    let document = load_document(waker, path, new).await;
+    drop(opening);
+    let Some(document) = document? else {
+        return Ok(None);
+    };
+    let path = path.to_path_buf();
+    // Opened and focused in the same step that follows the read: nothing the
+    // user did meanwhile is undone by a window jumping up later.
+    Ok(waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            if !tree.contains(desktop) {
+                return None;
+            }
+            let window = EditWindow::insert_on(tree, Frame::default(), &path, document, false);
+            Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+            EditWindow::recall_history(tree, window);
+            Some(window)
+        })
+        .await
+        .flatten())
 }
 
 /// Record every viewer and editor still open: Alt+X's `Valid(cmQuit)`.

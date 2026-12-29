@@ -1945,6 +1945,60 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   keyboard, and the walk stops before a control after the buttons. Equivalent mutant left: the row of a button
   outside the tab order (it cannot find itself in either). The pty driver's `buttonarrows` mode walks F7's
   buttons.
+- Async file operations, phase A (Python's `3a840ab54`): **what the screen waited on is read on a thread**. navkit:
+  `glyphs::spinner(name, tier)` (`dos` `▌▀▐▄`, `braille`, ASCII `|/-\` below `GLYPHS_UNICODE`) and the testing
+  **`Action::until(pred)`** / `until_within` (Python's `Until`: polled through `Waker::ask` every 5 ms, two seconds,
+  then an `io::Error` "Until: still waiting after .."). navml: **`navml::background::Background`** (a named pool,
+  `const fn new(name, workers)`; `run(&repeats, work, done(T))` and `run_in(tree, work, done(&mut Tree, T))`,
+  inline with no application running). Python hands the answer back with `call_soon_threadsafe`; a widget asking
+  while it paints or from an effect holds no tree and its cells cannot cross threads, so **the answer is collected on
+  the loop by a repeat that polls a channel** (`background::POLL`, 10 ms) and ends itself, then invalidates the tree.
+  The Rust-only **`Spinner`** (`widgets/spinner/`, `FRAMES` keyword property, `frame`/`interval`, a repeat armed from
+  `mounted`, cancelled in `unmounting`). `TreeView::offload` (Python's `probe_in_background`: a Rust node is not
+  `Send`, so the tree is given what builds the thread's part of a probe) and `node_has_children` (`[+]` until the
+  answer is in; `TreeNode::known_children`, `has_probe`); `FileDialog::read_directory(tree, then)` on a pool, a
+  `reading` counter dropping an overtaken read, the first read on the spot (`read_now`), `change_to` (now public)
+  placing the keyboard in `then`, `listed_files`, and `file_dialog::hooks::BEFORE_SCAN`. nav: **`crate::job::FileJob`**
+  (position, total, `cancellable`) and **`FileError`** (`Io`, `Stopped`, `NotEnoughMemory`); **`crate::memory`**
+  (`/proc/meminfo`'s `MemAvailable`, else `sysconf`; `EDIT_BUDGET` 0.75; `NOT_ENOUGH_MEMORY`, `out_of_memory`); 
+  **`crate::progress`** (`PROGRESS_DELAY`/`PROGRESS_TICK` moved here, `SLOW_PROGRESS_DELAY` 1 s, `close_box`,
+  **`run_with_progress(waker, work, stop, make_box, delay)`**: the work on a `std::thread`, the box after `delay`, a
+  guard that stops the job if the task is dropped -- so quitting during a viewer search stops its thread). The
+  editor: `document::LineReader` (a CR at a chunk's end waits for the next), `read_document(path, job, chunk,
+  budget)` (refuses a non-regular file unopened; the budget checked before and projected after each chunk),
+  `read_text`, `encode_lines`; `save::write_chunks` (a stop between chunks removes the temporary; written in place it
+  is not `cancellable`); `EditBuffer::save_point`/`mark_saved_at` (a point undone meanwhile saves nothing);
+  `FileEditor::use_document`, `snapshot`, `saved`. **`widgets/editor/loading`** (`read_in_background`,
+  `load_document`, `write_in_background`, `slow_delay`) under markup+Rust **`WriteWin(Dialog)`**
+  (`widgets/file_ops/write_win/`: *Reading file* / *Writing file*, a spinner, a gauge, *Cancel* hidden and Esc
+  refused while not cancellable; it reads its job on a repeat, as `SearchProgress` does). `EditWindow` saves one at a
+  time (`saving`, an `Arc` tokio mutex) through `write`; F3, ^K R, ^K W and Shift+F2 go through the threads.
+  `file_history::open_viewer`/`open_editor` and `smartpad::open_smartpad` are **async** (a second open of the same
+  file or pad while the first is read does nothing: `OPENING`), `FileWindow::insert_on`/`EditWindow::insert_on` take
+  what was read, `viewer::opener(path)` (the `ViewSource` is `Send` now: `Arc<[u8]>`). **`Panel` reads on a thread**
+  (`SCANNER`, four workers): its rescan effect waits `SCAN_GRACE` (50 ms) for the read and shows it in the same frame,
+  else sets `scanning` (rows cleared only for a new directory; *Reading directory...*) and a repeat collects it, a
+  `generation` dropping a read the panel moved on from, a superseded read handing on its cursor target; with no
+  application it waits. `DirectoryTree` counts on `COUNTS` (a blank line until counted, `count_of`) and probes off
+  the loop; the quick view opens on `nav-quick` (`QuickViewer::opener`, `QuickOpener::show`, only the file still
+  wanted shown); Alt+E's facts are `attr_dialog::gather`/`gatherer` under *Reading file attributes*
+  (`AttrDialog::insert_with`, `Facts`); the bookmarks box looks at the mounts and which places exist on a thread
+  (`bookmark_menu(.., present)`, `bookmarks::mounted_places_here`). The sheet's `Spinner` rule (byte for byte
+  Python's). Test hooks, read on the loop's thread and run on the worker's: `loading::hooks` (`DELAY`, `BEFORE_READ`,
+  `BEFORE_WRITE`, the latter run by `save::hooks::BEFORE_FIRST_CHUNK` after the in-place decision, as Python's held
+  generator is), `memory::hooks`, `panel::hooks::BEFORE_SCAN`/`SCAN_GRACE`, `directory_tree::hooks`, `viewer::
+  slow_openings`, `attr_dialog::hooks::BEFORE_GATHER`. **An `ask` can wait a frame**, so tests that opened, saved or
+  reopened a box after a fixed pause now wait for it (`settled()`, `box_shown()`, `file_dialog_up()`, `opened()`,
+  `box_up()`, `edit_text` waiting for its window). Tests: `tests/editor_loading.rs`, `background_reads.rs`,
+  `panel_scan.rs` (Python's three files), the viewer's quitting test; beyond Python's: the edit budget's three
+  quarters, `encode_lines`' progress, a kept save point, a second save waiting for the first, a spinner turning
+  only while mounted. **Left for the next run** (the step stopped there at the user's word): the mutation run got
+  through 27 of its 37 mutants (`tools/porting/mutate.py` holds the list), and these survived, with no test yet --
+  `mark_saved_at`'s undone point becoming `Lost`, the panel's `generation` check on a late read and a superseded
+  read handing on its cursor target, `TreeView`'s probe dedupe, its error as no children and its `revision` bump,
+  and `DirectoryTree`'s `counting` set (remove and clear). Not yet run: the rest of the list from `loading.rs`'s
+  `new &&` on (interrupted). No pty comparison yet either (a `drive.py` mode: F4's *Reading file* box, F2,
+  Alt+E's survey).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1956,7 +2010,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `babf492a7` "Buttons arrow navigation". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `3a840ab54` "Async file opearations Phase A". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -1970,7 +2024,8 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `3a840ab54` "Async file opearations Phase A". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: finish `3a840ab54` (the mutants and the pty comparison its bullet lists), then `ed8795aea` "Spinner
+braile". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

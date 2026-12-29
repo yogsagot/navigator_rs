@@ -265,9 +265,14 @@ fn pause() -> Action {
     Action::call(|_| {})
 }
 
-/// End, F4: the text file, in an editor.
+/// End, F4: the text file, in an editor -- read on a thread, so waited for.
 fn edit_text() -> Vec<Action> {
-    vec![press("end"), press("f4"), pause(), pause()]
+    vec![
+        press("end"),
+        press("f4"),
+        Action::until(|context| editor_window(&context.tree).is_some()),
+        pause(),
+    ]
 }
 
 fn shell_in(tree: &navkit::Tree) -> &Shell {
@@ -352,7 +357,7 @@ fn typing_edits_and_f2_writes_the_bytes_back() {
     actions.extend(typed("!"));
     actions.extend([press("down"), press("end"), press("enter")]);
     actions.extend(typed("x"));
-    actions.extend([pause(), press("f2"), pause(), pause()]);
+    actions.extend([pause(), press("f2"), pause(), settled()]);
     run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
     assert_eq!(
         fs::read(root.join("text.txt")).unwrap(),
@@ -435,10 +440,10 @@ fn yes_saves_and_closes() {
     actions.extend([
         press("escape"),
         pause(),
-        pause(),
+        box_shown(),
         with("y", false, true),
         pause(),
-        pause(),
+        settled(),
         pause(),
     ]);
     run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
@@ -541,7 +546,7 @@ fn saving_re_reads_the_panel_showing_the_directory() {
         Action::call(move |_| fs::write(&new, "").unwrap()),
         press("f2"),
         pause(),
-        pause(),
+        settled(),
         pause(),
     ]);
     run_app_settling(&mut app, actions, Duration::from_millis(50)).unwrap();
@@ -955,7 +960,8 @@ fn edit_named(root: &Path, name: &str, after: Vec<Action>) -> EditedNamed {
         pause(),
     ];
     actions.extend(typed(name));
-    actions.extend([press("enter"), pause()]);
+    // The file is read on a thread: an editor, or a box saying why not.
+    actions.extend([press("enter"), pause(), settled()]);
     actions.extend(after);
     actions.push(pause());
     actions.push(record(&seen, |context| {
@@ -979,7 +985,7 @@ fn edit_named(root: &Path, name: &str, after: Vec<Action>) -> EditedNamed {
 fn shift_f4_edits_a_new_file_that_saving_creates() {
     let (_directory, root) = files();
     let mut after = typed("hi");
-    after.extend([press("f2"), pause()]);
+    after.extend([press("f2"), pause(), settled()]);
     let seen = edit_named(&root, "fresh.txt", after);
     assert_eq!(seen.path, Some(root.join("fresh.txt")));
     assert_eq!(fs::read(root.join("fresh.txt")).unwrap(), b"hi");
@@ -1019,7 +1025,7 @@ fn shift_f4_on_a_directory_is_refused() {
 fn shift_f4_reads_a_name_as_a_path_does() {
     let (_directory, root) = files();
     let mut after = typed("x");
-    after.extend([press("f2"), pause()]);
+    after.extend([press("f2"), pause(), settled()]);
     let seen = edit_named(&root, "./dir/inner.txt/", after);
     assert_eq!(seen.path, Some(root.join("dir").join("inner.txt")));
     assert_eq!(fs::read(root.join("dir").join("inner.txt")).unwrap(), b"x");
@@ -3064,7 +3070,11 @@ fn markers_come_back_with_the_edit_history() {
     actions.extend((0..4).map(|_| press("down")));
     actions.extend(ctrl_k("9"));
     actions.extend([press("escape"), pause()]);
-    actions.extend([press("f4"), pause(), pause()]);
+    actions.extend([
+        press("f4"),
+        Action::until(|context| editor_window(&context.tree).is_some()),
+        pause(),
+    ]);
     actions.extend(ctrl_q("9"));
     actions.push(record(&seen, |context| {
         let editor = editor(&context.tree);
@@ -4083,6 +4093,9 @@ fn opened_after(root: &Path, text: &[u8], actions: Vec<Option<Action>>) -> Opene
         all.push(action.unwrap_or_else(|| record(&seen, modal_look)));
     }
     let last = end.clone();
+    // A save or an open finishes on a thread, and its answer reaches the
+    // window a frame or so later: what is recorded is what it left.
+    all.push(settled());
     all.push(Action::call(move |context| {
         let tree = &context.tree;
         let window = editor_window(tree).unwrap();
@@ -4110,6 +4123,28 @@ fn opened_after(root: &Path, text: &[u8], actions: Vec<Option<Action>>) -> Opene
         modified,
         title,
     }
+}
+
+/// Waits for the file dialog: after a save, or a question, it is the next
+/// box up.
+fn file_dialog_up() -> Action {
+    Action::until(|context| {
+        let tree = &context.tree;
+        tree.modal()
+            .is_some_and(|modal| tree.get::<FileDialog>(modal).is_some())
+    })
+}
+
+/// Waits for a box to be up: one a save or an open puts up from its task,
+/// once the work on its thread is done.
+fn box_shown() -> Action {
+    Action::until(|context| context.tree.modal().is_some())
+}
+
+/// Waits until every task spawned on the loop has finished -- a save, an
+/// open -- or one is waiting on a box that is up.
+fn settled() -> Action {
+    Action::until(|context| context.tree.modal().is_some() || context.tree.tasks().is_empty())
 }
 
 fn some(actions: Vec<Action>) -> Vec<Option<Action>> {
@@ -4258,6 +4293,7 @@ fn save_as_over_a_read_only_file_puts_its_mode_back() {
     actions.extend(some(vec![
         with("y", false, true),
         pause(),
+        box_shown(),
         press("enter"),
         pause(),
     ]));
@@ -4279,6 +4315,7 @@ fn a_save_as_that_fails_keeps_the_old_name() {
     fs::create_dir(&locked).unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
     let mut actions = save_as_to("locked/copy.txt");
+    actions.push(Some(box_shown()));
     actions.push(None);
     let opened = opened_after(&root, b"new\n", actions);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
@@ -4299,7 +4336,15 @@ fn save_as_re_reads_the_panel_showing_the_directory() {
     for action in save_as_to("copy.txt") {
         all.push(action.unwrap());
     }
-    all.push(pause());
+    all.push(settled());
+    all.push(Action::until(|context| {
+        let tree = &context.tree;
+        let manager = tree
+            .get::<crate::widgets::Manager>(shell_in(tree).manager)
+            .unwrap();
+        let left = tree.get::<crate::widgets::Panel>(manager.left).unwrap();
+        !left.scanning.get_untracked()
+    }));
     all.push(record(&listed, |context| {
         let tree = &context.tree;
         let shell = shell_in(tree);
@@ -4321,6 +4366,7 @@ fn yes_saves_the_changed_text_before_another_opens() {
         pause(),
         with("y", false, true),
         pause(),
+        file_dialog_up(),
     ]));
     actions.extend(some(typed("other.txt")));
     actions.extend(some(vec![press("enter"), pause()]));
@@ -4358,13 +4404,33 @@ fn a_file_left_by_f3_comes_back_where_it_was_left() {
 
 // -- Ctrl+F2: save all ------------------------------------------------------------------------------
 
-/// Opens an editor on `root/name` on the shell's desktop.
-fn open_editor_on(root: &Path, name: &str) -> Action {
+/// Opens an editor on `root/name` on the shell's desktop: the file is read
+/// on a thread, so the actions are the opening and the wait for its window.
+fn open_editor_on(root: &Path, name: &str) -> [Action; 2] {
     let path = root.join(name);
-    Action::call(move |context| {
-        let desktop = shell_in(&context.tree).desktop;
-        crate::file_history::open_editor(&mut context.tree, desktop, &path, false).unwrap();
-    })
+    let wanted = path.clone();
+    [
+        Action::call(move |context| {
+            let desktop = shell_in(&context.tree).desktop;
+            let waker = context.waker();
+            context
+                .spawn(async move {
+                    crate::file_history::open_editor(&waker, desktop, &path, false)
+                        .await
+                        .unwrap();
+                })
+                .unwrap();
+        }),
+        Action::until(move |context| {
+            let tree = &context.tree;
+            editor_window(tree).is_some_and(|window| {
+                let editor = tree.get::<EditWindow>(window).unwrap().editor;
+                tree.get::<FileEditor>(editor).is_some_and(|editor| {
+                    editor.path.get_untracked().as_deref() == Some(wanted.as_path())
+                })
+            })
+        }),
+    ]
 }
 
 #[test]
@@ -4382,12 +4448,14 @@ fn ctrl_f2_saves_every_changed_editor_and_leaves_the_rest() {
         .store_editor_position
         .set(false);
     let mut app = navigator(&root);
-    let mut actions = vec![open_editor_on(&root, "one.txt"), pause()];
+    let mut actions = open_editor_on(&root, "one.txt")
+        .into_iter()
+        .collect::<Vec<_>>();
     actions.extend(typed("1"));
-    actions.extend([open_editor_on(&root, "two.txt"), pause()]);
+    actions.extend(open_editor_on(&root, "two.txt"));
     actions.extend(typed("2"));
-    actions.extend([open_editor_on(&root, "three.txt"), pause()]);
-    actions.extend([with("f2", true, false), pause(), pause()]);
+    actions.extend(open_editor_on(&root, "three.txt"));
+    actions.extend([with("f2", true, false), pause(), settled()]);
     run_app(&mut app, actions).unwrap();
     assert_eq!(fs::read(root.join("one.txt")).unwrap(), b"1one\n");
     assert_eq!(fs::read(root.join("two.txt")).unwrap(), b"2two\n");
@@ -4444,14 +4512,17 @@ fn ctrl_f2_says_each_failure_front_to_back_and_goes_on() {
         .set(false);
     let mut app = navigator(&root);
     let said = Arc::new(Mutex::new(Vec::new()));
-    let mut actions = vec![open_editor_on(&root, "a/one.txt"), pause()];
+    let mut actions = open_editor_on(&root, "a/one.txt")
+        .into_iter()
+        .collect::<Vec<_>>();
     actions.extend(typed("1"));
-    actions.extend([open_editor_on(&root, "b/two.txt"), pause()]);
+    actions.extend(open_editor_on(&root, "b/two.txt"));
     actions.extend(typed("2"));
-    actions.extend([open_editor_on(&root, "three.txt"), pause()]);
+    actions.extend(open_editor_on(&root, "three.txt"));
     actions.extend(typed("3"));
     actions.extend([with("f2", true, false), pause()]);
     for _ in 0..2 {
+        actions.push(box_shown());
         actions.push(record(&said, |context| {
             modal_look(context).map(|(_, prompt)| prompt)
         }));
@@ -4637,7 +4708,7 @@ fn nothing_found_says_so_and_the_cursor_stays() {
     let mut actions = edit_text();
     actions.extend([press("down"), press("f7"), pause()]);
     actions.extend(typed("dog"));
-    actions.extend([press("enter"), pause()]);
+    actions.extend([press("enter"), pause(), box_shown()]);
     actions.push(modal_prompt(&said));
     actions.push(record(&at, |context| {
         let editor = editor(&context.tree);
@@ -4682,9 +4753,9 @@ fn replace_asks_and_yes_replaces_the_first_only() {
     actions.extend(typed("cat"));
     actions.push(press("tab"));
     actions.extend(typed("dog"));
-    actions.extend([press("enter"), pause()]);
+    actions.extend([press("enter"), pause(), box_shown()]);
     actions.push(modal_prompt(&asked));
-    actions.extend([alt("y"), pause()]);
+    actions.extend([alt("y"), pause(), settled()]);
     actions.push(record(&text, |context| editor(&context.tree).encode()));
     run_app(&mut app, actions).unwrap();
     assert_eq!(
@@ -4788,7 +4859,7 @@ fn searched<T: Send + 'static>(
     all.extend(actions);
     // A search is a task that goes back and forth with the loop: under a
     // loaded machine one pause may not see it through.
-    all.extend([pause(), pause(), pause()]);
+    all.extend([pause(), settled(), pause()]);
     all.push(record(&seen, look));
     run_app(&mut app, all).unwrap();
     seen.lock().unwrap().remove(0)
@@ -4944,7 +5015,7 @@ fn ok_in_replace_replaces_one_and_asks_no_more() {
     keys.extend(typed("cat"));
     keys.push(press("tab"));
     keys.extend(typed("dog"));
-    keys.extend([press("enter"), pause(), alt("y"), pause()]);
+    keys.extend([press("enter"), pause(), box_shown(), alt("y"), pause()]);
     let (modal, text) = searched(keys, |context| {
         (
             context.tree.modal().is_some(),
