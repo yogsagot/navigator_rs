@@ -3589,3 +3589,66 @@ fn f8_on_an_empty_text_prints_its_one_line() {
         [(vec!["lp".to_string()], Some(b"\n".to_vec()))]
     );
 }
+
+// -- Alt+Left/Right, ^Q[ / ^Q^]: the bracket pair --------------------------------------------------
+
+#[test]
+fn alt_right_on_an_opening_bracket_goes_to_its_close_across_lines() {
+    let seen = text_editor(b"f(a, (b),\n  c) + x\n", vec![press("right"), alt("right")]);
+    assert_eq!(seen.cursor, (1, 3));
+}
+
+#[test]
+fn a_closing_bracket_goes_back_to_its_opener() {
+    let seen = text_editor(
+        b"f(a, (b),\n  c) + x\n",
+        then(vec![vec![press("down")], rights(3), vec![alt("left")]]),
+    );
+    assert_eq!(seen.cursor, (0, 1));
+}
+
+#[test]
+fn only_the_same_kind_of_bracket_counts() {
+    let seen = text_editor(b"[ ( ] ) ]\n", ctrl_q("["));
+    assert_eq!(seen.cursor, (0, 4));
+}
+
+#[test]
+fn ctrl_q_ctrl_close_bracket_is_the_same_command() {
+    let seen = text_editor(b"{x}\n", vec![ctrl("q"), ctrl("]")]);
+    assert_eq!(seen.cursor, (0, 2));
+}
+
+#[test]
+fn no_bracket_or_no_pair_stays_put() {
+    let seen = text_editor(b"ab(c\n", vec![alt("right")]);
+    assert_eq!(seen.cursor, (0, 0));
+    let seen = text_editor(b"ab(c\n", then(vec![rights(2), vec![alt("right")]]));
+    assert_eq!(seen.cursor, (0, 2));
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn the_pair_may_stand_at_either_end_of_another_line() {
+    // Forward onto a line's first column, back onto a line's last.
+    let seen = text_editor(b"(\n)x\n", vec![alt("right")]);
+    assert_eq!(seen.cursor, (1, 0));
+    let seen = text_editor(b"x(\n)\n", vec![press("down"), alt("left")]);
+    assert_eq!(seen.cursor, (0, 1));
+}
+
+#[test]
+fn going_to_the_pair_ends_the_typing_run() {
+    // "a" typed, over to ")", "b": one undo takes "b" alone.
+    let seen = text_editor(
+        b"()\n",
+        then(vec![
+            typed("a"),
+            vec![alt("right")],
+            typed("b"),
+            vec![chord("backspace", false, false, true)],
+        ]),
+    );
+    assert_eq!(seen.text, b"a()\n");
+}

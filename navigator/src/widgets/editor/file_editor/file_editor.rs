@@ -49,12 +49,12 @@ use crate::editor::document::{
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
-    BlockEnd, BlockRead, BlockStart, BlockWrite, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy,
-    ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine, DeleteToEnd,
-    DeleteWordLeft, DeleteWordRight, GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine,
-    InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd,
-    MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker,
-    PrintBlock, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, SwitchBlock,
+    BlockEnd, BlockRead, BlockStart, BlockWrite, BracketPair, CalcBlock, CapitalizeBlock, Clear,
+    ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine,
+    DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoMarker, HideBlock, IndentBlock, InsertDate,
+    InsertLine, InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock,
+    MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp,
+    PlaceMarker, PrintBlock, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, SwitchBlock,
     SwitchInsert, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
     WordRight, movement_extend,
 };
@@ -659,6 +659,62 @@ impl FileEditor {
         }
         self.bump();
         Ok(())
+    }
+
+    // -- ^Q[: the bracket pair ----------------------------------------------
+
+    /// What opens, and what closes it: `SearchFwd`'s three pairs.
+    pub const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+
+    /// Where the bracket under the cursor is answered, or None.
+    ///
+    /// DN's `SearchFwd` and `SearchBwd`: an opening bracket looks forward and
+    /// a closing one back, line after line, counting only brackets of its
+    /// own kind -- strings and comments are not told apart, as they were not.
+    pub fn bracket_pair(&self) -> Option<Pos> {
+        let (index, past) = self.index();
+        let text = self.current();
+        if past > 0 || index >= text.len() {
+            return None;
+        }
+        let char = text[index].char()?;
+        let (opener, closer, step) =
+            if let Some(&(opener, closer)) = Self::BRACKETS.iter().find(|pair| pair.0 == char) {
+                (opener, closer, 1i64)
+            } else {
+                let &(opener, closer) = Self::BRACKETS.iter().find(|pair| pair.1 == char)?;
+                (opener, closer, -1)
+            };
+        let (opener, closer) = (Code::of(opener), Code::of(closer));
+        let buffer = self.buffer.borrow();
+        let lines = &buffer.document.lines;
+        let count = lines.len() as i64;
+        let mut depth = 0i64;
+        let (mut line, mut at) = (self.line.get_untracked() as i64, index as i64);
+        while (0..count).contains(&line) {
+            let row = &lines[line as usize];
+            while (0..row.len() as i64).contains(&at) {
+                let code = row[at as usize];
+                if code == opener {
+                    depth += step;
+                } else if code == closer {
+                    depth -= step;
+                }
+                if depth == 0 {
+                    return Some(Pos::new(line as usize, at as usize));
+                }
+                at += step;
+            }
+            line += step;
+            if (0..count).contains(&line) {
+                at = if step > 0 {
+                    0
+                } else {
+                    lines[line as usize].len() as i64 - 1
+                };
+            }
+        }
+        None
     }
 
     // -- ^K1-9 and ^Q1-9 -----------------------------------------------------
@@ -1613,6 +1669,11 @@ impl FileEditor {
             self.recase(&|text| text.to_lowercase());
         } else if command.is::<CapitalizeBlock>() {
             self.recase(&capitalized);
+        } else if command.is::<BracketPair>() {
+            if let Some(found) = self.bracket_pair() {
+                self.moved();
+                self.go(found);
+            }
         } else if let Some(&PlaceMarker(marker)) = command.downcast_ref() {
             self.place_marker(marker);
         } else if command.is::<InsertDate>() {
@@ -2463,6 +2524,8 @@ impl Widget for FileEditor {
             ("alt+h", binding(HideBlock)),
             ("alt+t", binding(SortBlock)),
             ("alt+insert", binding(CalcBlock)),
+            ("alt+left", binding(BracketPair)),
+            ("alt+right", binding(BracketPair)),
         ];
         keys.extend(wordstar!("ctrl+b" { "v" => SwitchBlock }));
         // `EDITOR COMMANDS`' two-key half: WordStar's Ctrl+K and Ctrl+Q.
@@ -2502,6 +2565,9 @@ impl Widget for FileEditor {
             "l" => Undo,
             "d" => InsertDate,
             "t" => InsertTime,
+            // ^Q'[' and ^Q^], as DN's table has them, neither with the
+            // other's form.
+            "[" => BracketPair,
             "1" => GotoMarker(1),
             "2" => GotoMarker(2),
             "3" => GotoMarker(3),
@@ -2512,6 +2578,7 @@ impl Widget for FileEditor {
             "8" => GotoMarker(8),
             "9" => GotoMarker(9),
         }));
+        keys.push(("ctrl+q ctrl+]", binding(BracketPair)));
         keys
     }
 
@@ -2552,6 +2619,7 @@ impl Widget for FileEditor {
             EventType::of::<Clear>(),
             EventType::of::<SwitchBlock>(),
             EventType::of::<SortBlock>(),
+            EventType::of::<BracketPair>(),
             EventType::of::<CalcBlock>(),
             EventType::of::<BlockStart>(),
             EventType::of::<BlockEnd>(),

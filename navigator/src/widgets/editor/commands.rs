@@ -157,6 +157,9 @@ commands! {
     CalcBlock => "Calculate sum";
     /// `cmPrintBlock`: ^K^P, Shift+F8 -- the block to the printer.
     PrintBlock => "Print Block";
+    /// `cmBracketPair`: Alt+Left, Alt+Right, ^Q[, ^Q^] -- the cursor to the
+    /// bracket that pairs with the one under it.
+    BracketPair => "Bracket pair";
     /// `cmMarkWord`: ^K^T -- the word at the cursor, marked.
     MarkWord => "Mark word";
     /// `cmMarkLine`: ^K^L -- the cursor's line, marked.
