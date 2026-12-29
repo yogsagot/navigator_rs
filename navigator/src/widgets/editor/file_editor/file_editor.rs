@@ -49,13 +49,13 @@ use crate::editor::document::{
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
-    BlockEnd, BlockRead, BlockStart, BlockWrite, BracketPair, CalcBlock, CapitalizeBlock, Clear,
-    ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine,
-    DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoLineNumber, GotoMarker, HideBlock,
-    IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine,
-    MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp,
-    NewLine, PageDown, PageUp, PlaceMarker, PrintBlock, ScreenBottom, ScreenTop, ScrollDown,
-    ScrollUp, SortBlock, SwitchBlock, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
+    AsciiTable, BlockEnd, BlockRead, BlockStart, BlockWrite, BracketPair, CalcBlock,
+    CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack,
+    DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, GotoLineNumber,
+    GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime, LineEnd, LineStart,
+    LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft,
+    MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock, ScreenBottom, ScreenTop,
+    ScrollDown, ScrollUp, SortBlock, SwitchBlock, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
     UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
@@ -1857,6 +1857,21 @@ impl FileEditor {
         (3, 3 + length)
     }
 
+    /// Where `[nnn]` stands in [`FileEditor::info_text`], in characters, end
+    /// exclusive: what a click asks *ASCII Chart* of -- `TInfoLine`'s
+    /// `Length(S) < X <= Length(S)+5`.  One space after the place, to its
+    /// closing bracket.
+    pub fn code_indicator(&self) -> (usize, usize) {
+        let text = self.info_text.get_untracked();
+        let start = self.place_indicator().1 + 1;
+        let length = text
+            .chars()
+            .skip(start)
+            .take_while(|&char| char != ']')
+            .count();
+        (start, start + length + 1)
+    }
+
     /// `ScrollTo(Delta.X, I-1)`: line `number`, counted from 1, at the same
     /// column; past the end, the last line.
     pub fn go_to_line(&self, number: u64) {
@@ -2554,6 +2569,7 @@ impl Widget for FileEditor {
             ("alt+t", binding(SortBlock)),
             ("alt+insert", binding(CalcBlock)),
             ("alt+g", binding(GotoLineNumber)),
+            ("ctrl+p", binding(AsciiTable)),
             ("alt+left", binding(BracketPair)),
             ("alt+right", binding(BracketPair)),
         ];
@@ -2879,10 +2895,10 @@ impl Widget for FileEditor {
 /// it asks.
 ///
 /// DN gave it three places to click: the line and column
-/// (`cmGotoLineNumber`), the character's code (`cmSpecChar`) and the block
-/// indicator (`cmSwitchBlock`).  The character code has no command here yet;
-/// a press anywhere on the line is the line's all the same, as `ClearEvent`
-/// made it, so it never reaches the frame beneath.  Python finds the editor as its
+/// (`cmGotoLineNumber`), the character's code (`cmSpecChar`, *ASCII Chart*)
+/// and the block indicator (`cmSwitchBlock`).  A press anywhere on the line
+/// is the line's, as `ClearEvent` made it, so it never reaches the frame
+/// beneath.  Python finds the editor as its
 /// parent's `editor`; here the markup hands it over.
 pub struct InfoLine {
     base: StaticText,
@@ -2934,7 +2950,11 @@ impl Widget for InfoLine {
             let Some(found) = tree.get::<FileEditor>(editor) else {
                 return true;
             };
-            let (block, place) = (found.block_indicator(), found.place_indicator());
+            let (block, place, code) = (
+                found.block_indicator(),
+                found.place_indicator(),
+                found.code_indicator(),
+            );
             let inside =
                 |(start, end): (usize, usize)| (start as i32..end as i32).contains(&event.x);
             if inside(block) {
@@ -2942,6 +2962,9 @@ impl Widget for InfoLine {
             }
             if inside(place) {
                 tree.emit(editor, GotoLineNumber).await;
+            }
+            if inside(code) {
+                tree.emit(editor, AsciiTable).await;
             }
             true
         })

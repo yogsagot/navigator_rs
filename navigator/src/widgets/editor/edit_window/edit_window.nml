@@ -1,5 +1,5 @@
 use crate::commands::PrintFile;
-use crate::widgets::editor::commands::{CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, GotoLineNumber, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
+use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, GotoLineNumber, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -249,6 +249,7 @@ EditWindow(Window):
                 key: "F6"
             MenuItem:
                 text: "Character ta~b~le"
+                command: AsciiTable
                 key: "Ctrl P"
             MenuItem:
                 text: "Line Dra~w~ing"

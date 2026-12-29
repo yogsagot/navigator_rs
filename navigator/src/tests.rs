@@ -46,6 +46,8 @@ use navkit::commands::Binding;
 
 use super::{Navigator, USAGE, filetypes, icons, parse_arguments, version_banner};
 
+/// Python's `tests/test_ascii_chart.py`.
+mod ascii_chart;
 /// Python's `tests/test_attr_dialog.py`.
 mod attr_dialog;
 /// Python's `tests/test_bookmarks.py`.

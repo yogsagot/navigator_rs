@@ -3912,10 +3912,11 @@ fn the_place_is_the_line_and_column_and_nothing_round_it() {
     );
     // `═══12:3 `: the column's 3 is column 6.
     assert_eq!(asked_after_click(|_| 6), goto);
-    // The bar before it, the space after it, and the character's code.
+    // The bar before it and the space after it; the character's code is
+    // the chart's.
     assert_eq!(asked_after_click(|_| 2), None);
     assert_eq!(asked_after_click(|_| 7), None);
-    assert_eq!(asked_after_click(|_| 9), None);
+    assert_eq!(asked_after_click(|_| 9), Some("ASCII Chart".to_string()));
 }
 
 #[test]
@@ -3958,4 +3959,83 @@ fn goto_line_remembers_what_was_typed() {
     run_app(&mut app, actions).unwrap();
     // Opened on it, selected, so typing replaces it.
     assert_eq!(*seen.lock().unwrap(), [("17".to_string(), Some(0))]);
+}
+
+// -- Ctrl+P / the info line's code: the character table --------------------------------------------
+
+/// The next *ASCII Chart* opens on `code`.
+fn chart_on(code: u8) {
+    crate::widgets::shell::ascii_chart::ascii_chart::LAST.with(|last| last.set(code));
+}
+
+#[test]
+fn ctrl_p_types_the_character_picked() {
+    chart_on(65);
+    let seen = text_editor(
+        b"xy\n",
+        vec![
+            press("right"),
+            with("p", true, false),
+            pause(),
+            press("right"),
+            press("enter"),
+            pause(),
+        ],
+    );
+    assert_eq!(seen.text, b"xBy\n");
+}
+
+#[test]
+fn a_box_drawing_character_goes_in_as_unicode() {
+    chart_on(0xB3);
+    let seen = text_editor(
+        b"a\n",
+        vec![with("p", true, false), pause(), press("enter"), pause()],
+    );
+    assert_eq!(seen.text, "│a\n".as_bytes());
+}
+
+#[test]
+fn a_click_on_the_info_lines_code_opens_the_chart() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"abc\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([
+        click_info(|editor| editor.code_indicator().0 as i32 + 1),
+        pause(),
+        record(&seen, modal_title),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some("ASCII Chart".to_string())]);
+}
+
+#[test]
+fn the_code_indicator_is_the_bracketed_code() {
+    let mut tree = navkit::Tree::new();
+    let id = FileEditor::insert(&mut tree, navkit::Frame::default());
+    navkit::testing::settle();
+    let editor = tree.get::<FileEditor>(id).unwrap();
+    let (start, end) = editor.code_indicator();
+    let text: String = editor
+        .info_text
+        .get_untracked()
+        .chars()
+        .skip(start)
+        .take(end - start)
+        .collect();
+    assert_eq!(text, "[000]");
+}
+
+// Beyond Python's: mutations showed this uncaught.
+
+#[test]
+fn code_0_goes_in_as_a_nul() {
+    chart_on(0);
+    let seen = text_editor(
+        b"a\n",
+        vec![with("p", true, false), pause(), press("enter"), pause()],
+    );
+    assert_eq!(seen.text, b"\0a\n");
 }

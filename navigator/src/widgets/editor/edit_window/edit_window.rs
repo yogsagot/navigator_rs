@@ -30,7 +30,7 @@ use navml::widgets::dialog::scroll_bar::ScrollEvent;
 use navml::widgets::window::Window;
 
 use crate::commands::PrintFile;
-use crate::editor::document::{decode, encode_into};
+use crate::editor::document::{Code, decode, encode_into};
 use crate::editor::save::write_file;
 use crate::file_history::{place_window, recorded, window_values};
 use crate::fileerase::writable;
@@ -38,11 +38,13 @@ use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
 use crate::widgets::editor::commands::{
-    BlockRead, BlockWrite, GotoLineNumber, PrintBlock, SaveText,
+    AsciiTable, BlockRead, BlockWrite, GotoLineNumber, PrintBlock, SaveText,
 };
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use crate::widgets::editor::goto_line_dialog::GotoLineDialog;
 use crate::widgets::manager::panel::panel::error_text;
+use crate::widgets::shell::ascii_chart::AsciiChart;
+use crate::widgets::shell::char_table::char_table::glyph;
 use crate::widgets::{Manager, Shell};
 
 #[allow(dead_code)]
@@ -483,6 +485,27 @@ pub async fn goto_line(waker: Waker, editor: WidgetId) {
     });
 }
 
+// -- Ctrl+P: the character table ---------------------------------------------
+
+/// `ASCIITable`, then `InputChar`: the character picked typed at the cursor.
+///
+/// Typed as the chart shows it -- the VGA's glyph, `│` for 179 and `☺` for
+/// 1 -- the text being Unicode where DN's was bytes; 0, whose glyph is a
+/// blank, is a NUL.
+pub async fn ascii_table(waker: Waker, editor: WidgetId) {
+    let answer = Dialog::execute(&waker, |tree| AsciiChart::insert(tree, Frame::default())).await;
+    let Some(code) = answer.ok().and_then(|answer| answer.get::<u8>().copied()) else {
+        return;
+    };
+    waker.call(move |context| {
+        context.tree.focus(editor);
+        if let Some(found) = context.tree.get::<FileEditor>(editor) {
+            let typed = if code == 0 { '\0' } else { glyph(code) };
+            found.type_text(&[Code::of(typed)]);
+        }
+    });
+}
+
 // -- ^K P / Shift+F8 and F8 ---------------------------------------------------
 
 /// `Print(On)` (`EDITOR.PAS`), Shift+F8: the block, as `GetSelection` gave
@@ -694,6 +717,7 @@ impl Widget for EditWindow {
             EventType::of::<PrintBlock>(),
             EventType::of::<PrintFile>(),
             EventType::of::<GotoLineNumber>(),
+            EventType::of::<AsciiTable>(),
         ]
     }
 
@@ -738,6 +762,13 @@ impl Widget for EditWindow {
         if event.is::<GotoLineNumber>() {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(goto_line(waker, self.editor));
+            }
+            return handled(true);
+        }
+        // Ctrl+P: a task, since it asks for the character.
+        if event.is::<AsciiTable>() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(ascii_table(waker, self.editor));
             }
             return handled(true);
         }

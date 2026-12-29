@@ -1755,6 +1755,27 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   clamps to the last line). Tests beyond Python's (mutations showed them uncaught): the number reader, the place's
   edges and the code beside it, the typing run ended, the text remembered and selected. The pty driver's `gotoline`
   mode goes to a line, reopens, types nonsense, and clicks the place.
+- ASCII chart (Python's `29829c050`): **Ctrl+P in the editor is DN's `cmASCIITable`** (nav's `AsciiTable` "Character
+  table", in the editor's table, handled by the `EditWindow`; Editor > Misc > *Character table*), and a left press on
+  the info line's `[nnn]` raises it too (`FileEditor::code_indicator`: a space after the place to the `]`, DN's
+  `cmSpecChar`). Rust-only **`CharTable`** (`widgets/shell/char_table/`, DN's `TTable`: `code: Reactive<i32>`, 32x8
+  of `cp437` glyphs through `glyph`, the caret on the code -- the sheet's `CharTable` rule says `block` --, arrows,
+  Home/End, a press or drag moves it and focuses, a left double click emits navml's `ChosenEvent`, its node carrying
+  the code) and markup+Rust **`AsciiChart(Dialog)`** (`widgets/shell/ascii_chart/`, `TASCIIChart`, 34x12, the
+  dialog's row and message hidden, the report `  Char: c Decimal: nnn Hex: hh` from an effect registered in
+  `mounted`). Its keys are an instance `KeyEvent` handler over `Modal`'s (calling `Modal::shortcut_key` itself):
+  Enter, Ctrl+B and Ctrl+P take the code, any printable character with a code-page-437 code (`code_of`) is taken at
+  once, others are swallowed; with the buttons hidden `Default` is disabled, so Enter reaches it. OK answers
+  `Answer::of(u8)`; the code last taken is the thread-local `ascii_chart::LAST` (Python's module `_last`, `p` to
+  start). `edit_window::ascii_table` types the glyph, a NUL for 0. Python's `test_ascii_chart.py` is
+  `navigator/src/tests/ascii_chart.rs` (the chart run through `Dialog::execute` in a Navigator; a double click is
+  two posted presses); `CharTable` has unit tests of its own. Tests beyond Python's (mutations showed them
+  uncaught): the grid's edges, the caret, the mouse (press, drag, release, another button, a right double click),
+  the blank past the grid, Ctrl+B and Ctrl+P, the hidden row and message, NUL for 0; the place test's click on the
+  code now expects the chart. Equivalent mutants left: `code_of`'s ASCII fast path and its search starting at 1 (a
+  printable ASCII character is its own glyph, and the space is caught first), the swallowing `return true` (nothing
+  under the chart takes a plain letter), and focusing the editor after the chart (the desktop gives it back). The pty
+  driver's `asciichart` mode picks, types, and clicks the code.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1766,7 +1787,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `15eb53111` "Go to line dialog". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `29829c050` "ASCII chart". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1777,7 +1798,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `29829c050` "ASCII chart". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `7b3476eaa` "AsciiTable". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
