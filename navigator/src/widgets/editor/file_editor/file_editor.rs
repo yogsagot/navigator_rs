@@ -49,15 +49,16 @@ use crate::editor::document::{
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
-    BlockEnd, BlockRead, BlockStart, BlockWrite, CapitalizeBlock, Clear, ClipboardCopy,
+    BlockEnd, BlockRead, BlockStart, BlockWrite, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy,
     ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack, DeleteChar, DeleteLine, DeleteToEnd,
     DeleteWordLeft, DeleteWordRight, GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine,
     InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd,
     MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker,
-    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SwitchInsert, TabKey, TextEnd, TextStart, Undo,
-    UnindentBlock, UpcaseBlock, VerticalBlocks, WordLeft, WordRight, movement_extend,
+    ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, SwitchBlock, SwitchInsert, TabKey,
+    TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
+use navml::widgets::dialog::dialog::Dialog;
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
 /// Ctrl+Right and the word deletes, less DOS's end-of-file mark `^Z`.
@@ -222,6 +223,256 @@ fn capitalized(text: &str) -> String {
     out
 }
 
+/// The default context's precision of Python's `decimal`, to which every
+/// sum is rounded, half to even.
+const SUM_DIGITS: usize = 28;
+
+/// The largest exponent Python's default context allows, either way.  A
+/// number past it counts as nothing here, where Python raises.
+const SUM_EXPONENT: i64 = 999_999;
+
+/// A decimal number exactly: `coefficient` (most significant digit first,
+/// none for nought) times ten to `exponent`.  Python's `Decimal`, which no
+/// allowed crate has.
+#[derive(Clone, Debug, Default)]
+struct Exact {
+    negative: bool,
+    coefficient: Vec<u8>,
+    exponent: i64,
+}
+
+impl Exact {
+    /// What Pascal's `Val` reads as a real -- a sign, digits with a point,
+    /// an exponent (Python's `_NUMBER`, ASCII digits only) -- or None.
+    fn parse(text: &str) -> Option<Exact> {
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        let negative = matches!(bytes.first(), Some(b'-'));
+        if matches!(bytes.first(), Some(b'+' | b'-')) {
+            at = 1;
+        }
+        let digits = |at: &mut usize| {
+            let start = *at;
+            while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+                *at += 1;
+            }
+            &bytes[start..*at]
+        };
+        let whole = digits(&mut at);
+        let mut fraction: &[u8] = &[];
+        if bytes.get(at) == Some(&b'.') {
+            at += 1;
+            fraction = digits(&mut at);
+        }
+        if whole.is_empty() && fraction.is_empty() {
+            return None;
+        }
+        let mut exponent: i64 = 0;
+        if matches!(bytes.get(at), Some(b'e' | b'E')) {
+            at += 1;
+            let sign = match bytes.get(at) {
+                Some(b'-') => {
+                    at += 1;
+                    -1
+                }
+                Some(b'+') => {
+                    at += 1;
+                    1
+                }
+                _ => 1,
+            };
+            let power = digits(&mut at);
+            if power.is_empty() {
+                return None;
+            }
+            let power = std::str::from_utf8(power).ok()?.trim_start_matches('0');
+            exponent = if power.len() > 12 {
+                return None;
+            } else {
+                sign * power.parse::<i64>().unwrap_or(0)
+            };
+        }
+        if at != bytes.len() {
+            return None;
+        }
+        let mut coefficient: Vec<u8> = whole.iter().chain(fraction).map(|b| b - b'0').collect();
+        let leading = coefficient.iter().take_while(|&&digit| digit == 0).count();
+        coefficient.drain(..leading);
+        let exponent = exponent - fraction.len() as i64;
+        let adjusted = exponent + coefficient.len() as i64 - 1;
+        if !coefficient.is_empty() && !(-SUM_EXPONENT..=SUM_EXPONENT).contains(&adjusted) {
+            return None;
+        }
+        Some(Exact {
+            negative: negative && !coefficient.is_empty(),
+            coefficient,
+            exponent,
+        })
+    }
+
+    /// The coefficient as digits at `exponent`, which is no greater than
+    /// the number's own.
+    fn digits_at(&self, exponent: i64) -> Vec<u8> {
+        let mut digits = self.coefficient.clone();
+        digits.resize(digits.len() + (self.exponent - exponent) as usize, 0);
+        digits
+    }
+
+    /// `self + other`, exact, then rounded to [`SUM_DIGITS`] as Python's
+    /// context rounds a sum.
+    fn add(&self, other: &Exact) -> Exact {
+        let exponent = self.exponent.min(other.exponent);
+        let (a, b) = (self.digits_at(exponent), other.digits_at(exponent));
+        let (coefficient, negative) = if self.negative == other.negative {
+            (add_digits(&a, &b), self.negative)
+        } else {
+            match compare_digits(&a, &b) {
+                std::cmp::Ordering::Less => (subtract_digits(&b, &a), other.negative),
+                _ => (subtract_digits(&a, &b), self.negative),
+            }
+        };
+        let mut sum = Exact {
+            negative,
+            coefficient,
+            exponent,
+        };
+        sum.round();
+        sum
+    }
+
+    /// Leading noughts away, then at most [`SUM_DIGITS`] digits, half to
+    /// even.
+    fn round(&mut self) {
+        let leading = self
+            .coefficient
+            .iter()
+            .take_while(|&&digit| digit == 0)
+            .count();
+        self.coefficient.drain(..leading);
+        if self.coefficient.is_empty() {
+            self.negative = false;
+            return;
+        }
+        if self.coefficient.len() <= SUM_DIGITS {
+            return;
+        }
+        let dropped = self.coefficient.split_off(SUM_DIGITS);
+        self.exponent += dropped.len() as i64;
+        let first = dropped[0];
+        let rest = dropped[1..].iter().any(|&digit| digit != 0);
+        let odd = self.coefficient[SUM_DIGITS - 1] % 2 == 1;
+        if first > 5 || (first == 5 && (rest || odd)) {
+            self.coefficient = add_digits(&self.coefficient, &[1]);
+            if self.coefficient.len() > SUM_DIGITS {
+                self.coefficient.pop();
+                self.exponent += 1;
+            }
+        }
+    }
+
+    /// `format(total, "f")`: no exponent, the point where the digits say.
+    fn fixed(&self) -> String {
+        let mut digits: String = if self.coefficient.is_empty() {
+            "0".to_string()
+        } else {
+            self.coefficient
+                .iter()
+                .map(|digit| char::from(b'0' + digit))
+                .collect()
+        };
+        if self.exponent >= 0 {
+            if !self.coefficient.is_empty() {
+                digits.extend(std::iter::repeat_n('0', self.exponent as usize));
+            }
+        } else {
+            let places = (-self.exponent) as usize;
+            if digits.len() > places {
+                digits.insert(digits.len() - places, '.');
+            } else {
+                digits = format!("0.{}{digits}", "0".repeat(places - digits.len()));
+            }
+        }
+        if self.negative {
+            format!("-{digits}")
+        } else {
+            digits
+        }
+    }
+}
+
+fn compare_digits(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    let strip = |digits: &[u8]| digits.iter().skip_while(|&&digit| digit == 0).count();
+    let (a_len, b_len) = (strip(a), strip(b));
+    a_len
+        .cmp(&b_len)
+        .then_with(|| a[a.len() - a_len..].cmp(&b[b.len() - b_len..]))
+}
+
+fn add_digits(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
+    let (mut i, mut j, mut carry) = (a.len(), b.len(), 0);
+    while i > 0 || j > 0 || carry > 0 {
+        let mut digit = carry;
+        if i > 0 {
+            i -= 1;
+            digit += a[i];
+        }
+        if j > 0 {
+            j -= 1;
+            digit += b[j];
+        }
+        out.push(digit % 10);
+        carry = digit / 10;
+    }
+    out.reverse();
+    out
+}
+
+/// `a - b`, `a` being the greater.
+fn subtract_digits(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(a.len());
+    let (mut j, mut borrow) = (b.len(), 0i8);
+    for i in (0..a.len()).rev() {
+        let mut digit = a[i] as i8 - borrow;
+        if j > 0 {
+            j -= 1;
+            digit -= b[j] as i8;
+        }
+        borrow = i8::from(digit < 0);
+        out.push((digit + 10 * borrow) as u8);
+    }
+    out.reverse();
+    out
+}
+
+/// `CalcBlock`'s sum of `pieces`, each with its blanks removed
+/// (`DelSpaces`).
+///
+/// A piece that is not a number counts as nothing, as `Val`'s failure left
+/// 0.  Written as `Str(R:0:20)` was, its trailing zeros and point cut -- but
+/// added exactly, as Python's `Decimal` adds, where DN's 6-byte `Real` would
+/// print 0.1 + 0.2 with its binary error.
+pub fn block_sum(pieces: &[String]) -> String {
+    let mut total = Exact::default();
+    for piece in pieces {
+        if let Some(number) = Exact::parse(&piece.replace(' ', "")) {
+            total = total.add(&number);
+        }
+    }
+    let mut written = total.fixed();
+    if written.contains('.') {
+        written = written
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string();
+    }
+    if written.is_empty() || written == "-0" {
+        "0".to_string()
+    } else {
+        written
+    }
+}
+
 /// Markers 1 to 9: `(line, col)` where set.
 pub type Markers = [Option<(usize, usize)>; MARKERS];
 
@@ -263,6 +514,10 @@ pub struct FileEditor {
     /// [`FileEditor::rectangle`] is what it covers.  Only one of the two
     /// blocks is ever marked, the one [`FileEditor::vertical_blocks`] says.
     pub column_block: Reactive<Corners>,
+    /// `not BlockVisible`: the block marked but hidden by ^K H / Alt+H.  It
+    /// is neither painted nor acted on, follows the edits all the same, and
+    /// shows again at a second ^K H or as soon as anything marks.
+    pub block_hidden: Reactive<bool>,
     /// The block's fixed end while the left button drags, else None.
     drag_from: Rc<Cell<Option<End>>>,
     /// A block end ^K B or ^K K set with no block marked, waiting for the
@@ -358,6 +613,7 @@ impl FileEditor {
             vertical_blocks,
             block,
             column_block,
+            block_hidden: Reactive::new(false).named("FileEditor.block_hidden"),
             drag_from: Rc::default(),
             half_mark,
             markers: Rc::default(),
@@ -747,19 +1003,27 @@ impl FileEditor {
         }
     }
 
-    /// Whether a block of either kind is marked; tracked, for `enables`.
-    pub fn has_block(&self) -> bool {
+    /// Whether a block is marked, shown or hidden; tracked.
+    pub fn marked(&self) -> bool {
         self.block.get().is_some() || self.column_block.get().is_some()
+    }
+
+    /// DN's `BlockVisible and ValidBlock`: a block marked and shown, to act
+    /// on; tracked, for `enables`.
+    pub fn has_block(&self) -> bool {
+        self.marked() && !self.block_hidden.get()
     }
 
     fn unmark(&self) {
         self.block.set(None);
         self.column_block.set(None);
+        self.block_hidden.set(false);
         self.half_mark.set(None);
     }
 
     /// Mark from `anchor` to `here`; nothing, if the two enclose nothing.
     fn set_block(&self, anchor: End, here: End) {
+        self.block_hidden.set(false);
         match (anchor, here) {
             (End::Cell(a, x), End::Cell(b, y)) => {
                 self.column_block.set((x != y).then_some(((a, x), (b, y))));
@@ -989,6 +1253,7 @@ impl FileEditor {
     }
 
     fn set_ordered(&self, start: End, end: End) {
+        self.block_hidden.set(false);
         match (start, end) {
             (End::Cell(a, x), End::Cell(b, y)) => {
                 let fits = a <= b && x < y;
@@ -1286,6 +1551,7 @@ impl FileEditor {
         self.begin_replacing(None);
         self.column_block.set(None);
         self.vertical_blocks.set(false);
+        self.block_hidden.set(false);
         let at = self.pad();
         let end = self.insert_at(at, &inserted);
         self.block.set((at < end).then_some((at, end)));
@@ -1300,7 +1566,8 @@ impl FileEditor {
         } else if command.is::<BlockEnd>() {
             self.mark_end(false);
         } else if command.is::<HideBlock>() {
-            self.unmark();
+            // `BlockVisible := not BlockVisible`.
+            self.block_hidden.update(|hidden| !hidden);
         } else if command.is::<MarkWord>() {
             self.unmark();
             self.mark_word();
@@ -1337,9 +1604,145 @@ impl FileEditor {
     }
 
     /// Switch between column and stream blocks; what is marked is unmarked.
+    /// `cmSwitchBlock`: `VertBlock := not VertBlock`.
+    ///
+    /// DN's block was two points whichever kind it was, so the one marked
+    /// stays and is read the other way: a stream block becomes the rectangle
+    /// between its ends, a rectangle the stream from its top-left to its
+    /// bottom-right.  One that would enclose nothing goes.  Hidden stays
+    /// hidden.
     fn switch_vertical_blocks(&self) {
-        self.unmark();
+        let tab = self.tab_size;
+        if let Some((start, end)) = self.block.get_untracked() {
+            let first = (start.line, self.column(start));
+            let last = (end.line, self.column(end));
+            self.block.set(None);
+            self.column_block
+                .set((first.1 != last.1).then_some((first, last)));
+        } else if let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) {
+            let bottom = bottom.min(self.line_total().saturating_sub(1));
+            let place = |line: usize, col: usize| {
+                let text = self.line_text(line);
+                Pos::new(line, columns::index_at(&text, col, tab).0.min(text.len()))
+            };
+            let (start, end) = (place(top.min(bottom), left), place(bottom, right));
+            self.column_block.set(None);
+            self.block.set((start < end).then_some((start, end)));
+        }
+        if !untracked(|| self.marked()) {
+            self.block_hidden.set(false);
+        }
         self.vertical_blocks.update(|vertical| !vertical);
+    }
+
+    // -- ^K S and Alt+Ins: the column block's lines sorted, its numbers summed
+
+    /// `dlED_VertNeed`, word for word.
+    pub const VERTICAL_NEEDED: &'static str = "Vertical blocks need for this operation";
+
+    /// `ErrMsg(dlED_VertNeed)`: Sort and Calculate refuse a stream block.
+    fn vertical_needed(tree: &mut Tree) {
+        let Some(waker) = tree.waker() else {
+            return;
+        };
+        let _ = tree.spawn(async move {
+            let _ = Dialog::execute(&waker, |tree| {
+                let id = Dialog::insert(tree, Frame::default());
+                let dialog = tree.get::<Dialog>(id).expect("a Dialog");
+                dialog.modal().title.set("Error".to_string());
+                dialog.prompt.set(FileEditor::VERTICAL_NEEDED.to_string());
+                dialog.buttons.set("ok".to_string());
+                id
+            })
+            .await;
+        });
+    }
+
+    /// `SortBlock` (`EDITOR.PAS`): the lines the column block spans,
+    /// ordered by what stands in its columns.
+    ///
+    /// The keys compare as code points, case and all, as Pascal's `<`
+    /// compared them.  Each line keeps the ending of the place it lands in.
+    /// Two departures: a stable sort, where DN's quicksort could swap lines
+    /// whose keys are equal, and an undo, where DN threw its undo record
+    /// away.
+    fn sort_block(&self) {
+        let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) else {
+            return;
+        };
+        let (old, endings) = {
+            let buffer = self.buffer.borrow();
+            let document = &buffer.document;
+            let bottom = bottom.min(document.lines.len().saturating_sub(1));
+            if bottom <= top {
+                return;
+            }
+            (
+                document.lines[top..=bottom].to_vec(),
+                document.endings[top..bottom].to_vec(),
+            )
+        };
+        let bottom = top + old.len() - 1;
+        let tab = self.tab_size;
+        let key = |text: &Text| {
+            let (i, j) = columns::span(text, left, right, tab);
+            text[i..j].to_vec()
+        };
+        let mut new = old.clone();
+        new.sort_by_key(key);
+        if new == old {
+            return;
+        }
+        let mut text = Text::new();
+        for (line, ending) in new.iter().zip(&endings) {
+            text.extend(line);
+            text.extend(ending.text());
+        }
+        text.extend(new.last().expect("two lines at least"));
+        let corners = self.column_block.get_untracked();
+        self.moved();
+        self.begin(None);
+        self.delete_range(Pos::new(top, 0), Pos::new(bottom, old[old.len() - 1].len()));
+        self.insert_at(Pos::new(top, 0), &text);
+        self.column_block.set(corners);
+        self.end();
+    }
+
+    /// `CalcBlock` (`EDITOR.PAS`): the numbers in the column block's
+    /// columns, added up and put on the clipboard (`cmPutInClipboard`), the
+    /// text untouched -- the sum is pasted where it is wanted.
+    fn calc_block(&self, tree: &Tree) {
+        let Some((top, left, bottom, right)) = untracked(|| self.rectangle()) else {
+            return;
+        };
+        let pieces: Vec<String> = {
+            let buffer = self.buffer.borrow();
+            let lines = &buffer.document.lines;
+            (top..=bottom.min(lines.len().saturating_sub(1)))
+                .map(|number| {
+                    let line = &lines[number];
+                    let (i, j) = columns::span(line, left, right, self.tab_size);
+                    string_of(&line[i..j])
+                })
+                .collect()
+        };
+        tree.copy_to_clipboard(&block_sum(&pieces), false);
+    }
+
+    /// Sort and Calculate: a column block, or the error box.
+    fn column_command(&self, tree: &mut Tree, command: &dyn Any) -> bool {
+        let sort = command.is::<SortBlock>();
+        if !sort && !command.is::<CalcBlock>() {
+            return false;
+        }
+        if self.column_block.get_untracked().is_none() {
+            FileEditor::vertical_needed(tree);
+        } else if sort {
+            self.sort_block();
+        } else {
+            self.calc_block(tree);
+        }
+        true
     }
 
     /// `cmCut`, `cmCopy`, `cmPaste` and `cmClear`, which reach the
@@ -1360,11 +1763,22 @@ impl FileEditor {
         true
     }
 
+    /// [`FileEditor::block_columns`] of line `number`: what is painted
+    /// marked on it.
+    #[cfg(test)]
+    pub fn painted_columns(&self, number: usize) -> Option<(usize, usize)> {
+        let lines = self.buffer.borrow().document.lines.clone();
+        untracked(|| self.block_columns(&lines, number))
+    }
+
     /// The columns line `number` has in the block, end exclusive, or None.
     ///
     /// A line whose break is in the block gets one more, so an empty line
     /// inside it shows.
     fn block_columns(&self, lines: &[Text], number: usize) -> Option<(usize, usize)> {
+        if self.block_hidden.get() {
+            return None;
+        }
         if let Some((top, left, bottom, right)) = self.rectangle() {
             return (top..=bottom).contains(&number).then_some((left, right));
         }
@@ -1881,7 +2295,7 @@ impl FileEditor {
             self.overwrite.update(|overwrite| !overwrite);
         } else if command.is::<Undo>() {
             self.undo();
-        } else if command.is::<VerticalBlocks>() {
+        } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
         } else {
             return false;
@@ -2024,7 +2438,11 @@ impl Widget for FileEditor {
             ("ctrl+insert", binding(ClipboardCopy)),
             ("shift+insert", binding(ClipboardPaste)),
             ("ctrl+delete", binding(Clear)),
+            ("alt+h", binding(HideBlock)),
+            ("alt+t", binding(SortBlock)),
+            ("alt+insert", binding(CalcBlock)),
         ];
+        keys.extend(wordstar!("ctrl+b" { "v" => SwitchBlock }));
         // `EDITOR COMMANDS`' two-key half: WordStar's Ctrl+K and Ctrl+Q.
         keys.extend(wordstar!("ctrl+k" {
             "b" => BlockStart,
@@ -2040,6 +2458,7 @@ impl Widget for FileEditor {
             "\\" => CapitalizeBlock,
             "t" => MarkWord,
             "l" => MarkLine,
+            "s" => SortBlock,
             "r" => BlockRead,
             "w" => BlockWrite,
             // ^K'1' to ^K'9': the digit alone, as DN's table has it.
@@ -2108,7 +2527,9 @@ impl Widget for FileEditor {
             EventType::of::<ClipboardCopy>(),
             EventType::of::<ClipboardPaste>(),
             EventType::of::<Clear>(),
-            EventType::of::<VerticalBlocks>(),
+            EventType::of::<SwitchBlock>(),
+            EventType::of::<SortBlock>(),
+            EventType::of::<CalcBlock>(),
             EventType::of::<BlockStart>(),
             EventType::of::<BlockEnd>(),
             EventType::of::<HideBlock>(),
@@ -2140,10 +2561,12 @@ impl Widget for FileEditor {
             return self.buffer.borrow().can_undo();
         }
         let command = command as &dyn Any;
+        if command.is::<HideBlock>() {
+            return self.marked();
+        }
         let needs_block = command.is::<ClipboardCut>()
             || command.is::<ClipboardCopy>()
             || command.is::<Clear>()
-            || command.is::<HideBlock>()
             || command.is::<CopyBlock>()
             || command.is::<MoveBlock>()
             || command.is::<IndentBlock>()
@@ -2151,6 +2574,8 @@ impl Widget for FileEditor {
             || command.is::<UpcaseBlock>()
             || command.is::<LowcaseBlock>()
             || command.is::<CapitalizeBlock>()
+            || command.is::<SortBlock>()
+            || command.is::<CalcBlock>()
             || command.is::<MoveBlockStart>()
             || command.is::<MoveBlockEnd>();
         if needs_block {
@@ -2163,7 +2588,7 @@ impl Widget for FileEditor {
     /// force.
     fn checks(&self, _id: WidgetId, _tree: &Tree, command: &dyn Command) -> Option<bool> {
         (command as &dyn Any)
-            .is::<VerticalBlocks>()
+            .is::<SwitchBlock>()
             .then(|| self.vertical_blocks.get())
     }
 
@@ -2188,6 +2613,7 @@ impl Widget for FileEditor {
         let command = event as &dyn Any;
         handled(
             self.clipboard_command(tree, command)
+                || self.column_command(tree, command)
                 || self.block_command(command)
                 || self.command(command),
         )

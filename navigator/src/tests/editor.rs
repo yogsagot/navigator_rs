@@ -1120,6 +1120,8 @@ struct Marked {
     clipboard: Vec<(String, bool)>,
     /// The column block's rectangle, if one is marked.
     rectangle: Option<(usize, usize, usize, usize)>,
+    /// Whether a block is marked and shown: `has_block`.
+    shown: bool,
 }
 
 /// The editor on text.txt after `keys`: Shift+movements mark, the rest act.
@@ -1151,10 +1153,11 @@ fn marked_in(root: &Path, text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
             editor.encode(),
             (editor.line.get_untracked(), editor.col.get_untracked()),
             navkit::reactive::untracked(|| editor.rectangle()),
+            navkit::reactive::untracked(|| editor.has_block()),
         )
     }));
     run_app(&mut app, actions).unwrap();
-    let (block, block_text, text, cursor, rectangle) = seen.lock().unwrap().remove(0);
+    let (block, block_text, text, cursor, rectangle, shown) = seen.lock().unwrap().remove(0);
     let clipboard = terminal.state().clipboard.clone();
     Marked {
         block,
@@ -1163,6 +1166,7 @@ fn marked_in(root: &Path, text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
         cursor,
         clipboard,
         rectangle,
+        shown,
     }
 }
 
@@ -1514,10 +1518,11 @@ fn mouse_then(
             editor.encode(),
             (editor.line.get_untracked(), editor.col.get_untracked()),
             navkit::reactive::untracked(|| editor.rectangle()),
+            navkit::reactive::untracked(|| editor.has_block()),
         )
     }));
     run_app(&mut app, actions).unwrap();
-    let (block, block_text, text, cursor, rectangle) = seen.lock().unwrap().remove(0);
+    let (block, block_text, text, cursor, rectangle, shown) = seen.lock().unwrap().remove(0);
     let state = terminal.state();
     let marked = Marked {
         block,
@@ -1526,6 +1531,7 @@ fn mouse_then(
         cursor,
         clipboard: state.clipboard.clone(),
         rectangle,
+        shown,
     };
     let mut probe = probe.lock().unwrap().take().unwrap();
     probe.answers = answers.lock().unwrap().clone();
@@ -1893,32 +1899,47 @@ fn the_rectangle_moves_down_with_a_line_break_above_it() {
 }
 
 #[test]
-fn vertical_blocks_switches_unmarks_and_is_ticked() {
+fn ctrl_b_v_switches_column_blocks_keeping_the_block_and_is_ticked() {
     let (_directory, root) = files();
+    std::fs::write(root.join("text.txt"), b"abcdef\nghijkl\n").unwrap();
     let mut app = quiet_navigator(&root);
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<_>>>| {
+        record(seen, |context| {
+            let window = editor_window(&context.tree).unwrap();
+            let id = context.tree.get::<EditWindow>(window).unwrap().editor;
+            let editor = editor(&context.tree);
+            let command = crate::widgets::editor::commands::SwitchBlock;
+            (
+                editor.vertical_blocks.get_untracked(),
+                context.tree.command_checked_from(&command, Some(id)),
+                editor.block.get_untracked(),
+                navkit::reactive::untracked(|| editor.rectangle()),
+            )
+        })
+    };
     let mut actions = edit_text();
-    actions.push(shifted_key("right"));
-    actions.push(Action::call(|context| {
-        let origin = context.tree.origin().unwrap();
-        context
-            .tree
-            .emit_soon(origin, crate::widgets::editor::commands::VerticalBlocks);
-    }));
-    actions.push(pause());
-    actions.push(record(&seen, |context| {
-        let window = editor_window(&context.tree).unwrap();
-        let id = context.tree.get::<EditWindow>(window).unwrap().editor;
-        let editor = editor(&context.tree);
-        let command = crate::widgets::editor::commands::VerticalBlocks;
-        (
-            editor.vertical_blocks.get_untracked(),
-            navkit::reactive::untracked(|| editor.has_block()),
-            context.tree.command_checked_from(&command, Some(id)),
-        )
-    }));
+    actions.push(press("right"));
+    actions.extend(shifted_times("right", 2));
+    actions.push(shifted_key("down"));
+    actions.push(ctrl("b"));
+    actions.extend(typed("v"));
+    actions.push(look(&seen));
+    actions.extend([ctrl("b"), ctrl("v"), look(&seen)]);
     run_app(&mut app, actions).unwrap();
-    assert_eq!(seen.lock().unwrap()[0], (true, false, Some(true)));
+    // The stream (0,1)-(1,3) is the rectangle with those corners, and back.
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (true, Some(true), None, Some((0, 1, 1, 3))),
+            (
+                false,
+                Some(false),
+                Some((Pos::new(0, 1), Pos::new(1, 3))),
+                None
+            ),
+        ]
+    );
 }
 
 // Beyond Python's: mutations showed these uncaught.
@@ -2105,13 +2126,85 @@ fn the_info_line_shows_a_chord_waiting() {
 }
 
 #[test]
-fn ctrl_k_h_unmarks_and_t_and_l_mark_a_word_and_a_line() {
+fn ctrl_k_t_and_l_mark_a_word_and_a_line() {
     let seen = text_editor(b"one two\nthree\n", then(vec![rights(5), ctrl_k("t")]));
     assert_eq!(seen.block_text, "two");
     let seen = text_editor(b"one two\nthree\n", ctrl_k("l"));
     assert_eq!(seen.block_text, "one two\n");
-    let seen = text_editor(b"one two\nthree\n", then(vec![ctrl_k("l"), ctrl_k("h")]));
-    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn ctrl_k_h_and_alt_h_hide_the_block_and_show_it_again() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<_>>>| {
+        record(seen, |context| {
+            let editor = editor(&context.tree);
+            navkit::reactive::untracked(|| {
+                (
+                    editor.has_block(),
+                    editor.marked(),
+                    editor.painted_columns(0),
+                )
+            })
+        })
+    };
+    text_editor(
+        b"abcdef\n",
+        then(vec![
+            shifted_times("right", 2),
+            vec![look(&seen)],
+            ctrl_k("h"),
+            vec![look(&seen), chord("h", false, false, true), look(&seen)],
+        ]),
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (true, true, Some((0, 2))),
+            (false, true, None),
+            (true, true, Some((0, 2)))
+        ]
+    );
+}
+
+#[test]
+fn a_hidden_block_waits_out_the_block_commands_and_follows_edits() {
+    use crate::widgets::editor::commands::{Clear, CopyBlock};
+
+    let enabled = Arc::new(Mutex::new(Vec::new()));
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![press("right")],
+            shifted_times("right", 2),
+            vec![chord("h", false, false, true), press("home")],
+            typed("xy"),
+            vec![record(&enabled, |context| {
+                let tree = &context.tree;
+                (
+                    tree.command_enabled(&Clear),
+                    tree.command_enabled(&CopyBlock),
+                )
+            })],
+        ]),
+    );
+    assert_eq!(enabled.lock().unwrap()[0], (false, false));
+    // Moved with the text typed before it.
+    assert_eq!(seen.block, Some((Pos::new(0, 3), Pos::new(0, 5))));
+}
+
+#[test]
+fn marking_anew_shows_a_hidden_block() {
+    let seen = text_editor(
+        b"abcdef\n",
+        then(vec![
+            shifted_times("right", 2),
+            vec![chord("h", false, false, true), press("end")],
+            ctrl_k("k"),
+        ]),
+    );
+    assert_eq!(seen.block_text, "abcdef");
+    assert!(seen.shown);
 }
 
 /// Two Shift+Right, Down, End: "ab" marked and the cursor at the end of
@@ -2278,13 +2371,13 @@ fn an_edit_drops_a_half_made_mark() {
 
 #[test]
 fn unmarking_drops_a_half_made_mark() {
+    // ^K H only hides now; a movement without *Persistent blocks* unmarks.
+    without_persistent_blocks();
     let seen = text_editor(
         b"abcdef\n",
         then(vec![
             vec![press("right")],
             ctrl_k("b"),
-            ctrl_k("l"),
-            ctrl_k("h"),
             rights(2),
             ctrl_k("k"),
         ]),
@@ -3049,4 +3142,309 @@ fn a_marker_with_a_sign_is_unreadable() {
         })],
     );
     assert_eq!(seen.lock().unwrap()[0], ",3:4,,,,,,,");
+}
+
+// -- ^K S / Alt+T: sort block ----------------------------------------------------------------------
+
+/// Keys marking a column block from (0, `left`), `width` wide, `down` lines
+/// further.
+fn column_marked(left: usize, width: usize, down: usize) -> Vec<Action> {
+    then(vec![
+        rights(left),
+        shifted_times("right", width),
+        shifted_times("down", down),
+    ])
+}
+
+fn alt(name: &str) -> Action {
+    chord(name, false, false, true)
+}
+
+#[test]
+fn sort_orders_the_lines_by_the_blocks_columns() {
+    let seen = columns_editor(
+        b"x 3 c\ny 1 a\nz 2 b\nkeep\n",
+        then(vec![column_marked(2, 1, 2), vec![alt("t")]]),
+    );
+    assert_eq!(seen.text, b"y 1 a\nz 2 b\nx 3 c\nkeep\n");
+    assert_eq!(seen.rectangle, Some((0, 2, 2, 3)));
+}
+
+#[test]
+fn sort_by_ctrl_k_s_keeps_each_places_line_ending_and_one_undo_restores() {
+    let text = b"b\r\na\nc";
+    let seen = columns_editor(text, then(vec![column_marked(0, 1, 2), ctrl_k("s")]));
+    assert_eq!(seen.text, b"a\r\nb\nc");
+    let seen = columns_editor(
+        text,
+        then(vec![
+            column_marked(0, 1, 2),
+            ctrl_k("s"),
+            vec![alt("backspace")],
+        ]),
+    );
+    assert_eq!(seen.text, text);
+}
+
+#[test]
+fn sort_is_case_sensitive_and_stable() {
+    let seen = columns_editor(
+        b"b2\na1\nB3\nb4\n",
+        then(vec![column_marked(0, 1, 3), vec![alt("t")]]),
+    );
+    assert_eq!(seen.text, b"B3\na1\nb2\nb4\n");
+}
+
+#[test]
+fn sort_needs_a_column_block() {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let seen = text_editor(
+        b"b\na\n",
+        vec![shifted_key("down"), alt("t"), pause(), modal_prompt(&said)],
+    );
+    assert_eq!(
+        *said.lock().unwrap(),
+        [Some(FileEditor::VERTICAL_NEEDED.to_string())]
+    );
+    assert_eq!(
+        FileEditor::VERTICAL_NEEDED,
+        "Vertical blocks need for this operation"
+    );
+    assert_eq!(seen.text, b"b\na\n");
+}
+
+// -- Alt+Ins: calculate sum ------------------------------------------------------------------------
+
+#[test]
+fn alt_ins_puts_the_column_blocks_sum_on_the_clipboard() {
+    let text = b"a  12.5 x\nb   0.1 y\nc  n/a  z\nd  -2   w\n";
+    let seen = columns_editor(
+        text,
+        then(vec![column_marked(2, 5, 3), vec![alt("insert")]]),
+    );
+    assert_eq!(seen.clipboard, [("10.6".to_string(), false)]);
+    // The text is left alone.
+    assert_eq!(seen.text, text);
+}
+
+#[test]
+fn the_sum_is_exact_and_written_without_trailing_zeros() {
+    use crate::widgets::editor::file_editor::file_editor::block_sum;
+
+    let sum =
+        |pieces: &[&str]| block_sum(&pieces.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+    assert_eq!(sum(&["0.1", "0.2"]), "0.3");
+    // Blanks removed, a word is nothing.
+    assert_eq!(sum(&[" 1 000", "x", "-3"]), "997");
+    assert_eq!(sum(&["1e2", "2.50"]), "102.5");
+    assert_eq!(sum(&[]), "0");
+}
+
+#[test]
+fn calculate_needs_a_column_block() {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let seen = text_editor(
+        b"1\n2\n",
+        vec![
+            shifted_key("down"),
+            alt("insert"),
+            pause(),
+            modal_prompt(&said),
+        ],
+    );
+    assert_eq!(
+        *said.lock().unwrap(),
+        [Some(FileEditor::VERTICAL_NEEDED.to_string())]
+    );
+    assert!(seen.clipboard.is_empty());
+}
+
+#[test]
+fn ctrl_k_u_stays_unindent() {
+    use crate::widgets::editor::commands::UnindentBlock;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"a\n",
+        vec![record(&seen, |context| {
+            let table = navkit::commands::key_table(editor(&context.tree)).unwrap();
+            let bound = table.get("ctrl+k u").expect("bound").clone();
+            navkit::commands::same_command(bound.as_ref(), &UnindentBlock)
+        })],
+    );
+    assert!(seen.lock().unwrap()[0]);
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn the_sum_refuses_what_is_not_a_number_and_rounds_as_python_s_decimal() {
+    use crate::widgets::editor::file_editor::file_editor::block_sum;
+
+    let sum =
+        |pieces: &[&str]| block_sum(&pieces.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+    assert_eq!(sum(&["1e"]), "0");
+    assert_eq!(sum(&["1.2.3"]), "0");
+    assert_eq!(sum(&["0.05"]), "0.05");
+    assert_eq!(sum(&["1", "-3"]), "-2");
+    // 28 digits, half to even.
+    assert_eq!(
+        sum(&["10000000000000000000000000025"]),
+        "10000000000000000000000000020"
+    );
+    assert_eq!(
+        sum(&["10000000000000000000000000035"]),
+        "10000000000000000000000000040"
+    );
+    assert_eq!(
+        sum(&["100000000000000000000000000251"]),
+        "100000000000000000000000000300"
+    );
+    assert_eq!(
+        sum(&["9999999999999999999999999999", "0.5"]),
+        "10000000000000000000000000000"
+    );
+    assert_eq!(
+        sum(&["9999999999999999999999999999", "0.4"]),
+        "9999999999999999999999999999"
+    );
+}
+
+/// `text` in an editor whose block is hidden by Alt+H after Shift+Right
+/// twice, then `keys`.
+fn hidden_then(text: &[u8], keys: Vec<Action>) -> Marked {
+    let mut actions = shifted_times("right", 2);
+    actions.push(chord("h", false, false, true));
+    actions.extend(keys);
+    text_editor(text, actions)
+}
+
+#[test]
+fn any_marking_shows_a_hidden_block() {
+    // ^K L, Shift+Right, and a file read in.
+    assert!(hidden_then(b"abcdef\n", ctrl_k("l")).shown);
+    assert!(hidden_then(b"abcdef\n", vec![shifted_key("right")]).shown);
+    let (_directory, root) = files();
+    std::fs::write(root.join("piece.txt"), b"XY").unwrap();
+    let seen = marked_in(
+        &root,
+        Some(b"abcdef\n"),
+        then(vec![
+            shifted_times("right", 2),
+            vec![chord("h", false, false, true), press("end")],
+            ctrl_k("r"),
+            named("piece.txt"),
+        ]),
+    );
+    assert!(seen.shown);
+    assert_eq!(seen.block_text, "XY");
+}
+
+#[test]
+fn hide_wants_a_block_and_sort_and_calculate_a_shown_one() {
+    use crate::widgets::editor::commands::{CalcBlock, HideBlock, SortBlock};
+
+    let enabled = |seen: &Arc<Mutex<Vec<_>>>| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            (
+                tree.command_enabled(&HideBlock),
+                tree.command_enabled(&SortBlock),
+                tree.command_enabled(&CalcBlock),
+            )
+        })
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    text_editor(
+        b"abcdef\n",
+        then(vec![
+            vec![enabled(&seen)],
+            shifted_times("right", 2),
+            vec![
+                enabled(&seen),
+                chord("h", false, false, true),
+                enabled(&seen),
+            ],
+        ]),
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (false, false, false),
+            (true, true, true),
+            (true, false, false)
+        ]
+    );
+}
+
+#[test]
+fn switching_drops_a_block_that_would_enclose_nothing() {
+    // A stream block down one line in the same column is no rectangle.
+    let seen = text_editor(
+        b"abc\ndef\n",
+        then(vec![
+            vec![press("right"), shifted_key("down")],
+            vec![ctrl("b")],
+            typed("v"),
+        ]),
+    );
+    assert_eq!((seen.block, seen.rectangle), (None, None));
+    // A rectangle past a short line's end is no stream.
+    let hidden = Arc::new(Mutex::new(Vec::new()));
+    let seen = columns_editor(
+        b"ab\n",
+        then(vec![
+            rights(3),
+            shifted_times("right", 2),
+            vec![chord("h", false, false, true), ctrl("b")],
+            typed("v"),
+            vec![record(&hidden, |context| {
+                editor(&context.tree).block_hidden.get_untracked()
+            })],
+        ]),
+    );
+    assert_eq!((seen.block, seen.rectangle), (None, None));
+    // Nothing is left to hide.
+    assert!(!hidden.lock().unwrap()[0]);
+}
+
+#[test]
+fn sorting_sorted_lines_leaves_the_text_unmodified() {
+    let modified = Arc::new(Mutex::new(Vec::new()));
+    columns_editor(
+        b"a\nb\nc\n",
+        then(vec![
+            column_marked(0, 1, 2),
+            vec![
+                alt("t"),
+                record(&modified, |context| {
+                    editor(&context.tree).modified.get_untracked()
+                }),
+            ],
+        ]),
+    );
+    assert!(!modified.lock().unwrap()[0]);
+}
+
+#[test]
+fn sorting_keeps_lines_with_equal_keys_in_order_however_many() {
+    let lines: Vec<String> = (0..60)
+        .map(|n| format!("{}{n:02}", if n % 3 == 0 { 'b' } else { 'a' }))
+        .collect();
+    let mut text = lines.join("\n").into_bytes();
+    text.push(b'\n');
+    let mut wanted: Vec<&String> = lines.iter().filter(|line| line.starts_with('a')).collect();
+    wanted.extend(lines.iter().filter(|line| line.starts_with('b')));
+    let mut expected = wanted
+        .iter()
+        .map(|line| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes();
+    expected.push(b'\n');
+    let seen = columns_editor(&text, then(vec![column_marked(0, 1, 59), vec![alt("t")]]));
+    assert_eq!(
+        String::from_utf8(seen.text).unwrap(),
+        String::from_utf8(expected).unwrap()
+    );
 }

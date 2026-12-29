@@ -1,4 +1,4 @@
-use crate::widgets::editor::commands::{CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, UnindentBlock, Undo, UpcaseBlock, VerticalBlocks, BlockWrite};
+use crate::widgets::editor::commands::{CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::FileEditor;
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -220,9 +220,11 @@ EditWindow(Window):
             MenuLine:
             MenuItem:
                 text: "~S~ort"
+                command: SortBlock
                 key: "Alt-T"
             MenuItem:
                 text: "Calc~u~late sum"
+                command: CalcBlock
                 key: "Alt-Ins"
         SubMenu:
             id: edit_menu_misc
@@ -299,7 +301,7 @@ EditWindow(Window):
                 text: "~J~ustify on wrap"
             MenuItem:
                 text: "~V~ertical blocks"
-                command: VerticalBlocks
+                command: SwitchBlock
             MenuItem:
                 text: "Opti~m~al fill"
             MenuItem:

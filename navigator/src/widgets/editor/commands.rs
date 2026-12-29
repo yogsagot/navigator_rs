@@ -129,7 +129,7 @@ commands! {
     BlockStart => "Block start";
     /// `cmBlockEnd`: ^K^K -- the block ends at the cursor.
     BlockEnd => "Block end";
-    /// `cmHideBlock`: ^K^H -- unmark the block.
+    /// `cmHideBlock`: ^K^H, Alt+H -- the block hidden, or shown again.
     HideBlock => "Hide block";
     /// `cmCopyBlock`: ^K^C -- a copy of the block at the cursor, marked in
     /// its place.
@@ -148,6 +148,13 @@ commands! {
     LowcaseBlock => "Lowercase";
     /// `cmCapitalizeBlock`: ^K^\\ -- each word of the block capitalised.
     CapitalizeBlock => "Capitalize";
+    /// `cmSortBlock`: ^K^S, Alt+T -- the column block's lines sorted by its
+    /// columns.
+    SortBlock => "Sort";
+    /// `cmCalcBlock`: Alt+Ins, Block > *Calculate sum* -- the column block's
+    /// numbers added up, the sum to the clipboard.  (DN's table also gave it
+    /// ^K^U, which `cmUnindentBlock` had first and its menu shows.)
+    CalcBlock => "Calculate sum";
     /// `cmMarkWord`: ^K^T -- the word at the cursor, marked.
     MarkWord => "Mark word";
     /// `cmMarkLine`: ^K^L -- the cursor's line, marked.
@@ -168,9 +175,10 @@ commands! {
     /// `cmInsertTime`: ^Q^T -- Editor > Misc > *Insert time*: the time now at
     /// the cursor.
     InsertTime => "Insert time";
-    /// Editor > Options > *Vertical blocks*: column blocks, or stream ones
-    /// (DN's `VertBlock`).
-    VerticalBlocks => "Vertical blocks";
+    /// `cmSwitchBlock`: ^B^V, Editor > Options > *Vertical blocks* -- column
+    /// blocks or stream ones (`VertBlock`), the block marked kept and read
+    /// the other way.
+    SwitchBlock => "Vertical blocks";
     /// `cmUndo`: Alt+Backspace, ^Q^L.
     Undo => "Undo";
     /// `cmSaveText`: F2.

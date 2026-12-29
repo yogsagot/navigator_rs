@@ -1680,6 +1680,27 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   blocks, a signed number unreadable. Equivalent mutants left: `goto_marker`'s `.min(last)` (the line is never past
   the last) and `open`'s reset (an editor is opened once). The pty driver's `markers` mode places, goes to an unset
   and a set marker, and gets it back from the history.
+- Calc block, sort block (Python's `ecbf34fad`): nav's `SortBlock` (^K S, Alt+T) and `CalcBlock` (Alt+Ins; ^K U
+  stays Unindent), on Editor > Block's *Sort* and *Calculate sum*; `VerticalBlocks` is now **`SwitchBlock`**
+  (^B V too, a `wordstar!("ctrl+b")` chord). **^K H / Alt+H hide the block** rather than unmark it:
+  `FileEditor::block_hidden` (`not BlockVisible`), `marked()` (shown or hidden) beside `has_block()` (marked and
+  shown, what `enables` asks; HideBlock asks `marked`), reset by `unmark`, `set_block`, `set_ordered` and
+  `read_block`, and nothing painted while hidden (`block_columns`; `painted_columns` for the tests). `SwitchBlock`
+  keeps the block and reads it the other way (stream ends <-> rectangle corners), dropping one that would enclose
+  nothing. Sort (stable, code points, each place keeping its ending, one undo) and Calculate (the sum to the
+  clipboard) refuse a stream block with *Vertical blocks need for this operation* (`FileEditor::VERTICAL_NEEDED`,
+  an Error box spawned through `Tree::waker()`); both run from `column_command`, which has the tree.
+  **`block_sum` adds as Python's `Decimal`** with no allowed crate for it: a hand-written `Exact` (digits and an
+  exponent; `_NUMBER`'s grammar, ASCII digits only), exact addition rounded half to even at 28 digits, printed as
+  `format(.., "f")` with the trailing zeros cut; checked against Python on 4000 random sums. Known differences: a
+  Unicode digit (Python's `\d`) is not a number here, and a piece whose exponent is past Python's +-999999 counts as
+  nothing where Python raises. Tests beyond Python's (mutations showed them uncaught): rounding, a dangling
+  exponent and a second point; every way of marking showing a hidden block; the commands' enabling; switching
+  dropping an empty block (and its hidden flag); sorting sorted lines leaving the text unmodified; a stable sort of
+  sixty lines. `unmarking_drops_a_half_made_mark` now unmarks by a movement without *Persistent blocks*. Equivalent
+  mutants left: the clamps of a rectangle to the last line (a rectangle never lies past it), `index_at`'s `min`
+  (its index never passes the line), and the carry's dropped nought (the value prints the same). The pty driver's
+  `sortcalc` mode sorts, sums and pastes, hides and shows, in a new file.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1691,7 +1712,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `00cf41e80` "Markers". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `ecbf34fad` "Calc block, sort block". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1702,7 +1723,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `ecbf34fad` "Calc block, sort block". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `a13a1f016` "Print". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
