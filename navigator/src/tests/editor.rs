@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use navkit::application::{AppContext, Application};
-use navkit::events::{Event, PasteEvent};
+use navkit::events::{Event, MouseAction, MouseButton, MouseClickEvent, PasteEvent};
 use navkit::testing::{Action, run_app, run_app_settling};
 use navkit::{KeyEvent, WidgetId};
 use navml::widgets::desktop::Desktop;
@@ -3651,4 +3651,144 @@ fn going_to_the_pair_ends_the_typing_run() {
         ]),
     );
     assert_eq!(seen.text, b"a()\n");
+}
+
+// -- the info line's block indicator ---------------------------------------------------------------
+
+/// A left click on the info line, `at(editor)` columns into it, through the
+/// screen.
+fn click_info(at: fn(&FileEditor) -> i32) -> Action {
+    click_info_with(MouseButton::Left, at)
+}
+
+fn click_info_with(button: MouseButton, at: fn(&FileEditor) -> i32) -> Action {
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let found = tree.get::<EditWindow>(window).unwrap();
+        let (info, editor) = (found.info, found.editor);
+        let (ox, oy) = tree.offset(info);
+        let geometry = tree.geometry(info);
+        let x = ox + geometry.x.get_untracked() + at(tree.get::<FileEditor>(editor).unwrap());
+        let y = oy + geometry.y.get_untracked();
+        let waker = tree.waker().unwrap();
+        for action in [MouseAction::Press, MouseAction::Release] {
+            waker.post(Event::MouseClick(MouseClickEvent {
+                x,
+                y,
+                button,
+                action,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            }));
+        }
+    })
+}
+
+#[test]
+fn a_click_on_the_block_indicator_switches_column_blocks() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"abcdef\nghijkl\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([
+        shifted_key("right"),
+        shifted_key("down"),
+        click_info(|editor| editor.block_indicator().0 as i32 + 1),
+        pause(),
+        record(&seen, |context| {
+            let editor = editor(&context.tree);
+            (editor.vertical_blocks.get_untracked(), editor.rectangle())
+        }),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    // The stream block, read as a rectangle.
+    assert_eq!(*seen.lock().unwrap(), [(true, Some((0, 0, 1, 1)))]);
+}
+
+#[test]
+fn a_click_elsewhere_on_the_info_line_does_nothing() {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"abc\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend([
+        click_info(|_| 4),
+        pause(),
+        record(&seen, |context| {
+            let window = editor_window(&context.tree).unwrap();
+            let zoomed = context
+                .tree
+                .get::<EditWindow>(window)
+                .unwrap()
+                .zoomed
+                .get_untracked();
+            (
+                editor(&context.tree).vertical_blocks.get_untracked(),
+                zoomed,
+            )
+        }),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(false, true)]);
+}
+
+#[test]
+fn the_indicator_is_found_however_long_the_code_before_it() {
+    let mut tree = navkit::Tree::new();
+    let id = FileEditor::insert(&mut tree, navkit::Frame::default());
+    let editor = tree.get::<FileEditor>(id).unwrap();
+    editor.insert_text("中"); // a code past three digits
+    editor.go_column(0, 0);
+    navkit::testing::settle();
+    let (start, end) = editor.block_indicator();
+    let text: String = editor
+        .info_text
+        .get_untracked()
+        .chars()
+        .skip(start)
+        .take(end - start)
+        .collect();
+    assert!(text == "(↔)" || text == "(-)", "{text}");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+/// The editor's block kind after `before` and a click on the info line.
+fn vertical_after_click(before: Vec<Action>, click: Action) -> bool {
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"abc\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.extend(before);
+    actions.extend([
+        click,
+        pause(),
+        record(&seen, |context| {
+            editor(&context.tree).vertical_blocks.get_untracked()
+        }),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    seen.lock().unwrap()[0]
+}
+
+#[test]
+fn a_right_click_on_the_indicator_does_nothing() {
+    let click = click_info_with(MouseButton::Right, |editor| {
+        editor.block_indicator().0 as i32 + 1
+    });
+    assert!(!vertical_after_click(Vec::new(), click));
+}
+
+#[test]
+fn the_column_after_the_indicator_is_not_it() {
+    // Ctrl+K waiting: ` ^K` follows the indicator, so the line goes on.
+    let click = click_info(|editor| editor.block_indicator().1 as i32);
+    assert!(!vertical_after_click(vec![with("k", true, false)], click));
+    let click = click_info(|editor| editor.block_indicator().1 as i32 - 1);
+    assert!(vertical_after_click(vec![with("k", true, false)], click));
 }

@@ -1733,6 +1733,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   pair on another line's first or last column, the typing run ended. Equivalent mutant left: the `past > 0` half of
   the guard (`index_at` answers the line's end whenever the cursor is past it). The pty driver's `brackets` mode
   jumps both ways with each key in a new file.
+- Clicking the block indicator (Python's `9cb27b5a4`): the edit window's info line is nav's Rust-only **`InfoLine`**
+  (`widgets/editor/file_editor/`, beside `FileEditor`, as Python's module holds both; embeds `StaticText`, `Deref`s
+  to it so markup sets `text`, type names `InfoLine` then `StaticText`'s), DN's `TInfoLine`: a left press on the
+  `(↔)`/`(↕)` indicator emits `SwitchBlock` from the editor, and every press on the line is claimed so it never
+  reaches the frame. `FileEditor::block_indicator` is where the indicator stands in `info_text`, in characters, end
+  exclusive (the first `(`: nothing before it is one). Python finds the editor as its parent's `editor`; here its
+  plain field **`file_editor`** is set by `EditWindow`'s hand-written build -- markup assigns only literals to a plain
+  field, and inside the `InfoLine:` block `editor` would name the field, not the window's child. Tests beyond
+  Python's (mutations showed them uncaught): a right click, and the column after the indicator while a chord is
+  pending (` ^K` follows it). The pty driver's `indicator` mode clicks beside it and twice on it.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -1744,7 +1754,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d144006e0` "Jump to bracket pair commands". (`6ac687f2b` "Skills" only moves
+Last ported Python commit: `9cb27b5a4` "Clicking the block indicator". (`6ac687f2b` "Skills" only moves
 Python's docs into `.claude/skills/`, and is skipped.) (`nav.sh`, Python's `f3e7d0c55`, runs `nav`
 through `cargo run`, where Python's activates the venv; it passes no arguments, as Python's does not.
 `a1ab44011` "Falling blocks game from late Soviet Union" only rewords the README. `aee6e70b5` "Pytest fix" needed no code: its fixture runs pytest
@@ -1755,7 +1765,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `9cb27b5a4` "Clicking the block indicator". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `15eb53111` "Go to line dialog". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

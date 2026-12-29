@@ -38,7 +38,7 @@ use crate::models::edit_record::EditRecord;
 use crate::models::file_record::FileRecord;
 use crate::printing::Spooler;
 use crate::widgets::editor::commands::{BlockRead, BlockWrite, PrintBlock, SaveText};
-use crate::widgets::editor::file_editor::FileEditor;
+use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use crate::widgets::manager::panel::panel::error_text;
 use crate::widgets::{Manager, Shell};
 
@@ -111,6 +111,10 @@ impl EditWindow {
         let base = Window::build(tree, id, geometry);
         let mut markup = EditWindowMarkup::build(tree, id, base);
         let editor = markup.editor;
+        // The info line's clicks are the editor's (Python's `parent.editor`).
+        if let Some(info) = tree.get_mut::<InfoLine>(markup.info) {
+            info.file_editor = Some(editor);
+        }
         let (path, modified) = {
             let on = EditWindow::editor_of(tree, editor);
             (on.path, on.modified)

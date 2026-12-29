@@ -1,9 +1,8 @@
 use crate::commands::PrintFile;
 use crate::widgets::editor::commands::{CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
-use crate::widgets::editor::file_editor::FileEditor;
+use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
-use navml::widgets::dialog::static_text::StaticText;
 use navml::widgets::menu::menu_item::MenuItem;
 use navml::widgets::menu::menu_line::MenuLine;
 use navml::widgets::menu::sub_menu::SubMenu;
@@ -68,7 +67,7 @@ EditWindow(Window):
         page: editor.width.max(1)
 
     #: `TInfoLine`: over the bottom frame, two columns in, as wide as it says.
-    StaticText:
+    InfoLine:
         id: info
         visible: root.active
         x: 2

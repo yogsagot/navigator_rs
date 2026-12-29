@@ -60,6 +60,7 @@ use crate::widgets::editor::commands::{
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::static_text::{StaticText, StaticTextMarkup};
 
 /// DN's `BreakChars` (`ADVANCE.PAS`): what ends a word for Ctrl+Left,
 /// Ctrl+Right and the word deletes, less DOS's end-of-file mark `^Z`.
@@ -1846,6 +1847,16 @@ impl FileEditor {
         true
     }
 
+    /// Where `(↔)`/`(↕)` stands in [`FileEditor::info_text`], in characters,
+    /// end exclusive: what a click switches -- `TInfoLine`'s `Length(S)+7 ..
+    /// Length(S)+9`, worked out from the text itself because the code before
+    /// it may be longer than three.  Nothing before it is a parenthesis.
+    pub fn block_indicator(&self) -> (usize, usize) {
+        let text = self.info_text.get_untracked();
+        let start = text.chars().position(|char| char == '(').unwrap_or(0);
+        (start, start + 3)
+    }
+
     /// [`FileEditor::block_columns`] of line `number`: what is painted
     /// marked on it.
     #[cfg(test)]
@@ -2842,5 +2853,89 @@ impl Widget for FileEditor {
 
     fn type_names(&self) -> Vec<&'static str> {
         vec!["FileEditor"]
+    }
+}
+
+/// `TInfoLine`: the editor's line over the bottom frame, and what a click on
+/// it asks.
+///
+/// DN gave it three places to click: the line and column
+/// (`cmGotoLineNumber`), the character's code (`cmSpecChar`) and the block
+/// indicator (`cmSwitchBlock`).  Only the last has a command here yet; a press
+/// anywhere on the line is the line's all the same, as `ClearEvent` made it,
+/// so it never reaches the frame beneath.  Python finds the editor as its
+/// parent's `editor`; here the markup hands it over.
+pub struct InfoLine {
+    base: StaticText,
+    /// The editor whose line this is (`file_editor`, since in markup a
+    /// child block's `editor` would name this field, not the window's child).
+    pub file_editor: Option<WidgetId>,
+}
+
+impl std::ops::Deref for InfoLine {
+    type Target = StaticText;
+
+    fn deref(&self) -> &StaticText {
+        &self.base
+    }
+}
+
+impl InfoLine {
+    pub fn insert(tree: &mut Tree, frame: Frame) -> WidgetId {
+        tree.insert_building(frame, |tree, id, geometry| InfoLine {
+            base: StaticText::build(tree, id, geometry),
+            file_editor: None,
+        })
+    }
+}
+
+impl Widget for InfoLine {
+    fn layout(&mut self, id: WidgetId, tree: &mut Tree, width: i32, height: i32) {
+        self.base.layout(id, tree, width, height);
+    }
+
+    fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
+        self.base.render(frame, surface);
+    }
+
+    fn on_mouse_click<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a MouseClickEvent,
+    ) -> Handled<'a> {
+        let editor = self.file_editor;
+        Box::pin(async move {
+            if event.action != MouseAction::Press || event.button != MouseButton::Left {
+                return true;
+            }
+            let Some(editor) = editor else {
+                return true;
+            };
+            let Some((start, end)) = tree
+                .get::<FileEditor>(editor)
+                .map(FileEditor::block_indicator)
+            else {
+                return true;
+            };
+            if (start as i32..end as i32).contains(&event.x) {
+                tree.emit(editor, SwitchBlock).await;
+            }
+            true
+        })
+    }
+
+    fn base(&self) -> Option<&dyn Widget> {
+        Some(&self.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut dyn Widget> {
+        Some(&mut self.base)
+    }
+
+    fn type_names(&self) -> Vec<&'static str> {
+        let mut names = vec!["InfoLine"];
+        names.extend(StaticTextMarkup::TYPE_NAMES);
+        names
     }
 }
