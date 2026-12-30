@@ -49,6 +49,7 @@ use crate::editor::document::{
     newline_named, shifted, string_of, text, with_breaks,
 };
 use crate::editor::linedraw;
+use crate::editor::lock::{self, LockKey};
 use crate::editor::paragraph::{self, Format};
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
@@ -597,6 +598,9 @@ pub struct FileEditor {
     /// DN's `MarkPos`: markers 1 to 9, each a `(line, col)` or None.  Fixed
     /// places, as DN's were -- an edit above one does not move it.
     markers: Rc<Cell<Markers>>,
+    /// `Locker`: what [`lock::take`] gave while this editor holds its file
+    /// (*Lock edited files*), else None.
+    lock: Rc<Cell<Option<LockKey>>>,
     /// The match the last search showed, and the cursor and text it was shown
     /// for: `SearchActive`'s highlight lasts only while both stand.
     found: Rc<Cell<Option<Found>>>,
@@ -718,6 +722,7 @@ impl FileEditor {
             drag_from: Rc::default(),
             half_mark,
             markers: Rc::default(),
+            lock: Rc::default(),
             found: Rc::default(),
             modified,
             line_count,
@@ -768,6 +773,23 @@ impl FileEditor {
             cell.set(0);
         }
         self.bump();
+        self.lock_file();
+    }
+
+    /// `LockFile`: hold [`FileEditor::path`] against other programs, if the
+    /// Editor setup's *Lock edited files* says so -- read now, as DN read
+    /// `EditorDefaults` each time.  Whatever was held before is let go.
+    pub fn lock_file(&self) {
+        self.unlock_file();
+        let wanted = crate::settings::shared().editor.lock_file.get_untracked();
+        if wanted && let Some(path) = self.path.get_untracked() {
+            self.lock.set(lock::take(&path));
+        }
+    }
+
+    /// `UnLockFile`: let other programs at the file again.
+    pub fn unlock_file(&self) {
+        lock::release(self.lock.take());
     }
 
     // -- ^Q[: the bracket pair ----------------------------------------------
@@ -1037,6 +1059,7 @@ impl FileEditor {
         write_file(&path, &data)?;
         self.buffer.borrow_mut().mark_saved();
         self.bump();
+        self.lock_file();
         Ok(())
     }
 

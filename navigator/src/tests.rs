@@ -76,6 +76,8 @@ mod linedraw;
 mod link_dialog;
 /// Python's `tests/test_panel_scan.py`.
 mod panel_scan;
+/// Python's `tests/test_panel_sort.py`.
+mod panel_sort;
 /// Python's `tests/test_print_file.py`.
 mod print_file;
 /// Python's `tests/test_settings.py`.

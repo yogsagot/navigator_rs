@@ -723,7 +723,8 @@ section! {
         persistent_blocks: bool = true,
             "The block stays when the cursor moves; off, typing replaces it";
         overwrite_blocks: bool = false, "With persistent blocks off, typing, pasting and Del replace the block";
-        lock_file: bool = false, "Lock the file being edited", honoured = false;
+        lock_file: bool = false,
+            "An editor holds its file with an advisory lock other programs can see";
         left_margin: i32 = 0, "Left margin a new editor formats paragraphs to";
         right_margin: i32 = 78, "Right margin a new editor formats paragraphs to";
         paragraph: i32 = 5, "A justified paragraph's first-line indent in a new editor";
@@ -813,16 +814,18 @@ section! {
         "Options > File Manager > New Manager defaults (DN's dlgFMDefaults)"
     ) {
         /// DN's default was the extension; Navigator's panels sort by name.
-        sort_by: String = "name", "Sort by", choices = PanelDefaultsData::SORT_BY,
-            aliases = &[("group", "type")], honoured = false;
+        sort_by: String = "name", "A new panel's order (Alt+B changes one panel's)",
+            choices = PanelDefaultsData::SORT_BY, aliases = &[("group", "type")];
         directory_length: bool = false, "Directory length", honoured = false;
         current_file: bool = true, "The info line names the current file";
         selected_files: bool = true, "The info line totals the selected files";
         totals: bool = false, "Totals", honoured = false;
         free_space: bool = true, "Free space", honoured = false;
         files_highlight: bool = true, "Colour files by type";
-        executables_first: bool = true, "Executables first", honoured = false;
-        archives_first: bool = true, "Archives first", honoured = false;
+        executables_first: bool = true,
+            "Executables before the other files, by name, extension and type";
+        archives_first: bool = true,
+            "Archives before the other files, by name, extension and type";
         left_panel: String = "files", "Left panel in a new Manager",
             choices = PanelDefaultsData::LEFT_PANEL, aliases = &[("drive", "files")],
             honoured = false;

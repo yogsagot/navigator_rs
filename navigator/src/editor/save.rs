@@ -116,7 +116,9 @@ pub fn write_file_backed(path: &Path, data: &[u8], backup: bool) -> io::Result<(
 /// Put the `chunks` in `path`, as [`write_file`] does.  A `job` that is
 /// stopped between chunks ends it as [`FileError::Stopped`], with the old file
 /// as it was -- unless the write is in place, which finishes.  `backup`
-/// keeps the old file, if there was one, as [`backup_of`] it.
+/// keeps the old file, if there was one, as [`backup_of`] it.  A file another
+/// program holds locked is not written
+/// ([`crate::editor::lock::refuse_if_locked`]).
 pub fn write_chunks(
     path: &Path,
     chunks: impl IntoIterator<Item = Vec<u8>>,
@@ -134,6 +136,7 @@ pub fn write_chunks(
         chunks.next()
     });
     let target = resolve(path);
+    crate::editor::lock::refuse_if_locked(&target)?;
     let info = match fs::metadata(&target) {
         Ok(info) => Some(info),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,

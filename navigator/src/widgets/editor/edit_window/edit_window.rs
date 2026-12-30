@@ -419,7 +419,7 @@ async fn write(waker: &Waker, editor: WidgetId, path: PathBuf, backup: bool) -> 
         return Ok(false);
     };
     let total = lines.len() as i64;
-    let written = write_in_background(
+    let result = write_in_background(
         waker,
         move |job| {
             write_chunks(
@@ -431,7 +431,17 @@ async fn write(waker: &Waker, editor: WidgetId, path: PathBuf, backup: bool) -> 
         },
         total,
     )
-    .await?;
+    .await;
+    // `LockFile` again, written or not: a save renames a new file over the
+    // one locked, and the lock goes with that.
+    waker
+        .ask(move |context| {
+            if let Some(on) = context.tree.get::<FileEditor>(editor) {
+                on.lock_file();
+            }
+        })
+        .await;
+    let written = result?;
     if written {
         waker
             .ask(move |context| {
@@ -644,6 +654,7 @@ pub async fn write_block(waker: Waker, editor: WidgetId) {
             if append {
                 // One write: all of it, or none.
                 job.set_cancellable(false);
+                crate::editor::lock::refuse_if_locked(&target)?;
                 OpenOptions::new()
                     .append(true)
                     .open(&target)
@@ -1184,6 +1195,7 @@ pub async fn save_as(waker: Waker, editor: WidgetId) {
                 return;
             };
             on.path.set(Some(path.clone()));
+            on.lock_file();
             let Some(window) = tree.parent(editor) else {
                 return;
             };
@@ -1265,6 +1277,9 @@ impl Widget for EditWindow {
     /// been agreed to, which is when the window comes off its desktop.
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
         self.remember_history(tree);
+        if let Some(editor) = tree.get::<FileEditor>(self.editor) {
+            editor.unlock_file();
+        }
         self.markup.base.unmounting(id, tree);
     }
 

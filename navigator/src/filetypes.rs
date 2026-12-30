@@ -141,6 +141,26 @@ pub fn category_of(name: &str, is_dir: bool, mark: char) -> Option<&'static str>
     if is_dir {
         return None;
     }
+    group_of(name)
+}
+
+/// DN's `TType` order, which *Group* sorts by: `ttDirectory`, `ttExec`,
+/// `ttArc`, then the custom groups (`ttCust1`..`ttCust5`) -- here the
+/// categories after `archive`, in their order -- and last, everything else.
+pub const GROUPS: [&str; 8] = [
+    "directory",
+    "executable",
+    CATEGORIES[0].0,
+    CATEGORIES[1].0,
+    CATEGORIES[2].0,
+    CATEGORIES[3].0,
+    CATEGORIES[4].0,
+    CATEGORIES[5].0,
+];
+
+/// The category `name` belongs to by its name alone, or `None`: what
+/// [`category_of`] falls back to once the entry's type has had its say.
+pub fn group_of(name: &str) -> Option<&'static str> {
     let index = index();
     if let Some((stem, extension)) = name.rsplit_once('.')
         && !stem.is_empty()

@@ -21,6 +21,7 @@ pub mod buffer;
 pub mod columns;
 pub mod document;
 pub mod linedraw;
+pub mod lock;
 pub mod paragraph;
 pub mod save;
 pub mod search;

@@ -62,12 +62,12 @@ use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::commands::{
     ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, EditNamed, GoParent,
     InvertSelection, MakeDirectory, MakeLink, PrintFile, QuickView, RenameMove, Rescan,
-    ScrollNames, SelectGroup, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode, ToggleTree,
-    UnselectGroup, View, ViewAsHex, ViewAsText,
+    ScrollNames, SelectGroup, SortBy, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode,
+    ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight};
-use crate::widgets::manager::panel::panel::error_text;
+use crate::widgets::manager::panel::panel::{SORT_MODES, error_text};
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::manager::select_dialog::SelectDialog;
 use crate::widgets::shell::command_line::CommandLine;
@@ -427,6 +427,12 @@ impl Manager {
             // list.
             if let Some(panel) = tree.get::<Panel>(panel) {
                 panel.cycle_view_mode();
+            }
+        } else if event.downcast_ref::<SortBy>().is_some() {
+            // Alt+B: the active panel's order, chosen from a box
+            // (`CM_SortBy`).
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(choose_sort(waker, id, panel));
             }
         } else if event.downcast_ref::<ToggleHidden>().is_some() {
             // Ctrl+H: the active panel's dot-files, hidden or shown.
@@ -1380,6 +1386,72 @@ pub const MOVE_BOOKMARK_KEYS: [&str; 2] = ["ctrl+up", "ctrl+down"];
 
 /// The key that asks for the selected bookmark's label.
 pub const LABEL_BOOKMARK_KEY: &str = "f2";
+
+/// `dlSortName` .. `dlSortUnsorted`, in [`SORT_MODES`]' order -- DN's menu
+/// order, *Group* named *Type*.
+pub const SORT_CAPTIONS: [&str; 6] = [
+    "~N~ame",
+    "~E~xtension",
+    "~S~ize",
+    "~T~ime",
+    "T~y~pe",
+    "~U~nsorted",
+];
+
+/// `CM_SortBy`'s box over `panel`, on the mode it has (`Menu^.Default`); a
+/// choice re-sorts it.
+///
+/// Centred on the panel, a departure: DN put it at the panel's top left
+/// corner, over the first names rather than the middle of the listing the
+/// eye is on.  DN's *Group* is *Type* here, as in the *New Manager
+/// defaults*, and so its hot key is Y.
+pub async fn choose_sort(waker: Waker, manager: WidgetId, panel: WidgetId) {
+    let shown = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            let mode = tree.get::<Panel>(panel)?.sort_mode.get_untracked();
+            let menu = SubMenu::insert(tree, Frame::default());
+            let items: Vec<WidgetId> = SORT_CAPTIONS
+                .iter()
+                .map(|caption| {
+                    add_item(tree, menu, caption, MenuCommand::default(), "", Place::End)
+                        .expect("the end is always there")
+                })
+                .collect();
+            let (width, height) = PopupMenu::measure(tree, menu, Some(manager));
+            let (dx, dy) = tree.offset(panel);
+            let frame = tree.frame(panel);
+            let at = (
+                dx + frame.x + (frame.width - width) / 2,
+                dy + frame.y + (frame.height - height) / 2,
+            );
+            let current = SORT_MODES
+                .iter()
+                .position(|&known| known == mode)
+                .unwrap_or(0);
+            let popup = PopupMenu::with(tree, menu, at, current as i32, Some(manager));
+            Some((popup, items))
+        })
+        .await
+        .flatten();
+    let Some((popup, items)) = shown else {
+        return;
+    };
+    let Ok(answer) = PopupMenu::execute(&waker, move |_| popup).await else {
+        return;
+    };
+    let Some(index) = answer
+        .chosen
+        .and_then(|chosen| items.iter().position(|&item| item == chosen))
+    else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<Panel>(panel) {
+            found.sort_by(SORT_MODES[index]);
+        }
+    });
+}
 
 /// The key that removes the selected bookmark.
 pub const DELETE_BOOKMARK_KEY: &str = "delete";
@@ -2559,6 +2631,7 @@ impl Widget for Manager {
             EventType::of::<DeleteSingle>(),
             EventType::of::<ToggleTree>(),
             EventType::of::<ToggleShowMode>(),
+            EventType::of::<SortBy>(),
             EventType::of::<ToggleHidden>(),
             EventType::of::<ToggleMark>(),
             EventType::of::<GoParent>(),

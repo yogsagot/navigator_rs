@@ -2101,6 +2101,32 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   mutants left: the "an old file exists" guard (with none, the link and the copy both fail) and the return after
   an old backup that cannot be removed (the link and the copy then fail on it). The pty driver's `backup` mode saves
   twice, saves as over a file and lists what is left.
+- Lock file and Panel sort by (Python's `222f3b5ea`): Editor's **`lock_file`** is honoured (off by default): nav's
+  **`crate::editor::lock`** holds an editor's file with an advisory `flock` (`take(path) -> Option<LockKey>`, the
+  device and inode; `release`), one descriptor per file shared and counted within the program, in a process-wide
+  `Mutex` -- not the thread's, since a save asks it from the writing thread -- so a second window on the file shares
+  the lock; `locked_elsewhere` (our own lock answers no) and **`refuse_if_locked`** (`WouldBlock`, *locked by another
+  program*), which every write asks first whatever the setting: `save::write_chunks` (so F2, Save as, ^K W) and ^K
+  W's append. `FileEditor::lock_file` (let go, then taken if the setting is on; at the end of `use_document`, after
+  `save`, after every background write -- written or not, since a rename replaces the locked file -- and after Save
+  as's new name) and `unlock_file` (the `EditWindow`'s `unmounting`). Python's tests' fixture that clears the table
+  has no counterpart: the table is shared by the parallel tests, so each releases its own. **Alt+B is DN's
+  `CM_SortBy`** (nav's `SortBy`, Panel > Sort by): `Manager::choose_sort` opens a `PopupMenu` of `SORT_CAPTIONS`
+  centred on the active panel (a departure, as Python's), on its mode; a choice calls `Panel::sort_by(mode)` (panics
+  on a mode not in `panel::SORT_MODES`, Python's `ValueError`; a re-read keeping the cursor's entry, nothing for the
+  mode it has). `Panel::sort_mode` (`Reactive<String>`, seeded from *New Manager defaults*' `sort_by`) is read by the
+  rescan, the two flags `executables_first`/`archives_first` untracked at each read (a `KindsFirst` for Python's
+  keywords); **`panel::order_entries`** is `TFilesCollection.Compare` (`..` first; directories first except by
+  *Type*, DN's *Group* ranked by `filetypes::GROUPS` with `group_of` split out of `category_of`; names case folded,
+  the exact name breaking a tie; size and time largest and newest first, without the flags; *Unsorted* the
+  directory's order, without them). `DirEntry::sort_key` is gone, `DirEntry::is_executable` (a regular file with an
+  x bit) new. Python's `test_panel_scan.py` change (the scan's new arguments) has no counterpart: the hook's
+  signature is unchanged. Tests: `navigator/src/tests/panel_sort.rs` (Python's `test_panel_sort.py`) and the lock
+  tests in `tests/editor.rs`; beyond Python's (mutations showed them uncaught): the extension case folded, the exact
+  name tie, a directory named like an archive and a non-regular executable not leading, the two flags read from the
+  settings, the box opening on the panel's mode, ^K W's append refused, Save as holding the new name. The pty
+  driver's `sortby` mode sorts by size, time and the menu's name; its `lock` mode holds `one.txt` with `flock` and
+  F2 is refused.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2112,7 +2138,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `d7c098f25` "Create backup files". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `222f3b5ea` "Lock file and Panel sort by". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2126,7 +2152,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `222f3b5ea` "Lock file and Panel sort by". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `e6a86a0a2` "Swap panels". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

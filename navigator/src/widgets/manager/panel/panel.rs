@@ -137,9 +137,9 @@ pub(crate) mod hooks {
 }
 
 impl DirEntry {
-    /// ".." first, then directories, then files -- as in the original.
-    pub fn sort_key(&self) -> (bool, bool, String) {
-        (self.name != "..", !self.is_dir, self.name.to_lowercase())
+    /// A regular file someone may run: DN's `ttExec`, read off the mode.
+    pub fn is_executable(&self) -> bool {
+        !self.is_dir && self.mode & libc::S_IFMT == libc::S_IFREG && self.mode & 0o111 != 0
     }
 
     pub fn display_size(&self) -> String {
@@ -509,11 +509,118 @@ struct ScanRequest {
 /// What a read found: the listing, and why not if it could not be read.
 type Scanned = (Vec<DirEntry>, Option<String>);
 
-/// Read `path` as a panel lists it: ".." first, then directories, then
-/// files; an error replaces the listing but keeps "..".  A name starting
-/// with `.` only if `show_hidden`.  Python's `scan_directory`: it touches
-/// nothing but the file system, so a thread may run it.
-fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<String>) {
+/// DN's sort modes (`psm*`, `SortMode`), named as the *New Manager
+/// defaults* name them; "type" is DN's *Group*.
+pub const SORT_MODES: &[&str] = crate::settings::PanelDefaultsData::SORT_BY;
+
+/// The *New Manager defaults*' two flags a listing is ordered by
+/// (`fmiExeFirst`, `fmiArchivesFirst`): Python's keyword arguments.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KindsFirst {
+    pub executables: bool,
+    pub archives: bool,
+}
+
+/// What *Extension* sorts by: after the last dot, and none for a dot-file.
+fn extension_of(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => extension.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// `GetFileType`'s number for `entry`, with no type (0) taken as 100.
+fn group_rank(entry: &DirEntry) -> usize {
+    if entry.is_dir {
+        return 0;
+    }
+    if entry.is_executable() {
+        return 1;
+    }
+    crate::filetypes::group_of(&entry.name)
+        .and_then(|group| {
+            crate::filetypes::GROUPS
+                .iter()
+                .position(|&known| known == group)
+        })
+        .unwrap_or(100)
+}
+
+/// `entries` in a panel's order: `TFilesCollection.Compare`.
+///
+/// `..` comes first whatever the mode.  *Name*, *Extension*, *Size* and
+/// *Time* put the directories before the files; size and time go largest
+/// and newest first.  *Type* is DN's *Group*: directories, executables,
+/// archives, the custom groups, then the rest, each by name.  Names compare
+/// without regard to case, as DOS's upper-cased ones did, the exact name
+/// breaking a tie.
+///
+/// `first` holds the panel flags: among the files, those kinds first, except
+/// when sorting by size or time, as DN skipped them there.  *Unsorted* is the
+/// directory's own order, and a departure in leaving the two flags out: DN's
+/// compare applied them to some pairs and not to others, which is no order at
+/// all.  A mode it does not know sorts by name.
+pub fn order_entries(entries: Vec<DirEntry>, sort: &str, first: KindsFirst) -> Vec<DirEntry> {
+    use std::cmp::Ordering;
+    let (mut up, mut rest): (Vec<DirEntry>, Vec<DirEntry>) =
+        entries.into_iter().partition(|entry| entry.name == "..");
+    if sort == "unsorted" {
+        up.extend(rest);
+        return up;
+    }
+    let kinds = !matches!(sort, "size" | "time");
+    let leading = |entry: &DirEntry| -> (bool, bool) {
+        if !kinds || entry.is_dir {
+            return (false, false);
+        }
+        (
+            first.executables && !entry.is_executable(),
+            first.archives && crate::filetypes::group_of(&entry.name) != Some("archive"),
+        )
+    };
+    let by_name = |a: &DirEntry, b: &DirEntry| -> Ordering {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    rest.sort_by(|a, b| {
+        let files_last = (!a.is_dir).cmp(&!b.is_dir);
+        match sort {
+            "extension" => files_last
+                .then_with(|| leading(a).cmp(&leading(b)))
+                .then_with(|| extension_of(&a.name).cmp(&extension_of(&b.name)))
+                .then_with(|| by_name(a, b)),
+            "size" => files_last
+                .then_with(|| b.size.cmp(&a.size))
+                .then_with(|| by_name(a, b)),
+            "time" => files_last
+                .then_with(|| b.mtime.total_cmp(&a.mtime))
+                .then_with(|| by_name(a, b)),
+            "type" => group_rank(a)
+                .cmp(&group_rank(b))
+                .then_with(|| leading(a).cmp(&leading(b)))
+                .then_with(|| by_name(a, b)),
+            _ => files_last
+                .then_with(|| leading(a).cmp(&leading(b)))
+                .then_with(|| by_name(a, b)),
+        }
+    });
+    up.extend(rest);
+    up
+}
+
+/// Read `path` as a panel lists it: ".." first, then in `sort`'s order
+/// ([`order_entries`]); an error replaces the listing but keeps "..".  A
+/// name starting with `.` only if `show_hidden`.  Python's
+/// `scan_directory`: it touches nothing but the file system, so a thread may
+/// run it.
+fn read_directory(
+    path: &Path,
+    show_hidden: bool,
+    sort: &str,
+    first: KindsFirst,
+) -> (Vec<DirEntry>, Option<String>) {
     let mut entries = Vec::new();
     let mut error = None;
     if has_parent(path) {
@@ -572,8 +679,7 @@ fn read_directory(path: &Path, show_hidden: bool) -> (Vec<DirEntry>, Option<Stri
         }
         Err(problem) => error = Some(error_text(&problem)),
     }
-    entries.sort_by_key(DirEntry::sort_key);
-    (entries, error)
+    (order_entries(entries, sort, first), error)
 }
 
 /// What ends a name cut short to fit its column.
@@ -693,6 +799,10 @@ pub struct Panel {
     /// Whether names starting with `.` are listed.  Ctrl+H flips it, per
     /// panel like `view_mode`; `..` is always listed.
     pub show_hidden: Reactive<bool>,
+    /// How the listing is ordered, one of [`SORT_MODES`]: DN's `SortMode`,
+    /// per panel, seeded from the *New Manager defaults* and changed by
+    /// Alt+B.
+    pub sort_mode: Reactive<String>,
     /// The icon gutter's width, as [`Panel::gutter`] says, read reactively.
     pub gutter_width: Computed<i32>,
     /// `(column, x, width)` for every detailed-mode column; see
@@ -868,6 +978,13 @@ impl Panel {
                 crate::settings::shared().system.show_hidden.get_untracked(),
             )
             .named("Panel.show_hidden"),
+            sort_mode: Reactive::new(
+                crate::settings::shared()
+                    .panel_defaults
+                    .sort_by
+                    .get_untracked(),
+            )
+            .named("Panel.sort_mode"),
             gutter_width,
             detail_columns: detail,
             list_columns: listed,
@@ -906,6 +1023,7 @@ impl Panel {
         let (path, reload_token, note) = (self.path, self.reload_token, self.return_to.clone());
         let (show_hidden, keep, listed) =
             (self.show_hidden, self.keep.clone(), self.listed.clone());
+        let sort_mode = self.sort_mode;
         let (items, error, scanning) = (self.items, self.error, self.scanning);
         let (generation, pending, waiting) = (
             self.generation.clone(),
@@ -916,6 +1034,16 @@ impl Panel {
         move || {
             reload_token.get(); // read for the dependency; this is what Ctrl+R moves
             let shown = show_hidden.get();
+            let sort = sort_mode.get();
+            // Read at each read, not followed: changing them re-sorts a panel
+            // at its next read, where DN's applied to the next manager made.
+            let first = {
+                let defaults = &crate::settings::shared().panel_defaults;
+                KindsFirst {
+                    executables: defaults.executables_first.get_untracked(),
+                    archives: defaults.archives_first.get_untracked(),
+                }
+            };
             let here = path.get();
             // Taken now, for this read: a later move or reload sets its own.
             let mut request = ScanRequest {
@@ -945,7 +1073,7 @@ impl Panel {
                 if let Some(before) = before {
                     before(&scanned);
                 }
-                let _ = sender.send(read_directory(&scanned, shown));
+                let _ = sender.send(read_directory(&scanned, shown, &sort, first));
             });
             if !repeats.is_running() {
                 if let Ok((listing, problem)) = receiver.recv() {
@@ -1089,6 +1217,27 @@ impl Panel {
     /// A re-read like [`Panel::reload`]'s, so the cursor stays on its entry,
     /// or where it was if that entry is the one just hidden.  A tag on a name
     /// that goes is dropped with it, so nothing unseen stays selected.
+    /// Order the listing by `mode`: what Alt+B's choice does (`CM_SortBy`).
+    ///
+    /// A re-read, as DN's `RereadDir` was, keeping the cursor on its entry;
+    /// the mode it already has changes nothing.  Panics on a mode not in
+    /// [`SORT_MODES`], where Python raises `ValueError`.
+    pub fn sort_by(&self, mode: &str) {
+        assert!(SORT_MODES.contains(&mode), "unknown sort mode {mode:?}");
+        if self.sort_mode.get_untracked() == mode {
+            return;
+        }
+        if let Some(entry) = self.selected_entry() {
+            *self.keep.borrow_mut() = Some((
+                self.path.get_untracked(),
+                entry.name,
+                self.cursor.get_untracked(),
+                self.scroll.get_untracked(),
+            ));
+        }
+        self.sort_mode.set(mode.to_string());
+    }
+
     pub fn toggle_hidden(&self) {
         if let Some(entry) = self.selected_entry() {
             *self.keep.borrow_mut() = Some((

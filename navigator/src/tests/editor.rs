@@ -6429,3 +6429,154 @@ fn a_block_on_the_current_line_is_not_painted_selected() {
     assert_ne!(painted.line_selected.bg, painted.normal.bg);
     assert_eq!(painted.at(0, 0).1, painted.line_selected);
 }
+
+// -- Lock edited files --------------------------------------------------------
+
+/// Another program's lock on `path`, as a descriptor of its own: let go
+/// when dropped.
+fn hold_lock(path: &Path) -> fs::File {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path).unwrap();
+    // SAFETY: the descriptor is open for as long as `file` lives.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+    file
+}
+
+/// Whether another program could take `path`'s lock now.
+fn lockable(path: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path).unwrap();
+    // SAFETY: as in `hold_lock`.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+#[test]
+fn a_lock_is_shared_within_the_program_and_the_last_release_frees_it() {
+    use crate::editor::lock;
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"x").unwrap();
+    let (first, second) = (lock::take(&path), lock::take(&path));
+    assert!(first.is_some());
+    assert_eq!(first, second);
+    assert!(!lockable(&path));
+    // Ours: a write of our own goes ahead.
+    assert!(!lock::locked_elsewhere(&path));
+    lock::release(first);
+    assert!(!lockable(&path));
+    lock::release(second);
+    assert!(lockable(&path));
+    assert_eq!(lock::take(&directory.path().join("missing")), None);
+}
+
+#[test]
+fn a_file_another_program_holds_is_not_written() {
+    use crate::editor::lock;
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"old").unwrap();
+    let _held = hold_lock(&path);
+    assert_eq!(lock::take(&path), None);
+    assert!(lock::locked_elsewhere(&path));
+    let error = write_file(&path, b"new").unwrap_err();
+    assert!(
+        error.to_string().contains("locked by another program"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+}
+
+#[test]
+fn with_lock_file_the_editor_holds_its_file_across_saves_until_closed() {
+    crate::settings::shared().editor.lock_file.set(true);
+    let (_directory, root) = files();
+    let path = root.join("text.txt");
+    fs::write(&path, b"first\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<bool>>>| {
+        let path = path.clone();
+        record(seen, move |_| lockable(&path))
+    };
+    let mut actions = edit_text();
+    actions.push(look(&seen));
+    actions.extend(typed("x"));
+    actions.extend([press("f2"), pause(), settled()]);
+    actions.push(look(&seen));
+    actions.extend([press("escape"), pause(), pause()]);
+    actions.push(look(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"xfirst\n");
+    assert_eq!(*seen.lock().unwrap(), [false, false, true]);
+}
+
+#[test]
+fn without_lock_file_the_editor_holds_nothing() {
+    let (_directory, root) = files();
+    let path = root.join("text.txt");
+    fs::write(&path, b"first\n").unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = edit_text();
+    actions.push(record(&seen, move |_| lockable(&path)));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+}
+
+#[test]
+fn f2_on_a_file_another_program_holds_says_so_and_keeps_the_text_changed() {
+    let (_directory, root) = files();
+    let path = root.join("text.txt");
+    fs::write(&path, b"first\n").unwrap();
+    let _held = hold_lock(&path);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let mut keys = typed("x");
+    keys.extend([press("f2"), pause(), settled(), modal_prompt(&said)]);
+    let seen = marked_in(&root, Some(b"first\n"), keys);
+    let said = said.lock().unwrap()[0].clone().unwrap_or_default();
+    assert!(said.contains("locked by another program"), "{said}");
+    assert_eq!(fs::read(&path).unwrap(), b"first\n");
+    assert!(seen.modified);
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn ctrl_k_w_appending_to_a_file_another_program_holds_writes_nothing() {
+    divisor("lf");
+    let (_directory, root) = files();
+    let part = root.join("part.txt");
+    std::fs::write(&part, b"old").unwrap();
+    let _held = hold_lock(&part);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    marked_in(
+        &root,
+        Some(b"new\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+            vec![alt_letter('p'), pause(), settled(), modal_prompt(&said)],
+        ]),
+    );
+    assert_eq!(std::fs::read(&part).unwrap(), b"old");
+    let said = said.lock().unwrap()[0].clone().unwrap_or_default();
+    assert!(said.contains("locked by another program"), "{said}");
+}
+
+#[test]
+fn save_as_with_lock_file_holds_the_new_name() {
+    crate::settings::shared().editor.lock_file.set(true);
+    let (_directory, root) = files();
+    let copy = root.join("copy.txt");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = save_as_to("copy.txt");
+    actions.push(Some(settled()));
+    let (text, copied) = (root.join("text.txt"), copy.clone());
+    actions.push(Some(record(&seen, move |_| {
+        (lockable(&copied), lockable(&text))
+    })));
+    opened_after(&root, b"first\n", actions);
+    // The new name held, the old one let go.
+    assert_eq!(*seen.lock().unwrap(), [(false, true)]);
+}
