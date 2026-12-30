@@ -1,7 +1,7 @@
 use crate::widgets::manager::commands::{ChangeAttributes, ChangeDirectory, Copy, Delete, Edit, MakeDirectory, MakeLink, RenameMove};
 use crate::widgets::manager::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::widgets::manager::commands::{ArchiveFiles, Calculator, ChangeDrive, ChangeLeft, ChangeRight, DeleteSingle, DiskInfo, EditNamed};
-use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup, SwapPanels};
+use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup, SwapPanels, CountLength};
 use crate::widgets::manager::commands::{PrintFile, QuickView, SortBy};
 use crate::widgets::shell::commands::{InsertName, InsertPath};
 use crate::widgets::manager::commands::{ToggleMark, ToggleShowMode};
@@ -82,6 +82,7 @@ Manager(Window):
         ctrl+l: DiskInfo
         ctrl+p: HideInactive
         ctrl+u: SwapPanels
+        alt+g: CountLength
         ctrl+t: ToggleTree
         ctrl+q: QuickView
         ctrl+y: ToggleShowMode
@@ -147,6 +148,7 @@ Manager(Window):
             key: "Ctrl-C"
         MenuItem:
             text: "Count directory len~g~th"
+            command: CountLength
             key: "Alt-G"
         MenuItem:
             text: "Directory Branc~h~"

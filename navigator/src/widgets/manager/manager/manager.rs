@@ -66,7 +66,9 @@ use crate::widgets::manager::commands::{
     ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
-use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight, SwapPanels};
+use crate::widgets::manager::commands::{
+    CountLength, HideInactive, HideLeft, HideRight, SwapPanels,
+};
 use crate::widgets::manager::panel::panel::{SORT_MODES, error_text};
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::manager::select_dialog::SelectDialog;
@@ -474,6 +476,10 @@ impl Manager {
             self.toggle_quick_view(tree);
         } else if event.downcast_ref::<HideInactive>().is_some() {
             self.toggle_inactive_side(tree);
+        } else if event.downcast_ref::<CountLength>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(count_length(waker, panel));
+            }
         } else if event.downcast_ref::<SwapPanels>().is_some() {
             self.swap_panels(tree);
         } else if event.downcast_ref::<View>().is_some() {
@@ -1436,6 +1442,119 @@ pub const MOVE_BOOKMARK_KEYS: [&str; 2] = ["ctrl+up", "ctrl+down"];
 
 /// The key that asks for the selected bookmark's label.
 pub const LABEL_BOOKMARK_KEY: &str = "f2";
+
+/// Alt+G: `CountLen`, each directory's bytes into its size column.
+///
+/// The directory at the cursor -- `..` standing for the one listed -- and
+/// every tagged one, counted on a thread ([`crate::dirlength`]) under
+/// *Counting directory length* if it takes a while.  Nothing is done with the
+/// cursor on a file and nothing tagged.  Esc there stops it: what was counted
+/// before keeps its count, and the rest stays `DIR`, as DN's `Abort` left
+/// them.
+///
+/// A row is an `Item` shared by identity, so a counted entry is a new row in
+/// its place, and only while the panel still shows the read it was counted
+/// from ([`Panel::listing`]): a re-read meanwhile made new rows, which the
+/// count does not belong to.
+pub async fn count_length(waker: Waker, panel: WidgetId) {
+    use crate::dirlength::count_dir_length;
+    use crate::job::FileJob;
+    use crate::widgets::editor::loading::slow_delay;
+    use crate::widgets::file_ops::write_win::WriteWin;
+    let wanted = waker
+        .ask(move |context| {
+            let found = context.tree.get::<Panel>(panel)?;
+            let here = found.path.get_untracked();
+            let marked = found.marked.get_untracked();
+            let entries = found.entries();
+            let mut rows: Vec<(usize, DirEntry)> = entries
+                .iter()
+                .cloned()
+                .enumerate()
+                .filter(|(_, entry)| entry.is_dir && marked.contains(&entry.name))
+                .collect();
+            let cursor = found.cursor.get_untracked();
+            if let Ok(at) = usize::try_from(cursor)
+                && let Some(entry) = entries.get(at)
+                && entry.is_dir
+                && !rows.iter().any(|(index, _)| *index == at)
+            {
+                rows.insert(0, (at, entry.clone()));
+            }
+            Some((here, found.listing(), rows))
+        })
+        .await
+        .flatten();
+    let Some((here, listing, rows)) = wanted else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let targets: Vec<PathBuf> = rows
+        .iter()
+        .map(|(_, entry)| {
+            if entry.name == ".." {
+                here.clone()
+            } else {
+                here.join(&entry.name)
+            }
+        })
+        .collect();
+    let job = FileJob::new();
+    let (work_job, box_job) = (job.clone(), job.clone());
+    let before = crate::dirlength::hooks::before_count();
+    let counted: Vec<u64> = run_with_progress(
+        &waker,
+        move || {
+            let mut done = Vec::new();
+            for path in &targets {
+                if let Some(before) = &before {
+                    before(path);
+                }
+                let Some(size) = count_dir_length(path, Some(&work_job)) else {
+                    break;
+                };
+                done.push(size);
+            }
+            done
+        },
+        || job.stop(),
+        move |tree| {
+            WriteWin::insert_for(tree, Frame::default(), "Counting directory length", box_job)
+        },
+        slow_delay(),
+    )
+    .await;
+    if counted.is_empty() {
+        return;
+    }
+    waker.call(move |context| {
+        let Some(found) = context.tree.get::<Panel>(panel) else {
+            return;
+        };
+        if found.listing() != listing {
+            return;
+        }
+        let mut items = found.items.get_untracked();
+        for ((index, entry), size) in rows.into_iter().zip(counted) {
+            let Some(row) = items.get_mut(index) else {
+                continue;
+            };
+            if row
+                .get::<DirEntry>()
+                .is_some_and(|shown| shown.name == entry.name)
+            {
+                *row = Item::new(DirEntry {
+                    size,
+                    counted: true,
+                    ..entry
+                });
+            }
+        }
+        found.items.set(items);
+    });
+}
 
 /// `dlSortName` .. `dlSortUnsorted`, in [`SORT_MODES`]' order -- DN's menu
 /// order, *Group* named *Type*.
@@ -2704,6 +2823,7 @@ impl Widget for Manager {
             EventType::of::<HideRight>(),
             EventType::of::<HideInactive>(),
             EventType::of::<SwapPanels>(),
+            EventType::of::<CountLength>(),
         ]
     }
 

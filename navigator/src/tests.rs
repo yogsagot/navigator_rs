@@ -58,6 +58,8 @@ mod bookmarks;
 mod copy_dialog;
 /// Python's `tests/test_delete_dialog.py`.
 mod delete_dialog;
+/// Python's `tests/test_dir_length.py`.
+mod dir_length;
 /// Python's `tests/test_editor.py`.
 mod editor;
 /// Python's `tests/test_editor_loading.py`.

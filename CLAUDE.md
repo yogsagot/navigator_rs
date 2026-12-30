@@ -2139,6 +2139,23 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   standing in for the *left* panel going to the right (in front of the right panel the swap already leaves it in
   place). Equivalent mutant left: the `invalidate` after it (the re-layout writes reactive cells). The pty driver's
   `swap` mode swaps with a tag, with the tree, with a side hidden, and from the menu.
+- Counting directory length (Python's `b10564d53`): **Alt+G is DN's `cmCountLen`** (nav's `CountLength`, untitled,
+  in Manager's `keys:` block; Panel > Count directory length). nav's **`crate::dirlength::count_dir_length(path,
+  job)`** is `CountDirLen` (every file beneath, dot-files too, a link counted as itself and never followed, an
+  unreadable directory as nothing; the job's position kept at the bytes so far, None once stopped).
+  `manager::count_length(waker, panel)` counts the directory at the cursor (`..` standing for the one listed) and
+  every tagged one on a thread through `run_with_progress`, under *Counting directory length* (`WriteWin`) after
+  `slow_delay`; Esc keeps what was counted. `DirEntry` gained `counted` (DN's `Attr or $80`) and `display_size`
+  shows a counted directory's bytes in place of `DIR`. **A row is an `Item`, shared by identity and not `Send`**, so
+  the task carries indices and entries and puts a new row in each place, only while the panel still shows the read
+  it counted (`Panel::listing`, the rescan's generation) -- where Python changes the entries in place and assigns
+  a copy of the list. `dirlength::hooks::BEFORE_COUNT` (run on the worker before each directory) is for tests.
+  Tests: `navigator/src/tests/dir_length.rs` (Python's `test_dir_length.py`); beyond Python's (mutations showed them
+  uncaught): the box's notice and the bytes so far, Esc leaving the rest uncounted, a re-read during the count
+  dropping it, only directories counted (at the cursor and tagged), the menu entry's command. Equivalent mutants
+  left: the duplicate check on a tagged directory under the cursor (counted twice, the same bytes) and the name
+  check before a row is replaced (every change of rows bumps the listing first). The pty driver's `dirlen` mode
+  counts `alpha` and `..`, re-reads, and counts from the menu.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2150,7 +2167,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `e6a86a0a2` "Swap panels". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `b10564d53` "Counting directory length". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2164,7 +2181,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `b10564d53` "Counting directory length". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `a3089f733` "Compare directories dialog". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

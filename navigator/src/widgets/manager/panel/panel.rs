@@ -66,6 +66,11 @@ pub type Marked = BTreeSet<String>;
 /// permission bits, when it was last modified, who owns it and whether it is
 /// a symlink.
 ///
+/// A directory's `size` is 0 until Alt+G counts it (`counted`, DN's `Attr or
+/// $80`): the bytes beneath it, shown in the size column in place of `DIR`.
+/// A re-read makes new entries, and the count goes with the old ones, as it
+/// did in DN.
+///
 /// `mode` is the link's *target*'s, except for a link pointing nowhere,
 /// where there is no target to describe and it is the link's own.
 /// `link_target` is what a link says it points at, as `readlink` gives it,
@@ -88,6 +93,8 @@ pub struct DirEntry {
     /// `st_uid` and `st_gid`; `None` for an entry that could not be read.
     pub uid: Option<u32>,
     pub gid: Option<u32>,
+    /// Whether Alt+G has counted this directory's bytes into `size`.
+    pub counted: bool,
 }
 
 /// A user's or group's name by id, asked once per id rather than once per row
@@ -143,11 +150,12 @@ impl DirEntry {
     }
 
     pub fn display_size(&self) -> String {
-        if self.name == ".." {
-            return " UP--DIR".to_string();
-        }
-        if self.is_dir {
-            return "     DIR".to_string();
+        if self.is_dir && !self.counted {
+            return if self.name == ".." {
+                " UP--DIR".to_string()
+            } else {
+                "     DIR".to_string()
+            };
         }
         let mut size = self.size as f64;
         for unit in ["", "K", "M", "G", "T"] {
@@ -301,6 +309,7 @@ fn entry_of(name: String, metadata: &std::fs::Metadata) -> DirEntry {
         link_target: None,
         uid: Some(metadata.uid()),
         gid: Some(metadata.gid()),
+        counted: false,
     }
 }
 
@@ -1186,6 +1195,13 @@ impl Panel {
     }
 
     /// The entry under the cursor, if the listing has one.
+    /// Which read the listing is from: bumped each time the panel starts
+    /// reading its directory, so work done for its rows can tell whether
+    /// they are still the ones shown.
+    pub fn listing(&self) -> u64 {
+        self.generation.get()
+    }
+
     pub fn selected_entry(&self) -> Option<DirEntry> {
         self.selected.get()?.get::<DirEntry>().cloned()
     }

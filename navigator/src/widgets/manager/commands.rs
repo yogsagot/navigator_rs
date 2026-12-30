@@ -64,6 +64,11 @@ commands! {
     ///
     /// DOS Navigator's `cmHideRight`, Manager > Show/hide right panel.
     HideRight => "";
+    /// Alt+G: the bytes under the directory at the cursor and the tagged
+    /// ones.
+    ///
+    /// DOS Navigator's `cmCountLen`, Panel > Count directory length.
+    CountLength => "";
     /// Ctrl+U: the two sides change places.
     ///
     /// DOS Navigator's `cmSwapPanels`, Manager > Swap panels.
