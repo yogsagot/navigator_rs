@@ -13,7 +13,7 @@
 
 use navkit::screen::char_width;
 
-use crate::editor::document::Code;
+use crate::editor::document::{Code, Text};
 use crate::viewer::{FILTERED, cp437};
 
 /// DN's hard-coded tab stop (`and cx,7` in `ReadBlock`).
@@ -128,4 +128,39 @@ pub fn span(line: &[Code], left: usize, right: usize, tab: usize) -> (usize, usi
         column += advance(code, column, tab);
     }
     (first.unwrap_or(line.len()), line.len())
+}
+
+/// `line` as DN's `CompressString` wrote it under *Optimal fill*.
+///
+/// Chunk by chunk of `tab` columns from the line's start, a chunk ending in
+/// two blanks or more has that run made one tab; a lone blank, and a last
+/// chunk the line ends inside, are left as they are.  A tab already there is
+/// kept, and a wide character counts two columns -- DN met neither, having
+/// expanded tabs on loading and had no wide characters.
+pub fn optimal_fill(line: &[Code], tab: usize) -> Text {
+    let blank = Code::of(' ');
+    let mut out = Text::with_capacity(line.len());
+    let mut blanks = 0;
+    let mut column = 0;
+    for &code in line {
+        if code == blank {
+            blanks += 1;
+            column += 1;
+            if column % tab == 0 {
+                if blanks >= 2 {
+                    out.push(Code::of('\t'));
+                } else {
+                    out.extend(std::iter::repeat_n(blank, blanks));
+                }
+                blanks = 0;
+            }
+            continue;
+        }
+        out.extend(std::iter::repeat_n(blank, blanks));
+        blanks = 0;
+        out.push(code);
+        column += advance(code, column, tab);
+    }
+    out.extend(std::iter::repeat_n(blank, blanks));
+    out
 }

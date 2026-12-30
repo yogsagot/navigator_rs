@@ -207,6 +207,9 @@ commands! {
     SwitchIndent => "Autoindent";
     /// `cmSwitchBack`: Editor > Options > *Backspace indents* (`BackIndent`).
     SwitchBack => "Backspace indents";
+    /// `cmSwitchFill`: Editor > Options > *Optimal fill* -- blanks written as
+    /// tabs where they reach a tab stop (`OptimalFill`).
+    SwitchFill => "Optimal fill";
     /// `cmSwitchBrackets`: Editor > Options > *AutoBrackets* -- `(`, `{` and
     /// `[` typed with their closing partner (`AutoBrackets`).
     SwitchBrackets => "AutoBrackets";

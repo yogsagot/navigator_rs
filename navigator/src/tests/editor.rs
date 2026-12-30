@@ -5965,3 +5965,110 @@ fn a_word_already_in_that_case_leaves_the_text_unmodified() {
     let seen = text_editor(b"(x)\n", vec![with("[", true, false)]);
     assert!(!seen.modified);
 }
+
+// -- Optimal fill -------------------------------------------------------------
+
+fn optimal_fill_on() {
+    crate::settings::shared().editor.optimal_fill.set(true);
+}
+
+fn filled(line: &str) -> String {
+    columns::optimal_fill(&text(line), TAB)
+        .iter()
+        .filter_map(|code| code.char())
+        .collect()
+}
+
+#[test]
+fn optimal_fill_makes_blanks_reaching_a_tab_stop_tabs() {
+    assert_eq!(filled("        x"), "\tx");
+    assert_eq!(filled("  a     b"), "  a\tb");
+    // One blank ending a chunk stays.
+    assert_eq!(filled("abc d   e"), "abc d\te");
+    // A chunk the line ends inside stays.
+    assert_eq!(filled("   "), "   ");
+    assert_eq!(filled("a\t  b        c"), "a\t  b\t   c");
+}
+
+/// End, `!`, F2: text.txt holding `text` as written, and the editor after.
+fn saved_after_typing(text: &[u8]) -> (Vec<u8>, Marked) {
+    let (_directory, root) = files();
+    let mut keys = vec![press("end")];
+    keys.extend(typed("!"));
+    keys.extend([pause(), press("f2"), pause(), settled()]);
+    let seen = marked_in(&root, Some(text), keys);
+    (fs::read(root.join("text.txt")).unwrap(), seen)
+}
+
+#[test]
+fn f2_with_optimal_fill_writes_tabs_and_the_text_keeps_its_blanks() {
+    optimal_fill_on();
+    let (written, seen) = saved_after_typing(b"        x\n");
+    assert_eq!(written, b"\tx!\n");
+    assert_eq!(seen.text, b"        x!\n");
+    assert!(!seen.modified);
+}
+
+#[test]
+fn without_optimal_fill_the_blanks_are_written_as_they_are() {
+    let (written, _) = saved_after_typing(b"        x\n");
+    assert_eq!(written, b"        x!\n");
+}
+
+#[test]
+fn ctrl_k_w_writes_the_block_filled_too() {
+    optimal_fill_on();
+    let (_directory, root) = files();
+    marked_in(
+        &root,
+        Some(b"        a\n"),
+        then(vec![
+            vec![shifted_key("end")],
+            ctrl_k("w"),
+            named("part.txt"),
+        ]),
+    );
+    assert_eq!(std::fs::read(root.join("part.txt")).unwrap(), b"\ta");
+}
+
+#[test]
+fn optimal_fill_switches_and_is_ticked() {
+    use crate::widgets::editor::commands::SwitchFill;
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"x\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Arc<Mutex<Vec<Option<bool>>>>| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            tree.get::<FileEditor>(id)
+                .unwrap()
+                .checks(id, tree, &SwitchFill)
+        })
+    };
+    let mut actions = edit_text();
+    actions.push(look(&seen));
+    actions.extend([run_command(SwitchFill), pause()]);
+    actions.push(look(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some(false), Some(true)]);
+}
+
+// Beyond Python's: what mutations showed uncaught.
+
+#[test]
+fn a_lone_blank_ending_a_chunk_stays_and_two_become_a_tab() {
+    assert_eq!(filled("abcdefg x"), "abcdefg x");
+    assert_eq!(filled("abcdef  x"), "abcdef\tx");
+}
+
+#[test]
+fn optimal_fill_stops_at_the_editors_own_tab_size() {
+    optimal_fill_on();
+    crate::settings::shared().editor.tab_size.set(4);
+    let (written, _) = saved_after_typing(b"    x\n");
+    assert_eq!(written, b"\tx!\n");
+}

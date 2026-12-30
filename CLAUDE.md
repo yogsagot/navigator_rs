@@ -2059,6 +2059,15 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   edit never moves it). The pty driver's `casing` mode sends every key as a kitty terminal does (the modifier's
   press, the key, both releases): after one bare modifier Rust reads a legacy byte as a kitty press, which holds its
   modifier with no release to come, and the key bar would show that row.
+- Optimal fill (Python's `893d94abb`): Editor's **`optimal_fill`** is honoured, each editor seeding its own
+  `FileEditor::optimal_fill` (`Reactive<bool>`), switched and ticked by Editor > Options > *Optimal fill* (nav's
+  `SwitchFill`, DN's `cmSwitchFill`). `editor::columns::optimal_fill(line, tab)` is DN's `CompressString`: chunk by
+  chunk of `tab` columns, a chunk ending in two blanks or more has that run made one tab; a lone blank and a last
+  chunk the line ends inside stay; a tab already there is kept, a wide character counts two. The text keeps its
+  blanks: only what is written is filled, through `FileEditor::filled` -- in `snapshot` (so F2, Save as, Save all
+  and the SmartPad), `save` (now encoding the snapshot) and `block_file_text` (^K W). Tests beyond Python's
+  (mutations showed them uncaught): a lone blank ending a chunk and exactly two, and the editor's own tab size. The
+  pty driver's `optfill` mode ticks it from the menu, types, saves and shows the file with `od -c`.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2070,7 +2079,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `57df4c995` "Upper/lower/capitalize for the word and the line". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `893d94abb` "Optimal fill". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2084,7 +2093,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `893d94abb` "Optimal fill". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `4be40fc05` "highlight the cursor's line and column". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

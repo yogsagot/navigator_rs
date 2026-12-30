@@ -45,8 +45,8 @@ use navkit::{DoubleClickEvent, Frame, Handled, Tree, Widget, WidgetId, handled};
 use crate::editor::buffer::{EditBuffer, Listener, Merge, SavePoint};
 use crate::editor::columns;
 use crate::editor::document::{
-    Code, DEFAULT_NEWLINE, Document, EditKind, Ending, Pos, Text, newline_named, shifted,
-    string_of, text, with_breaks,
+    Code, DEFAULT_NEWLINE, Document, ENCODE_STEP, EditKind, Ending, Pos, Text, encode_lines,
+    newline_named, shifted, string_of, text, with_breaks,
 };
 use crate::editor::linedraw;
 use crate::editor::paragraph::{self, Format};
@@ -64,7 +64,9 @@ use crate::widgets::editor::commands::{
     SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo, UnindentBlock,
     UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
-use crate::widgets::editor::commands::{CapString, CapWord, LowString, LowWord, UpString, UpWord};
+use crate::widgets::editor::commands::{
+    CapString, CapWord, LowString, LowWord, SwitchFill, UpString, UpWord,
+};
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::static_text::{StaticText, StaticTextMarkup};
@@ -544,6 +546,11 @@ pub struct FileEditor {
     pub justify_on_wrap: Reactive<bool>,
     /// `AutoBrackets`: an opening bracket typed with its partner after it.
     pub auto_brackets: Reactive<bool>,
+    /// `OptimalFill`: runs of blanks written to the file as tabs where they
+    /// end on a tab stop ([`columns::optimal_fill`]); the text here keeps
+    /// its blanks.  Seeded from the Editor setup, switched by Editor >
+    /// Options.
+    pub optimal_fill: Reactive<bool>,
     /// `AutoIndent`: Enter indents the new line; `BackIndent`: Backspace on a
     /// line's first character goes back to an indent above.  Seeded from the
     /// Editor setup, switched for this editor alone from Editor > Options.
@@ -672,6 +679,8 @@ impl FileEditor {
             justify_on_wrap,
             auto_brackets: Reactive::new(settings.editor.auto_brackets.get_untracked())
                 .named("FileEditor.auto_brackets"),
+            optimal_fill: Reactive::new(settings.editor.optimal_fill.get_untracked())
+                .named("FileEditor.optimal_fill"),
             auto_indent: Reactive::new(settings.editor.auto_indent.get_untracked())
                 .named("FileEditor.auto_indent"),
             back_indent: Reactive::new(settings.editor.backspace_unindents.get_untracked())
@@ -1004,7 +1013,10 @@ impl FileEditor {
         let Some(path) = self.path.get_untracked() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
         };
-        let data = self.buffer.borrow().document.encode();
+        let (lines, endings, _) = self.snapshot();
+        let data: Vec<u8> = encode_lines(&lines, &endings, None, ENCODE_STEP)
+            .flatten()
+            .collect();
         write_file(&path, &data)?;
         self.buffer.borrow_mut().mark_saved();
         self.bump();
@@ -1018,7 +1030,20 @@ impl FileEditor {
         let mut buffer = self.buffer.borrow_mut();
         let point = buffer.save_point();
         let document = &buffer.document;
-        (document.lines.clone(), document.endings.clone(), point)
+        let lines = self.filled(&document.lines);
+        (lines, document.endings.clone(), point)
+    }
+
+    /// `lines` as they are written: through `CompressString` with *Optimal
+    /// fill* on, a copy as they stand without.
+    pub fn filled(&self, lines: &[Text]) -> Vec<Text> {
+        if !self.optimal_fill.get_untracked() {
+            return lines.to_vec();
+        }
+        lines
+            .iter()
+            .map(|line| columns::optimal_fill(line, self.tab_size))
+            .collect()
     }
 
     /// The text as [`FileEditor::snapshot`] took it is on disk now.
@@ -1812,7 +1837,7 @@ impl FileEditor {
     pub fn block_file_text(&self) -> Text {
         let divisor = line_divisor().text();
         let mut out = Text::new();
-        for (number, line) in self.block_lines().into_iter().enumerate() {
+        for (number, line) in self.filled(&self.block_lines()).into_iter().enumerate() {
             if number > 0 {
                 out.extend(&divisor);
             }
@@ -3064,6 +3089,9 @@ impl FileEditor {
         } else if command.is::<SwitchBrackets>() {
             // `AutoBrackets := not AutoBrackets`.
             self.auto_brackets.update(|on| !on);
+        } else if command.is::<SwitchFill>() {
+            // `OptimalFill := not OptimalFill`.
+            self.optimal_fill.update(|on| !on);
         } else if command.is::<SwitchSave>() {
             // `AutoWrap := not AutoWrap`.
             self.autowrap.update(|on| !on);
@@ -3351,6 +3379,7 @@ impl Widget for FileEditor {
             EventType::of::<SwitchBlock>(),
             EventType::of::<SwitchSave>(),
             EventType::of::<SwitchBrackets>(),
+            EventType::of::<SwitchFill>(),
             EventType::of::<SwitchDrawMode>(),
             EventType::of::<DuplicateLine>(),
             EventType::of::<UpWord>(),
@@ -3441,6 +3470,8 @@ impl Widget for FileEditor {
             Some(self.autowrap.get())
         } else if command.is::<SwitchBrackets>() {
             Some(self.auto_brackets.get())
+        } else if command.is::<SwitchFill>() {
+            Some(self.optimal_fill.get())
         } else if command.is::<SwitchIndent>() {
             Some(self.auto_indent.get())
         } else if command.is::<SwitchBack>() {
