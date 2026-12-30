@@ -2799,10 +2799,15 @@ fn one_undo_takes_the_date_alone_back() {
 // -- ^K R and ^K W, through DN's file dialog ------------------------------------------------
 
 /// Type `name` in the file dialog's name line, and OK.
+/// The file dialog ^K R or ^K W opens: `name` typed and Enter.
+///
+/// Waits for the dialog, and afterwards for the read or write on its thread
+/// -- or a question it puts up -- where fixed pauses lost the race on a slow
+/// runner.
 fn named(name: &str) -> Vec<Action> {
-    let mut actions = vec![pause(), pause()];
+    let mut actions = vec![file_dialog_up()];
     actions.extend(typed(name));
-    actions.extend([press("enter"), pause(), pause()]);
+    actions.extend([press("enter"), pause(), settled(), pause()]);
     actions
 }
 
