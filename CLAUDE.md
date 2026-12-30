@@ -2068,6 +2068,16 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   and the SmartPad), `save` (now encoding the snapshot) and `block_file_text` (^K W). Tests beyond Python's
   (mutations showed them uncaught): a lone blank ending a chunk and exactly two, and the editor's own tab size. The
   pty driver's `optfill` mode ticks it from the menu, types, saves and shows the file with `od -c`.
+- Highlight the cursor's line and column (Python's `4be40fc05`): Editor's **`highlight_line`** and
+  **`highlight_column`** are honoured, each editor seeding its own `FileEditor::highlight_line`/`highlight_column`
+  (`Reactive<bool>`), switched and ticked by Editor > Options > *Current line highlight* / *Current column
+  highlight* (nav's `SwitchHiLine`, `SwitchHiColumn`, DN's `cmSwitchHiLine`/`cmSwitchHiColumn`). `FileEditor::render`
+  paints the cursor's line whole in the `current_line` part (a block or lit match on it in `current_line_selected`)
+  and then the cursor's column on every row, text or not, in `current_column`, keeping each cell's character. The
+  sheet gained the three rules (DN's `[182]`, `[183]`, `[185]`; byte for byte Python's), the theme variables being
+  there already. One test beyond Python's (a mutation showed it uncaught): the default theme gives *Current line
+  selected* *Selected*'s colours, so a sheet of the test's own tells a block on the current line apart. The pty
+  driver's `highlight` mode presets both, moves, marks on the lit line and switches the line off from the menu.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2079,7 +2089,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `893d94abb` "Optimal fill". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `4be40fc05` "highlight the cursor's line and column". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2093,7 +2103,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `4be40fc05` "highlight the cursor's line and column". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `9c4626585` "Overwrite blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

@@ -65,7 +65,8 @@ use crate::widgets::editor::commands::{
     UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use crate::widgets::editor::commands::{
-    CapString, CapWord, LowString, LowWord, SwitchFill, UpString, UpWord,
+    CapString, CapWord, LowString, LowWord, SwitchFill, SwitchHiColumn, SwitchHiLine, UpString,
+    UpWord,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -551,6 +552,11 @@ pub struct FileEditor {
     /// its blanks.  Seeded from the Editor setup, switched by Editor >
     /// Options.
     pub optimal_fill: Reactive<bool>,
+    /// `HiliteLine`: the cursor's line in *Current line*; `HiliteColumn`: its
+    /// column, on every row, in *Current column*.  Seeded from the Editor
+    /// setup, switched by Editor > Options.
+    pub highlight_line: Reactive<bool>,
+    pub highlight_column: Reactive<bool>,
     /// `AutoIndent`: Enter indents the new line; `BackIndent`: Backspace on a
     /// line's first character goes back to an indent above.  Seeded from the
     /// Editor setup, switched for this editor alone from Editor > Options.
@@ -681,6 +687,10 @@ impl FileEditor {
                 .named("FileEditor.auto_brackets"),
             optimal_fill: Reactive::new(settings.editor.optimal_fill.get_untracked())
                 .named("FileEditor.optimal_fill"),
+            highlight_line: Reactive::new(settings.editor.highlight_line.get_untracked())
+                .named("FileEditor.highlight_line"),
+            highlight_column: Reactive::new(settings.editor.highlight_column.get_untracked())
+                .named("FileEditor.highlight_column"),
             auto_indent: Reactive::new(settings.editor.auto_indent.get_untracked())
                 .named("FileEditor.auto_indent"),
             back_indent: Reactive::new(settings.editor.backspace_unindents.get_untracked())
@@ -3092,6 +3102,12 @@ impl FileEditor {
         } else if command.is::<SwitchFill>() {
             // `OptimalFill := not OptimalFill`.
             self.optimal_fill.update(|on| !on);
+        } else if command.is::<SwitchHiLine>() {
+            // `HiliteLine := not HiliteLine`.
+            self.highlight_line.update(|on| !on);
+        } else if command.is::<SwitchHiColumn>() {
+            // `HiliteColumn := not HiliteColumn`.
+            self.highlight_column.update(|on| !on);
         } else if command.is::<SwitchSave>() {
             // `AutoWrap := not AutoWrap`.
             self.autowrap.update(|on| !on);
@@ -3168,8 +3184,9 @@ fn pending_chord(chord: &str) -> String {
 }
 
 impl Widget for FileEditor {
-    /// `CFileEditor`'s ten colours, by what they paint.  Only *selected* is
-    /// drawn yet; the rest are named so a sheet can carry them.
+    /// `CFileEditor`'s ten colours, by what they paint.  *selected* and the
+    /// current line's and column's are drawn; the rest are named so a sheet
+    /// can carry them.
     fn parts(&self) -> &'static [&'static str] {
         &[
             "selected",
@@ -3380,6 +3397,8 @@ impl Widget for FileEditor {
             EventType::of::<SwitchSave>(),
             EventType::of::<SwitchBrackets>(),
             EventType::of::<SwitchFill>(),
+            EventType::of::<SwitchHiLine>(),
+            EventType::of::<SwitchHiColumn>(),
             EventType::of::<SwitchDrawMode>(),
             EventType::of::<DuplicateLine>(),
             EventType::of::<UpWord>(),
@@ -3472,6 +3491,10 @@ impl Widget for FileEditor {
             Some(self.auto_brackets.get())
         } else if command.is::<SwitchFill>() {
             Some(self.optimal_fill.get())
+        } else if command.is::<SwitchHiLine>() {
+            Some(self.highlight_line.get())
+        } else if command.is::<SwitchHiColumn>() {
+            Some(self.highlight_column.get())
         } else if command.is::<SwitchIndent>() {
             Some(self.auto_indent.get())
         } else if command.is::<SwitchBack>() {
@@ -3605,11 +3628,16 @@ impl Widget for FileEditor {
             .then_some((x as i32, y as i32))
     }
 
+    /// The text, the block and the match lit -- and, as DN's `Draw` had them,
+    /// the cursor's line in *Current line* (a block or match on it in
+    /// *Current line selected*) and its column on every row in *Current
+    /// column*, laid last.
     fn render(&self, frame: &Frame, surface: &mut dyn Surface) {
         self.revision.get();
-        let style = frame.style;
-        let selected = self.geometry.part_style("selected", &[], &[]);
-        surface.fill(0, 0, frame.width, frame.height, ' ', style);
+        let normal = frame.style;
+        let normal_selected = self.geometry.part_style("selected", &[], &[]);
+        surface.fill(0, 0, frame.width, frame.height, ' ', normal);
+        let (highlight_line, cursor_line) = (self.highlight_line.get(), self.line.get());
         let buffer = self.buffer.borrow();
         let lines = &buffer.document.lines;
         let (left, width) = (self.left.get(), frame.width.max(0) as usize);
@@ -3618,6 +3646,12 @@ impl Widget for FileEditor {
             let Some(line) = lines.get(top + y) else {
                 break;
             };
+            let (mut style, mut selected) = (normal, normal_selected);
+            if highlight_line && top + y == cursor_line {
+                style = self.geometry.part_style("current_line", &[], &[]);
+                selected = self.geometry.part_style("current_line_selected", &[], &[]);
+                surface.fill(0, y as i32, width as i32, 1, ' ', style);
+            }
             let span = self
                 .block_columns(lines, top + y)
                 .or_else(|| untracked(|| self.found_columns(lines, top + y)));
@@ -3651,6 +3685,16 @@ impl Widget for FileEditor {
                 let cut = x as usize == width - 1
                     && row.get(column + 1).is_some_and(|(next, _)| next.is_none());
                 surface.set_cell(x, y, if cut { ' ' } else { char }, style);
+            }
+        }
+        let col = self.col.get();
+        if self.highlight_column.get() && col >= left && col - left < width {
+            // `WordRec(B[Delta.X - Pos.X]).Hi := CC[7]`: every row, text or not.
+            let column_style = self.geometry.part_style("current_column", &[], &[]);
+            let x = (col - left) as i32;
+            for y in 0..frame.height {
+                let char = surface.get(x, y).text.chars().next().unwrap_or(' ');
+                surface.set_cell(x, y, char, column_style);
             }
         }
     }

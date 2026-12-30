@@ -718,8 +718,8 @@ section! {
         justify_on_wrap: bool = false, "A new editor widens the line a wrap leaves to the margin";
         vertical_blocks: bool = false, "Column blocks rather than stream ones";
         optimal_fill: bool = false, "A new editor writes blanks reaching a tab stop as a tab";
-        highlight_line: bool = false, "Highlight the cursor's line", honoured = false;
-        highlight_column: bool = false, "Highlight the cursor's column", honoured = false;
+        highlight_line: bool = false, "A new editor highlights the cursor's line";
+        highlight_column: bool = false, "A new editor highlights the cursor's column";
         persistent_blocks: bool = true,
             "The block stays when the cursor moves; off, typing replaces it";
         overwrite_blocks: bool = false, "Typing overwrites a block", honoured = false;

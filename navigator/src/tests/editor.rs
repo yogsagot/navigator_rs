@@ -6072,3 +6072,151 @@ fn optimal_fill_stops_at_the_editors_own_tab_size() {
     let (written, _) = saved_after_typing(b"    x\n");
     assert_eq!(written, b"\tx!\n");
 }
+
+// -- Current line and column highlight ----------------------------------------
+
+/// What [`editor_cells`] painted: each cell of the editor's own rows as
+/// `(text, style)`, and the styles to compare with.
+struct Painted {
+    cells: Vec<Vec<(String, navkit::Style)>>,
+    normal: navkit::Style,
+    line: navkit::Style,
+    line_selected: navkit::Style,
+    column: navkit::Style,
+}
+
+impl Painted {
+    fn at(&self, row: usize, col: usize) -> (&str, navkit::Style) {
+        let (text, style) = &self.cells[row][col];
+        (text.as_str(), *style)
+    }
+}
+
+/// text.txt holding `text` in an editor, then `keys`: what the editor painted.
+fn editor_cells(text: &[u8], keys: Vec<Action>) -> Painted {
+    use navkit::Surface as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), text).unwrap();
+    crate::settings::shared()
+        .interface
+        .store_editor_position
+        .set(false);
+    let mut app = navigator(&root);
+    let mut actions = edit_text();
+    actions.extend(keys);
+    actions.push(pause());
+    run_app(&mut app, actions).unwrap();
+    let buffer = desktop(&mut app);
+    let tree = &app.context.tree;
+    let window = editor_window(tree).unwrap();
+    let editor = tree.get::<EditWindow>(window).unwrap().editor;
+    let geometry = tree.geometry(editor);
+    let (ox, oy) = tree.offset(editor);
+    let (x0, y0) = (ox + geometry.x.get(), oy + geometry.y.get());
+    let cells = (0..geometry.height.get())
+        .map(|row| {
+            (0..geometry.width.get())
+                .map(|col| {
+                    let cell = buffer.get(x0 + col, y0 + row);
+                    (cell.text.to_string(), cell.style)
+                })
+                .collect()
+        })
+        .collect();
+    Painted {
+        cells,
+        normal: geometry.style.get(),
+        line: geometry.part_style("current_line", &[], &[]),
+        line_selected: geometry.part_style("current_line_selected", &[], &[]),
+        column: geometry.part_style("current_column", &[], &[]),
+    }
+}
+
+#[test]
+fn the_current_line_is_painted_in_its_own_colour() {
+    crate::settings::shared().editor.highlight_line.set(true);
+    let painted = editor_cells(b"one\ntwo\n", vec![press("down")]);
+    assert_eq!(painted.at(1, 0), ("t", painted.line));
+    // Past the text too.
+    assert_eq!(painted.at(1, 10).1, painted.line);
+    assert_eq!(painted.at(0, 0), ("o", painted.normal));
+}
+
+#[test]
+fn a_block_on_the_current_line_takes_current_line_selected() {
+    crate::settings::shared().editor.highlight_line.set(true);
+    let painted = editor_cells(b"one\n", vec![shifted_key("right")]);
+    assert_eq!(painted.at(0, 0).1, painted.line_selected);
+}
+
+#[test]
+fn the_current_column_is_lit_on_every_row() {
+    crate::settings::shared().editor.highlight_column.set(true);
+    let painted = editor_cells(b"one\ntwo\n", vec![press("right")]);
+    assert_eq!(painted.at(0, 1), ("n", painted.column));
+    assert_eq!(painted.at(1, 1), ("w", painted.column));
+    // A row past the text.
+    assert_eq!(painted.at(5, 1).1, painted.column);
+    assert_eq!(painted.at(0, 0).1, painted.normal);
+}
+
+#[test]
+fn neither_is_lit_by_default() {
+    let painted = editor_cells(b"one\n", Vec::new());
+    assert_eq!(painted.at(0, 0).1, painted.normal);
+}
+
+#[test]
+fn both_highlights_switch_and_are_ticked() {
+    use crate::widgets::editor::commands::{SwitchHiColumn, SwitchHiLine};
+    use navkit::Widget as _;
+    let (_directory, root) = files();
+    fs::write(root.join("text.txt"), b"x\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    type Ticks = Arc<Mutex<Vec<(Option<bool>, Option<bool>)>>>;
+    let seen: Ticks = Arc::new(Mutex::new(Vec::new()));
+    let look = |seen: &Ticks| {
+        record(seen, |context| {
+            let tree = &context.tree;
+            let window = editor_window(tree).unwrap();
+            let id = tree.get::<EditWindow>(window).unwrap().editor;
+            let editor = tree.get::<FileEditor>(id).unwrap();
+            (
+                editor.checks(id, tree, &SwitchHiLine),
+                editor.checks(id, tree, &SwitchHiColumn),
+            )
+        })
+    };
+    let mut actions = edit_text();
+    actions.push(look(&seen));
+    actions.extend([
+        run_command(SwitchHiLine),
+        pause(),
+        run_command(SwitchHiColumn),
+        pause(),
+    ]);
+    actions.push(look(&seen));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(Some(false), Some(false)), (Some(true), Some(true))]
+    );
+}
+
+// Beyond Python's: in the default theme *Current line selected* is
+// *Selected*'s colours, so a sheet of the test's own tells them apart.
+#[test]
+fn a_block_on_the_current_line_is_not_painted_selected() {
+    crate::settings::shared().editor.highlight_line.set(true);
+    let own_sheet = Action::call(|context| {
+        let tree = &context.tree;
+        let window = editor_window(tree).unwrap();
+        let editor = tree.get::<EditWindow>(window).unwrap().editor;
+        tree.geometry(editor).set_stylesheet(super::with_theme(
+            "FileEditor::current_line_selected { fg: red; bg: green }",
+        ));
+    });
+    let painted = editor_cells(b"one\n", vec![own_sheet, shifted_key("right")]);
+    assert_ne!(painted.line_selected.bg, painted.normal.bg);
+    assert_eq!(painted.at(0, 0).1, painted.line_selected);
+}

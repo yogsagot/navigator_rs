@@ -210,6 +210,12 @@ commands! {
     /// `cmSwitchFill`: Editor > Options > *Optimal fill* -- blanks written as
     /// tabs where they reach a tab stop (`OptimalFill`).
     SwitchFill => "Optimal fill";
+    /// `cmSwitchHiLine`: Editor > Options > *Current line highlight*
+    /// (`HiliteLine`).
+    SwitchHiLine => "Current line highlight";
+    /// `cmSwitchHiColumn`: Editor > Options > *Current column highlight*
+    /// (`HiliteColumn`).
+    SwitchHiColumn => "Current column highlight";
     /// `cmSwitchBrackets`: Editor > Options > *AutoBrackets* -- `(`, `{` and
     /// `[` typed with their closing partner (`AutoBrackets`).
     SwitchBrackets => "AutoBrackets";
