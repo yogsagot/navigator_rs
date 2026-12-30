@@ -2218,6 +2218,27 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `dn.mnu` in the fixture) and `global` keys; its `usermenu` mode runs an item, a submenu's asking item and F5's
   list, each output shown with Ctrl+O, then edits the global menu (the screens differ only where `$$HOME` and the
   editor's title name each side's own HOME).
+- Panel Options (Python's `448e61db5`): **Alt+S is DN's `cmPanelSetup`** (`PanelSetup`, already in Manager's `keys:`
+  block; Panel > *Setup Panel* now names it), handled by the `Manager`, which spawns `manager::panel_setup(waker,
+  panel)` on the active panel. Markup+Rust **`PanelSetupDialog(Dialog)`** (`widgets/manager/panel_setup_dialog/`, DN's
+  `dlgPanelSetup`, *Panel Options*, 52x17, laid out as `FMDefaultsDialog` with the file mask where that has the left
+  panel's kind, history `"file_mask"`; `insert_for(tree, frame, panel)` seeds it from the panel, `answer(sort,
+  display, mask)` turns the three values into what OK answers, `Answer::of((String, Marked, String))`; the mask's
+  caption is linked to the line by the hand-written half). `Panel` gained **`display: Reactive<Option<Marked>>`**
+  (None while it follows the *New Manager defaults*, read live; Python's `frozenset`) and **`file_mask`** (`*`),
+  `shows(option)` (its own boxes, else the defaults' -- a free `shows_in` the rescan's effect shares) and
+  `set_options(sort, display, mask)` (one re-read keeping the cursor on its entry; a blank mask is `*`; panics on an
+  unknown mode as `sort_by` does). The footer, `row_style` and the rescan's `KindsFirst` ask `shows`; the rescan
+  tracks `display` and `file_mask`, so Alt+S re-reads (`RereadDir`). **`filetypes::in_filter(name, mask)`** is DN's
+  `InFilter` (blanks dropped, `;`-separated, `-` excludes, the last match decides, none matching is out, `""` and
+  `*` let everything through, case counted), and `read_directory` (now `pub(crate)`, taking `mask`) leaves out the
+  files it refuses but lists every directory, a link to one included. Python's `test_panel_setup.py` is
+  `navigator/src/tests/panel_setup.rs`; beyond Python's (mutations showed them uncaught): blanks inside a pattern and
+  a tab after `-`, the panel's own boxes deciding its info line and its highlight both ways, *Executable first*
+  alone re-reading, the cursor kept, the dialog opening on a panel's own mask and order. Equivalent mutants left: the
+  `*` shortcut and the `filtered` guard (both only spare work), the empty-pattern guard (`""` matches no name) and
+  the sort index's fallback (a panel's mode is always one of `SORT_MODES`). The pty driver's `panelsetup` mode picks
+  Size, unticks *Files highlight*, masks `*.txt`, and opens the dialog again.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2229,7 +2250,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `71d868f6b` "User menu". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `448e61db5` "Panel Options". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2243,7 +2264,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `448e61db5` "Panel Options". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `9d1a53d81` "Alt+L (Make list), Alt+F6 (Fast rename), Alt+F7 (Find file)". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

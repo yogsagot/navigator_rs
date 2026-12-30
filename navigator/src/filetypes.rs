@@ -185,3 +185,29 @@ pub fn group_of(name: &str) -> Option<&'static str> {
 pub fn matches(name: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pattern| fnmatch_case(name, pattern))
 }
+
+/// A panel's mask that lets every file through.
+pub const ALL_FILES: &str = "*";
+
+/// Whether `name` passes a panel's file mask: DN's `InFilter`.
+///
+/// `;`-separated patterns, blanks dropped; one led by `-` excludes.  The last
+/// pattern that matches decides, and a name none matches is out -- so
+/// `*;-*.bak` is everything but backups.  An empty mask, or `*`, lets
+/// everything through.  Patterns match as [`matches`] does, case and all.
+pub fn in_filter(name: &str, mask: &str) -> bool {
+    let found = patterns(&mask.replace(' ', ""));
+    if found.is_empty() || found == [ALL_FILES] {
+        return true;
+    }
+    for pattern in found.iter().rev() {
+        let (excluded, pattern) = match pattern.strip_prefix('-') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, pattern.as_str()),
+        };
+        if !pattern.is_empty() && fnmatch_case(name, pattern) {
+            return !excluded;
+        }
+    }
+    false
+}

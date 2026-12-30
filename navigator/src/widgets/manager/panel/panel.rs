@@ -530,6 +530,28 @@ pub struct KindsFirst {
     pub archives: bool,
 }
 
+/// Whether *Display* box `option` is on, given a panel's own boxes or None
+/// for the *New Manager defaults*' (read, so a binding follows them).
+fn shows_in(own: Option<&Marked>, option: &str) -> bool {
+    match own {
+        Some(own) => own.contains(option),
+        None => {
+            let defaults = crate::settings::shared().panel_defaults;
+            match option {
+                "directory_length" => defaults.directory_length.get(),
+                "current_file" => defaults.current_file.get(),
+                "selected_files" => defaults.selected_files.get(),
+                "totals" => defaults.totals.get(),
+                "free_space" => defaults.free_space.get(),
+                "files_highlight" => defaults.files_highlight.get(),
+                "executables_first" => defaults.executables_first.get(),
+                "archives_first" => defaults.archives_first.get(),
+                _ => panic!("no Display box {option:?}"),
+            }
+        }
+    }
+}
+
 /// What *Extension* sorts by: after the last dot, and none for a dot-file.
 fn extension_of(name: &str) -> String {
     match name.rsplit_once('.') {
@@ -624,14 +646,21 @@ pub fn order_entries(entries: Vec<DirEntry>, sort: &str, first: KindsFirst) -> V
 /// name starting with `.` only if `show_hidden`.  Python's
 /// `scan_directory`: it touches nothing but the file system, so a thread may
 /// run it.
-fn read_directory(
+///
+/// A file `mask` ([`filetypes::in_filter`]) leaves out the files it does not
+/// let through; every directory is listed whatever it says, as DN's
+/// `GetDirectory` listed them.
+pub(crate) fn read_directory(
     path: &Path,
     show_hidden: bool,
     sort: &str,
     first: KindsFirst,
+    mask: &str,
 ) -> (Vec<DirEntry>, Option<String>) {
     let mut entries = Vec::new();
     let mut error = None;
+    let trimmed = mask.trim();
+    let filtered = !trimmed.is_empty() && trimmed != filetypes::ALL_FILES;
     if has_parent(path) {
         // pathlib's parent of a relative name is ".", where Rust's is "".
         let parent = match path.parent() {
@@ -658,6 +687,14 @@ fn read_directory(
             for item in scan.flatten() {
                 let name = item.file_name().to_string_lossy().into_owned();
                 if !show_hidden && name.starts_with('.') {
+                    continue;
+                }
+                // `os.DirEntry.is_dir()` follows a link, and an error leaves
+                // the name out.
+                if filtered
+                    && !filetypes::in_filter(&name, mask)
+                    && !std::fs::metadata(item.path()).is_ok_and(|metadata| metadata.is_dir())
+                {
                     continue;
                 }
                 // Follow symbolic links, as os.scandir's stat() does; a
@@ -812,6 +849,15 @@ pub struct Panel {
     /// per panel, seeded from the *New Manager defaults* and changed by
     /// Alt+B.
     pub sort_mode: Reactive<String>,
+    /// The *Display* boxes this panel has: `PanelDefaultsData::DISPLAY`'s
+    /// names that are on.  None while it follows the *New Manager defaults*,
+    /// read live; Alt+S's *Panel Options* gives it its own (DN's per-panel
+    /// `PanelFlags`).  Ask [`Panel::shows`].
+    pub display: Reactive<Option<Marked>>,
+    /// Which files are listed (DN's `FileMask`): `;`-separated patterns, `-`
+    /// to leave out ([`filetypes::in_filter`]).  Per panel, set by Alt+S;
+    /// directories are always listed.
+    pub file_mask: Reactive<String>,
     /// The icon gutter's width, as [`Panel::gutter`] says, read reactively.
     pub gutter_width: Computed<i32>,
     /// `(column, x, width)` for every detailed-mode column; see
@@ -994,6 +1040,8 @@ impl Panel {
                     .get_untracked(),
             )
             .named("Panel.sort_mode"),
+            display: Reactive::new(None).named("Panel.display"),
+            file_mask: Reactive::new(filetypes::ALL_FILES.to_string()).named("Panel.file_mask"),
             gutter_width,
             detail_columns: detail,
             list_columns: listed,
@@ -1033,6 +1081,7 @@ impl Panel {
         let (show_hidden, keep, listed) =
             (self.show_hidden, self.keep.clone(), self.listed.clone());
         let sort_mode = self.sort_mode;
+        let (display, file_mask) = (self.display, self.file_mask);
         let (items, error, scanning) = (self.items, self.error, self.scanning);
         let (generation, pending, waiting) = (
             self.generation.clone(),
@@ -1044,15 +1093,15 @@ impl Panel {
             reload_token.get(); // read for the dependency; this is what Ctrl+R moves
             let shown = show_hidden.get();
             let sort = sort_mode.get();
-            // Read at each read, not followed: changing them re-sorts a panel
-            // at its next read, where DN's applied to the next manager made.
-            let first = {
-                let defaults = &crate::settings::shared().panel_defaults;
-                KindsFirst {
-                    executables: defaults.executables_first.get_untracked(),
-                    archives: defaults.archives_first.get_untracked(),
-                }
-            };
+            let mask = file_mask.get();
+            // Alt+S re-reads, as DN's `Setup` did (`RereadDir`).  The
+            // defaults are read at each read, not followed: changing them
+            // re-sorts a panel following them at its next read.
+            let own = display.get();
+            let first = navkit::reactive::untracked(|| KindsFirst {
+                executables: shows_in(own.as_ref(), "executables_first"),
+                archives: shows_in(own.as_ref(), "archives_first"),
+            });
             let here = path.get();
             // Taken now, for this read: a later move or reload sets its own.
             let mut request = ScanRequest {
@@ -1082,7 +1131,7 @@ impl Panel {
                 if let Some(before) = before {
                     before(&scanned);
                 }
-                let _ = sender.send(read_directory(&scanned, shown, &sort, first));
+                let _ = sender.send(read_directory(&scanned, shown, &sort, first, &mask));
             });
             if !repeats.is_running() {
                 if let Ok((listing, problem)) = receiver.recv() {
@@ -1252,6 +1301,38 @@ impl Panel {
             ));
         }
         self.sort_mode.set(mode.to_string());
+    }
+
+    /// Whether *Display* box `option` is on for this panel: its own, once
+    /// Alt+S has set them, else the *New Manager defaults*' -- read live, a
+    /// departure: DN copied the defaults into each manager it made, and only
+    /// *Panel Options* changed one.
+    pub fn shows(&self, option: &str) -> bool {
+        shows_in(self.display.get().as_ref(), option)
+    }
+
+    /// Alt+S's answer (DN's `Setup`): this panel's order, *Display* boxes and
+    /// file mask, and one re-read keeping the cursor on its entry.  Panics on
+    /// a mode not in [`SORT_MODES`], where Python raises `ValueError`.
+    pub fn set_options(&self, sort: &str, display: Marked, mask: &str) {
+        assert!(SORT_MODES.contains(&sort), "unknown sort mode {sort:?}");
+        if let Some(entry) = self.selected_entry() {
+            *self.keep.borrow_mut() = Some((
+                self.path.get_untracked(),
+                entry.name,
+                self.cursor.get_untracked(),
+                self.scroll.get_untracked(),
+            ));
+        }
+        let mask = mask.trim();
+        // Effects run once the handler returns, so the three are one re-read.
+        self.sort_mode.set(sort.to_string());
+        self.display.set(Some(display));
+        self.file_mask.set(if mask.is_empty() {
+            filetypes::ALL_FILES.to_string()
+        } else {
+            mask.to_string()
+        });
     }
 
     pub fn toggle_hidden(&self) {
@@ -1717,12 +1798,9 @@ impl Panel {
         if let Some(text) = self.quick_search.get() {
             return format!("{}{text} ", Panel::SEARCH_LABEL);
         }
-        // New Manager defaults' *Selected files* and *Current file* say which
-        // of the two the line may show; with neither it is empty.  Read live
-        // rather than copied into each new manager as DN's were, so the boxes
-        // apply to the panels already open.
-        let shown = crate::settings::shared().panel_defaults;
-        let marked = if shown.selected_files.get() {
+        // *Selected files* and *Current file* say which of the two the line
+        // may show; with neither it is empty ([`Panel::shows`]).
+        let marked = if self.shows("selected_files") {
             self.marked_entries()
         } else {
             Vec::new()
@@ -1735,7 +1813,7 @@ impl Panel {
                 grouped(size),
                 marked.len()
             )
-        } else if !shown.current_file.get() {
+        } else if !self.shows("current_file") {
             return String::new();
         } else {
             match self.selected_entry() {
@@ -1810,12 +1888,8 @@ impl ListPainter for Panel {
         if entry.is_some_and(|entry| entry.is_dir) {
             classes.push("directory");
         }
-        // New Manager defaults' *Files highlight*: off, every file is
-        // coloured alike (read live, as the info line's boxes are).
-        let highlight = crate::settings::shared()
-            .panel_defaults
-            .files_highlight
-            .get();
+        // *Files highlight*: off, every file is coloured alike.
+        let highlight = self.shows("files_highlight");
         if let Some(category) = entry
             .filter(|_| highlight)
             .and_then(|entry| filetypes::category_of(&entry.name, entry.is_dir, entry.type_mark()))

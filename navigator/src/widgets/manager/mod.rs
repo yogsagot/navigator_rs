@@ -19,4 +19,5 @@ pub mod compare_dialog;
 #[allow(clippy::module_inception)]
 pub mod manager;
 pub mod panel;
+pub mod panel_setup_dialog;
 pub mod select_dialog;

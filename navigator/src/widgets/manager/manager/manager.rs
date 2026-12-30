@@ -67,7 +67,7 @@ use crate::widgets::manager::commands::{
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{
-    CompareDir, CountLength, HideInactive, HideLeft, HideRight, SwapPanels,
+    CompareDir, CountLength, HideInactive, HideLeft, HideRight, PanelSetup, SwapPanels,
 };
 use crate::widgets::manager::panel::panel::{SORT_MODES, error_text};
 use crate::widgets::manager::panel::{DirEntry, Panel};
@@ -484,6 +484,10 @@ impl Manager {
             if let Some(waker) = tree.waker() {
                 let other = self.passive_panel.get_untracked();
                 let _ = tree.spawn(compare_directories(waker, panel, other));
+            }
+        } else if event.downcast_ref::<PanelSetup>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(panel_setup(waker, panel));
             }
         } else if event.downcast_ref::<SwapPanels>().is_some() {
             self.swap_panels(tree);
@@ -1447,6 +1451,35 @@ pub const MOVE_BOOKMARK_KEYS: [&str; 2] = ["ctrl+up", "ctrl+down"];
 
 /// The key that asks for the selected bookmark's label.
 pub const LABEL_BOOKMARK_KEY: &str = "f2";
+
+/// Alt+S: `cmPanelSetup`, DN's `Setup` -- *Panel Options* for `panel`, and
+/// its answer becomes that panel's own ([`Panel::set_options`]).
+pub async fn panel_setup(waker: Waker, panel: WidgetId) {
+    use crate::widgets::manager::panel_setup_dialog::PanelSetupDialog;
+
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        PanelSetupDialog::insert_for(tree, Frame::default(), panel)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some((sort, display, mask)) = answer
+        .get::<(
+            String,
+            crate::widgets::manager::panel::panel::Marked,
+            String,
+        )>()
+        .cloned()
+    else {
+        return;
+    };
+    waker.call(move |context| {
+        if let Some(panel) = context.tree.get::<Panel>(panel) {
+            panel.set_options(&sort, display, &mask);
+        }
+    });
+}
 
 /// Panel > Compare directories: `CM_CompareDirs`, `panel` against `other`
 /// and back.
@@ -2910,6 +2943,7 @@ impl Widget for Manager {
             EventType::of::<SwapPanels>(),
             EventType::of::<CountLength>(),
             EventType::of::<CompareDir>(),
+            EventType::of::<PanelSetup>(),
         ]
     }
 
