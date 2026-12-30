@@ -172,12 +172,16 @@ fn the_marks_are_four_single_cells() {
 }
 
 /// A spinner degrades to ASCII below the Unicode tier whatever its name, and
-/// an unknown name is the default's.
+/// an unknown name is the default's, `auto`: braille with a Nerd Font.
 #[test]
-fn a_spinner_degrades_to_ascii_and_defaults_to_dos() {
+fn a_spinner_degrades_to_ascii_and_defaults_to_auto() {
     assert_eq!(spinner("braille", GLYPHS_UNICODE), BRAILLE_SPINNER);
     assert_eq!(spinner("dos", GLYPHS_NERD), DOS_SPINNER);
     assert_eq!(spinner("nonsense", GLYPHS_UNICODE), DOS_SPINNER);
+    assert_eq!(spinner("nonsense", GLYPHS_NERD), BRAILLE_SPINNER);
+    assert_eq!(spinner("auto", GLYPHS_NERD), BRAILLE_SPINNER);
+    assert_eq!(spinner("auto", GLYPHS_UNICODE), DOS_SPINNER);
+    assert_eq!(spinner("ascii", GLYPHS_NERD), ASCII_SPINNER);
     assert_eq!(spinner("braille", GLYPHS_ASCII), ASCII_SPINNER);
     assert_eq!(spinner("dos", GLYPHS_ASCII), ASCII_SPINNER);
     let frames = [DOS_SPINNER, BRAILLE_SPINNER, ASCII_SPINNER];

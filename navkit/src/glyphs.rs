@@ -188,19 +188,23 @@ pub const GAUGE_NAMES: [&str; GAUGES.len()] = {
 /// had none -- its boxes said *Reading file* and stood still -- so the default
 /// is drawn from CP437's half blocks, which every VGA and Linux console font
 /// has, going round as a quarter turn each frame.  Braille spins more smoothly
-/// where the font has it; the Linux console's does not, so it is asked for by
-/// name.  Frames are `&str`s: the sets differ in length.
+/// where the font has it; the Linux console's does not, so `auto` takes it only
+/// at the Nerd tier -- every Nerd Font draws braille.  Frames are `&str`s: the
+/// sets differ in length.
 pub const DOS_SPINNER: &str = "▌▀▐▄";
 pub const BRAILLE_SPINNER: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 pub const ASCII_SPINNER: &str = "|/-\\";
 
-/// The sets a spinner's `frames` declaration may name.
-pub const SPINNERS: [(&str, &str); 3] = [
+/// The sets a spinner's `frames` declaration may name.  `auto`, the default, is
+/// braille where the Nerd tier says the font is a full one, and the half blocks
+/// otherwise: its entry here is the half blocks, which [`spinner`] overrules.
+pub const SPINNERS: [(&str, &str); 4] = [
+    ("auto", DOS_SPINNER),
     ("dos", DOS_SPINNER),
     ("braille", BRAILLE_SPINNER),
     ("ascii", ASCII_SPINNER),
 ];
-pub const DEFAULT_SPINNER: &str = "dos";
+pub const DEFAULT_SPINNER: &str = "auto";
 
 /// The names of [`SPINNERS`]: the vocabulary of a spinner's `frames`.
 pub const SPINNER_NAMES: [&str; SPINNERS.len()] = {
@@ -291,11 +295,18 @@ pub fn gauge(name: &str, tier: u8) -> GaugeChars {
     named(&GAUGES, name, DEFAULT_GAUGE)
 }
 
-/// The named spinner's frames, degraded to what `tier` can render; an
-/// unknown name is the default's.
+/// The named spinner's frames, degraded to what `tier` can render.  `auto` --
+/// and a name not known -- is braille at [`GLYPHS_NERD`], the half blocks below.
 pub fn spinner(name: &str, tier: u8) -> &'static str {
     if tier < GLYPHS_UNICODE {
         return ASCII_SPINNER;
+    }
+    if name == "auto" || !SPINNERS.iter().any(|(known, _)| *known == name) {
+        return if tier >= GLYPHS_NERD {
+            BRAILLE_SPINNER
+        } else {
+            DOS_SPINNER
+        };
     }
     named(&SPINNERS, name, DEFAULT_SPINNER)
 }

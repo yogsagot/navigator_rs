@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use navkit::events::{KeyReleaseEvent, MouseAction, MouseButton, MouseClickEvent};
-use navkit::glyphs::GLYPHS_ASCII;
+use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE};
 use navkit::style::{DEFAULT_STYLE, YELLOW};
 use navkit::stylesheet::parse;
 use navkit::testing::{
@@ -1132,6 +1132,20 @@ fn a_space_held_while_the_focus_leaves_pops_up_without_a_click() {
     run_app(&mut app, actions).unwrap();
     assert!(clicks.lock().unwrap().is_empty());
     assert!(!is_down(&app, ok));
+}
+
+/// With no `frames` declared a spinner is `auto`: braille with a Nerd Font,
+/// the half blocks without one.
+#[test]
+fn a_spinner_with_no_frames_declared_is_braille_only_with_a_nerd_font() {
+    for (tier, first) in [(GLYPHS_NERD, "⠋"), (GLYPHS_UNICODE, "▌")] {
+        let mut tree = Tree::new();
+        tree.set_glyphs(tier);
+        let id = Spinner::insert(&mut tree, at(0, 0, 1, 1));
+        let mut buffer = ScreenBuffer::new(1, 1, DEFAULT_STYLE);
+        tree.render_tree(id, &mut buffer);
+        assert_eq!(buffer.get(0, 0).text, first, "tier {tier}");
+    }
 }
 
 #[test]

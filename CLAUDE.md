@@ -2004,6 +2004,13 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   changes). The pty driver's `asyncread` mode opens, saves, views, surveys, toggles the tree and the quick view
   and re-reads, all fast enough that no box shows; the screens differ only in Alt+E's time, the save's own. A
   freshly linked `nav` can miss the first keys on a cold start: run the mode again before blaming the port.
+- Spinner braille (Python's `ed8795aea`): navkit's `SPINNERS` gained **`auto`**, now `DEFAULT_SPINNER`: braille at
+  `GLYPHS_NERD` (every Nerd Font draws it), the half blocks below, ASCII below `GLYPHS_UNICODE` as before;
+  `glyphs::spinner` gives a name it does not know the same answer, and a set asked for by name is kept. `auto`'s
+  entry in the table is the half blocks, which `spinner` overrules. Tests beyond Python's (mutations showed them
+  uncaught): `auto` and an unknown name at both tiers in navkit's own tests, and a `Spinner` with no `frames`
+  declared painting braille only at the Nerd tier. The pty cannot show a spinner (a box comes up only for a read
+  past a second), so `asyncread` only checked nothing else moved.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2015,7 +2022,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `3a840ab54` "Async file opearations Phase A". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `ed8795aea` "Spinner braile". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2029,7 +2036,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `ed8795aea` "Spinner braile". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `cb0bc8968` "Draw lines". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

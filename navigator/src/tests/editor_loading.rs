@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use navkit::application::{AppContext, Application};
-use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_UNICODE, spinner};
+use navkit::glyphs::{GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE, spinner};
 use navkit::testing::{Action, run_app, run_app_settling};
 use navkit::{KeyEvent, Tree, WidgetId};
 use navml::widgets::desktop::Desktop;
@@ -708,6 +708,15 @@ fn the_spinner_degrades_to_ascii() {
         spinner("nonsense", GLYPHS_UNICODE),
         spinner("dos", GLYPHS_UNICODE)
     );
+}
+
+#[test]
+fn the_default_spinner_is_braille_with_a_nerd_font() {
+    assert!(spinner("auto", GLYPHS_NERD).starts_with('⠋'));
+    assert_eq!(spinner("auto", GLYPHS_UNICODE), "▌▀▐▄");
+    assert_eq!(spinner("auto", GLYPHS_ASCII), "|/-\\");
+    // Asked for by name, kept.
+    assert_eq!(spinner("dos", GLYPHS_NERD), "▌▀▐▄");
 }
 
 // -- saving -----------------------------------------------------------------------------
