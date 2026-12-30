@@ -1129,3 +1129,232 @@ fn advanced_sets_the_limits_and_ticks_advanced_search_and_clear_all_empties_them
     .unwrap();
     assert_eq!(*seen.lock().unwrap(), ["5|4000", "\"\"|0"]);
 }
+
+// -- Alt+V: Read file list ----------------------------------------------------------
+
+fn listed(list: &Path, here: &Path) -> Vec<String> {
+    crate::filefind::read_list(list, here, |path| {
+        crate::widgets::manager::panel::panel::entry_at(path, path.parent().map(Path::to_path_buf))
+    })
+    .unwrap()
+    .iter()
+    .map(|entry| {
+        entry
+            .path_in(here)
+            .strip_prefix(here)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    })
+    .collect()
+}
+
+#[test]
+fn read_list_takes_names_paths_and_masks_once_each() {
+    let (_directory, root) = place();
+    fs::write(
+        root.join("my list.lst"),
+        format!(
+            "top.txt\n  a/README  \n{}\n*.txt\nmissing\n\ntop.txt\n..\n",
+            root.join("b/big.bin").display()
+        ),
+    )
+    .unwrap();
+    // `*.txt` matches as a shell's would: not the dot-file, and top.txt is in already.
+    assert_eq!(
+        listed(&root.join("my list.lst"), &root),
+        ["top.txt", "a/README", "b/big.bin"]
+    );
+}
+
+/// The cursor on `list`, and Alt+V.
+fn opened_list(list: &'static str) -> Vec<Action> {
+    vec![to(list.to_string()), alt("v")]
+}
+
+#[test]
+fn alt_v_opens_the_list_at_the_cursor_as_a_listing() {
+    let (_directory, root) = place();
+    fs::write(root.join("files.lst"), "a/README\nb/README\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (first, back) = (seen.clone(), seen.clone());
+    let mut actions = opened_list("files.lst");
+    actions.extend([
+        Action::until(|context| left(&context.tree).found.get_untracked().is_some()),
+        pause(),
+        Action::call(move |context| {
+            let panel = left(&context.tree);
+            let title = panel
+                .found
+                .get_untracked()
+                .unwrap()
+                .0
+                .borrow()
+                .title
+                .clone();
+            first.lock().unwrap().push((keys(panel), title));
+        }),
+        to("..".to_string()),
+        press("enter"),
+        pause(),
+        pause(),
+        Action::call(move |context| {
+            let panel = left(&context.tree);
+            back.lock()
+                .unwrap()
+                .push((vec![panel.selected_entry().unwrap().name], String::new()));
+        }),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0],
+        (
+            vec![
+                "..".to_string(),
+                path_of(&root, "a/README"),
+                path_of(&root, "b/README")
+            ],
+            path_of(&root, "files.lst")
+        )
+    );
+    assert_eq!(seen[1].0, ["files.lst"]);
+}
+
+/// The prompt of the box up, and whether the left panel is a listing.
+fn box_and_listing(seen: &Arc<Mutex<Vec<(String, bool)>>>) -> Action {
+    let after = seen.clone();
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let prompt = tree
+            .find::<Dialog>(tree.modal().unwrap())
+            .unwrap()
+            .prompt
+            .get_untracked();
+        after
+            .lock()
+            .unwrap()
+            .push((prompt, left(tree).found.get_untracked().is_some()));
+    })
+}
+
+#[test]
+fn a_list_naming_nothing_there_says_so() {
+    let (_directory, root) = place();
+    fs::write(root.join("empty.lst"), "nothing\n").unwrap();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = opened_list("empty.lst");
+    actions.extend([
+        Action::until(|context| context.tree.modal().is_some()),
+        box_and_listing(&seen),
+        press("enter"),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        ("No files found".to_string(), false)
+    );
+}
+
+// -- beyond Python's: Read file list ------------------------------------------------
+
+#[test]
+fn a_list_that_will_not_read_says_why() {
+    let (_directory, root) = place();
+    fs::write(root.join("locked.lst"), "top.txt\n").unwrap();
+    fs::set_permissions(root.join("locked.lst"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(root.join("locked.lst")).is_ok() {
+        return; // root reads anything
+    }
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = opened_list("locked.lst");
+    actions.extend([
+        Action::until(|context| context.tree.modal().is_some()),
+        box_and_listing(&seen),
+        press("enter"),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(
+        seen.lock().unwrap()[0],
+        (
+            format!(
+                "Cannot read {}: Permission denied",
+                path_of(&root, "locked.lst")
+            ),
+            false
+        )
+    );
+}
+
+#[test]
+fn alt_v_waits_for_a_file_and_the_menu_names_it() {
+    let (_directory, root) = place();
+    let mut app = quiet_navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (on_dir, on_file) = (seen.clone(), seen.clone());
+    let enabled =
+        |tree: &Tree| tree.command_enabled(&crate::widgets::manager::commands::ReadFileList);
+    run_app(
+        &mut app,
+        vec![
+            to("a".to_string()),
+            Action::call(move |context| on_dir.lock().unwrap().push(enabled(&context.tree))),
+            to("top.txt".to_string()),
+            Action::call(move |context| on_file.lock().unwrap().push(enabled(&context.tree))),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [false, true]);
+    let markup = include_str!("../widgets/manager/manager/manager.nml");
+    assert!(markup.contains("text: \"Read file ~l~ist\"\n            command: ReadFileList"));
+}
+
+#[test]
+fn a_list_s_lines_are_split_and_stripped_as_python_s_text() {
+    use crate::filefind::{split_lines, strip};
+    assert_eq!(
+        split_lines(b"a\r\nb\rc\x0bd\x1ee\xc2\x85f\xe2\x80\xa8g\n\nh"),
+        [&b"a"[..], b"b", b"c", b"d", b"e", b"f", b"g", b"", b"h"]
+    );
+    // An undecodable byte is no break and no blank.
+    assert_eq!(split_lines(b"x\xff\ny"), [&b"x\xff"[..], b"y"]);
+    assert_eq!(split_lines(b"\r"), [&b""[..]]);
+    assert_eq!(strip(b" \t\x1f a b \xe2\x80\x83"), b"a b");
+    assert_eq!(strip(b" \xff "), b"\xff");
+    assert_eq!(strip(b"  "), b"");
+    assert_eq!(strip(" a\u{e9} ".as_bytes()), "a\u{e9}".as_bytes());
+}
+
+#[test]
+fn a_mask_reaches_through_directories_and_a_dot_pattern_finds_dot_names() {
+    let (_directory, root) = place();
+    fs::write(
+        root.join("list"),
+        "*/README\n.*.txt\n*/deep\na/../top.txt\n~/nowhere-at-all-here\n",
+    )
+    .unwrap();
+    assert_eq!(
+        listed(&root.join("list"), &root),
+        ["a/README", "b/README", ".hidden.txt", "a/deep", "top.txt"]
+    );
+    // A directory component of a mask: only what is inside a directory.
+    fs::write(root.join("list"), "*/x\n*.txt/y\n").unwrap();
+    fs::write(root.join("a/x"), "").unwrap();
+    assert_eq!(listed(&root.join("list"), &root), ["a/x"]);
+    // A bracket is a mask too.
+    fs::write(root.join("list"), "[t]op.txt\n").unwrap();
+    assert_eq!(listed(&root.join("list"), &root), ["top.txt"]);
+    // `~` is the home directory.
+    let home = std::env::var("HOME").unwrap();
+    let glob = crate::filefind::glob(&PathBuf::from(&home).join("*"));
+    fs::write(root.join("list"), "~\n").unwrap();
+    let entries = crate::filefind::read_list(&root.join("list"), &root, |path| {
+        crate::widgets::manager::panel::panel::entry_at(path, path.parent().map(Path::to_path_buf))
+    })
+    .unwrap();
+    assert_eq!(entries[0].path_in(&root), PathBuf::from(&home));
+    assert!(glob.windows(2).all(|pair| pair[0] <= pair[1]));
+}

@@ -35,8 +35,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -444,6 +445,215 @@ pub fn search(
         }
     }
     job.found()
+}
+
+// -- Alt+V: Read file list ---------------------------------------------------------
+
+/// Whether `c` is a line boundary of Python's `str.splitlines`.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\x0b'
+            | '\x0c'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Whether Python's `str.isspace` holds for `c`.
+fn is_python_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// Every piece of `bytes`, valid UTF-8 or not, with where it starts: what a
+/// text read with `surrogateescape` holds, an undecodable byte being no
+/// character at all.
+fn pieces(bytes: &[u8]) -> Vec<(usize, Option<char>)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for chunk in bytes.utf8_chunks() {
+        for (offset, c) in chunk.valid().char_indices() {
+            out.push((at + offset, Some(c)));
+        }
+        at += chunk.valid().len();
+        for _ in chunk.invalid() {
+            out.push((at, None));
+            at += 1;
+        }
+    }
+    out
+}
+
+/// `bytes` cut into lines as Python's `str.splitlines` cuts the text
+/// `surrogateescape` decoded from them (`\r\n` one break).
+pub fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut skip_newline = false;
+    for (at, c) in pieces(bytes) {
+        if skip_newline {
+            skip_newline = false;
+            if c == Some('\n') {
+                start = at + 1;
+                continue;
+            }
+        }
+        if let Some(c) = c.filter(|&c| is_line_break(c)) {
+            lines.push(&bytes[start..at]);
+            start = at + c.len_utf8();
+            skip_newline = c == '\r';
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&bytes[start..]);
+    }
+    lines
+}
+
+/// `bytes` without the blanks round them, as Python's `str.strip`.
+pub fn strip(bytes: &[u8]) -> &[u8] {
+    let pieces = pieces(bytes);
+    let kept = |piece: &&(usize, Option<char>)| !piece.1.is_some_and(is_python_space);
+    let Some(first) = pieces.iter().find(kept) else {
+        return &bytes[..0];
+    };
+    let last = pieces.iter().rev().find(kept).expect("a kept piece");
+    let end = last.0 + last.1.map_or(1, char::len_utf8);
+    &bytes[first.0..end]
+}
+
+/// Python's `glob.has_magic`.
+fn has_magic(path: &Path) -> bool {
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .any(|byte| matches!(byte, b'*' | b'?' | b'['))
+}
+
+/// Python's `glob.glob(pattern)` over an absolute `pattern`, sorted: every
+/// path that matches, a component with no magic taken as it is, a magic one
+/// against the names in its directory -- a dot-name only by a pattern that
+/// begins with a dot.  Python's `dironly` for the components above the last
+/// is left out: whatever matched there that is no directory holds nothing
+/// for the next component to find.
+pub fn glob(pattern: &Path) -> Vec<PathBuf> {
+    let mut found = glob_in(pattern);
+    found.sort_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
+    found
+}
+
+fn glob_in(pattern: &Path) -> Vec<PathBuf> {
+    let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    if !has_magic(pattern) {
+        return if there(pattern) {
+            vec![pattern.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+    }
+    let (Some(parent), Some(name)) = (pattern.parent(), pattern.file_name()) else {
+        return Vec::new();
+    };
+    let parents = if has_magic(parent) {
+        glob_in(parent)
+    } else {
+        vec![parent.to_path_buf()]
+    };
+    let name_text = name.to_string_lossy();
+    let magic = has_magic(Path::new(name));
+    let mut found = Vec::new();
+    for directory in parents {
+        if !magic {
+            let path = directory.join(name);
+            if there(&path) {
+                found.push(path);
+            }
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let text = file_name.to_string_lossy();
+            if text.starts_with('.') && !name_text.starts_with('.') {
+                continue;
+            }
+            if navml::fnmatch::fnmatch_case(&text, &name_text) {
+                found.push(directory.join(&file_name));
+            }
+        }
+    }
+    found
+}
+
+/// Python's `Path(name).expanduser()`: a leading `~` alone or before a `/`
+/// is the home directory.
+fn expand_home(name: &[u8]) -> PathBuf {
+    let path = Path::new(std::ffi::OsStr::from_bytes(name));
+    match std::str::from_utf8(name) {
+        Ok(text) if text.starts_with('~') => PathBuf::from(crate::filecopy::expand_user(text)),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Alt+V: the files a list file names, as DN's `ReadList` read them.
+///
+/// A line each, blanks round it dropped; relative to `here`, the panel's
+/// directory, as `FExpand` read it, `~` a home; a line with `*`, `?` or `[`
+/// a mask, every file it matches.  A name not there is passed over, `..`
+/// too, and a file named twice is listed once (by its path with `..` read
+/// away, Python's `os.path.normpath`).  `make_entry` makes the entry for a
+/// path that is there, or None.  A departure, as Python's: DN cut a line at
+/// its first blank, which no 8.3 name had; a POSIX name may, so the whole
+/// line is the name.  An error reading the list is the answer.  A thread
+/// runs it.
+pub fn read_list(
+    list_file: &Path,
+    here: &Path,
+    make_entry: impl Fn(&Path) -> Option<DirEntry>,
+) -> std::io::Result<Vec<DirEntry>> {
+    let text = std::fs::read(list_file)?;
+    let mut found = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for line in split_lines(&text) {
+        let name = strip(line);
+        if name.is_empty() {
+            continue;
+        }
+        let path = expand_home(name);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            here.join(path)
+        };
+        // As pathlib spells it: no `.` component, no trailing slash.
+        let path: PathBuf = path.components().collect();
+        let paths = if has_magic(&path) {
+            glob(&path)
+        } else {
+            vec![path]
+        };
+        for each in paths {
+            if matches!(each.components().next_back(), Some(Component::ParentDir)) {
+                continue;
+            }
+            let key = crate::filelink::absolute(&each);
+            if seen.contains(&key) {
+                continue;
+            }
+            if let Some(entry) = make_entry(&key) {
+                seen.insert(key);
+                found.push(entry);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// What a test sets to slow a search down.

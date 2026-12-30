@@ -2,7 +2,7 @@ use crate::widgets::manager::commands::{ChangeAttributes, ChangeDirectory, Copy,
 use crate::widgets::manager::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::widgets::manager::commands::{ArchiveFiles, Calculator, ChangeDrive, ChangeLeft, ChangeRight, DeleteSingle, DiskInfo, EditNamed};
 use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup, SwapPanels, CountLength, CompareDir, ChangeInactive};
-use crate::widgets::manager::commands::{PrintFile, QuickView, SortBy};
+use crate::widgets::manager::commands::{PrintFile, QuickView, ReadFileList, SortBy};
 use crate::widgets::shell::commands::{InsertName, InsertPath};
 use crate::widgets::manager::commands::{ToggleMark, ToggleShowMode};
 use navml::widgets::dialog::commands::QuickSearch;
@@ -85,6 +85,7 @@ Manager(Window):
         ctrl+u: SwapPanels
         alt+g: CountLength
         shift+enter: ChangeInactive
+        alt+v: ReadFileList
         ctrl+t: ToggleTree
         ctrl+q: QuickView
         ctrl+y: ToggleShowMode
@@ -149,6 +150,7 @@ Manager(Window):
             key: "Alt-L"
         MenuItem:
             text: "Read file ~l~ist"
+            command: ReadFileList
             key: "Alt-V"
         MenuItem:
             text: "~C~ompare directories"

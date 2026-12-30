@@ -2352,6 +2352,24 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `items` already re-runs the effect). The pty driver's `infopanel` mode (the memory and free-space lines off, since
   they differ between the processes) shows the panel, tabs to it and back, follows into `alpha`, unticks *Directory
   Title* in the dialog and shows it gone.
+- Read file list (Python's `3c166ba18`): **Alt+V is DN's `cmPanelMakeList`** (nav's `ReadFileList`, untitled, in
+  Manager's `keys:` block after Shift+Enter; Panel > *Read file list* names it), enabled on a file only:
+  `manager::read_file_list(waker, panel)` reads the list file at the cursor on a `std::thread` through
+  **`filefind::read_list(list, here, make_entry)`** (`ReadList`: a line each, `~` a home, relative to the panel's
+  directory, a line with `*`, `?` or `[` a mask, a name not there and `..` passed over, a file named twice listed once
+  by its `filelink::absolute` path; the whole line is the name, Python's departure from DN's cut at the first
+  blank) and shows it as a finished *Find:* listing titled with the list's path, `..` leading back to it (`return_to`);
+  nothing there says *No files found*, an unreadable list *Cannot read PATH: reason* (`panel::error_text`). The list is
+  read as bytes, as Python's `surrogateescape` text: `filefind::split_lines` is `str.splitlines` (every one of its
+  breaks, `\r\n` one, an undecodable byte none) and `strip` is `str.strip` (`isspace`, so `\x1c`..`\x1f` too).
+  Python's `glob.glob` is **`filefind::glob`** by hand (sorted by bytes; a magic component against its directory's
+  names through `navml::fnmatch::fnmatch_case`, a dot-name only for a pattern that starts with a dot); its `dironly`
+  for the components above the last is left out, since nothing is found inside a file anyway. Tests (in
+  `tests/find_file.rs`, as Python's): beyond Python's (mutations showed them uncaught) an unreadable list, Alt+V off
+  on a directory and the menu's command, the line breaks and blanks, a mask through directories, a dot pattern, a
+  bracket, `a/../top.txt` once, `~`. Equivalent mutant left: the task's own directory check (`enables` refuses a
+  directory first). The pty driver's `readlist` mode makes a list at the prompt, lists it, goes back by `..`, and
+  shows a list naming nothing.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2363,7 +2381,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `b5717216f` "Ctrl+L information panel". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `3c166ba18` "Read file list". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2377,7 +2395,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `3c166ba18` "Read file list". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `69ae2bb08` "Directory branch". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

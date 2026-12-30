@@ -79,6 +79,11 @@ commands! {
     /// DOS Navigator's `cmChangeInactive`, `cmFindGotoFile` sent to the
     /// passive panel.
     ChangeInactive => "";
+    /// Alt+V, Panel > Read file list: the list file at the cursor as a
+    /// listing.
+    ///
+    /// DOS Navigator's `cmPanelMakeList` (`TFindDrive.InitList`).
+    ReadFileList => "";
     /// Ctrl+U: the two sides change places.
     ///
     /// DOS Navigator's `cmSwapPanels`, Manager > Swap panels.

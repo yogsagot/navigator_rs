@@ -72,7 +72,7 @@ use crate::widgets::manager::commands::{
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{
     ChangeInactive, CompareDir, CountLength, FastRename, FindFile, HideInactive, HideLeft,
-    HideRight, MakeList, PanelSetup, SwapPanels,
+    HideRight, MakeList, PanelSetup, ReadFileList, SwapPanels,
 };
 use crate::widgets::manager::fast_rename::FastRenameLine;
 use crate::widgets::manager::find_file_dialog::FindFileDialog;
@@ -517,6 +517,10 @@ impl Manager {
             }
         } else if event.downcast_ref::<ChangeInactive>().is_some() {
             self.change_inactive(tree);
+        } else if event.downcast_ref::<ReadFileList>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(read_file_list(waker, panel));
+            }
         } else if event.downcast_ref::<SwapPanels>().is_some() {
             self.swap_panels(tree);
         } else if event.downcast_ref::<View>().is_some() {
@@ -1773,6 +1777,69 @@ thread_local! {
     /// task names its listing by id and the loop keeps it here until the
     /// search ends -- the thread's, as everything on the loop is.
     static SEARCHES: RefCell<HashMap<usize, Found>> = RefCell::default();
+}
+
+/// Alt+V: `cmPanelMakeList` -- the list file at `panel`'s cursor read on a
+/// thread ([`filefind::read_list`]) into a listing titled with its path
+/// (`TFindDrive.InitList`), `..` leading back to it.  A list naming nothing
+/// there says *No files found*, as `ReadList` did; one that will not read
+/// says why.
+pub async fn read_file_list(waker: Waker, panel: WidgetId) {
+    let asked = waker
+        .ask(move |context| {
+            let panel = context.tree.get::<Panel>(panel)?;
+            let entry = panel.selected_entry().filter(|entry| !entry.is_dir)?;
+            let here = panel.path.get_untracked();
+            Some((entry.path_in(&here), here, entry.name))
+        })
+        .await
+        .flatten();
+    let Some((source, here, name)) = asked else {
+        return;
+    };
+    let (sent, read) = oneshot::channel();
+    let (list, directory) = (source.clone(), here.clone());
+    std::thread::spawn(move || {
+        let entries = filefind::read_list(&list, &directory, |path| {
+            crate::widgets::manager::panel::panel::entry_at(
+                path,
+                path.parent().map(Path::to_path_buf),
+            )
+        });
+        let _ = sent.send(entries);
+    });
+    let Ok(entries) = read.await else {
+        return;
+    };
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) => {
+            let reason = crate::widgets::manager::panel::panel::error_text(&error);
+            say(
+                &waker,
+                format!("Cannot read {}: {reason}", source.display()),
+            )
+            .await;
+            return;
+        }
+    };
+    if entries.is_empty() {
+        say(&waker, "No files found".to_string()).await;
+        return;
+    }
+    let _ = waker
+        .ask(move |context| {
+            let panel = context.tree.get::<Panel>(panel)?;
+            panel.show_found(Found::new(FindListing {
+                title: source.display().to_string(),
+                origin: here,
+                entries,
+                live: false,
+                return_to: Some(name),
+            }));
+            Some(())
+        })
+        .await;
 }
 
 /// Alt+F7: `FindFile`, what *Find File* asks for found into `panel`.
@@ -3339,6 +3406,12 @@ impl Widget for Manager {
             // directory to make one in.
             return !finding(self.active_panel.get());
         }
+        if command.is::<ReadFileList>() {
+            return tree
+                .get::<Panel>(self.active_panel.get())
+                .and_then(Panel::selected_entry)
+                .is_some_and(|entry| !entry.is_dir);
+        }
         if command.is::<ChangeInactive>() {
             let panel = self.active_panel.get();
             return finding(panel)
@@ -3442,6 +3515,7 @@ impl Widget for Manager {
             EventType::of::<FastRename>(),
             EventType::of::<MakeList>(),
             EventType::of::<ChangeInactive>(),
+            EventType::of::<ReadFileList>(),
         ]
     }
 
