@@ -781,7 +781,9 @@ mod scheme;
 mod settings;
 mod smartpad;
 mod subshell;
+mod tempdir;
 #[cfg(test)]
 mod tests;
+mod usermenu;
 mod viewer;
 mod widgets;

@@ -1263,3 +1263,177 @@ fn a_top_past_the_last_full_window_is_drawn_back_and_move_turns_back_from_a_line
     menu_box.move_selection(&tree, 5);
     assert_eq!(menu_box.current.get_untracked(), 1);
 }
+
+// -- a popup's submenus ---------------------------------------------------------
+
+/// A popup over `Alpha`, `Sub` (`One`, `Two`) and `Zed`, at 5, 3 on a 40x12
+/// screen, answering into the slot with `One`'s id beside the answer.
+type Answered = Arc<Mutex<Option<(navml::widgets::menu::popup_menu::PopupAnswer, WidgetId)>>>;
+
+fn submenu_popup(app: &mut Application<NoHooks>) -> (Action, Answered) {
+    use navml::widgets::menu::popup_menu::PopupMenu;
+
+    let root = app.context.tree.insert(Container, Frame::default());
+    app.set_root(Some(root));
+    let answer: Answered = Arc::new(Mutex::new(None));
+    let slot = answer.clone();
+    let start = Action::call(move |context| {
+        let waker = context.tree.waker().expect("a running application");
+        let one = Arc::new(Mutex::new(None));
+        let noted = one.clone();
+        let job = async move {
+            let answer = PopupMenu::execute(&waker, move |tree| {
+                let menu = SubMenu::insert(tree, Frame::default());
+                let item = |tree: &mut Tree, into, text: &str| {
+                    sub_menu::add_item(tree, into, text, MenuCommand::default(), "", Place::End)
+                        .unwrap()
+                };
+                item(tree, menu, "~A~lpha");
+                let inner = sub_menu::add_submenu(tree, menu, "~S~ub", Place::End).unwrap();
+                *noted.lock().unwrap() = Some(item(tree, inner, "~O~ne"));
+                item(tree, inner, "~T~wo");
+                item(tree, menu, "~Z~ed");
+                PopupMenu::with(tree, menu, (5, 3), -1, None)
+            })
+            .await
+            .expect("shown");
+            let one = one.lock().unwrap().unwrap();
+            *slot.lock().unwrap() = Some((answer, one));
+        };
+        context.tree.spawn(job).expect("spawned");
+    });
+    (start, answer)
+}
+
+/// Each look at the popup: its boxes' corners.
+type BoxCorners = Arc<Mutex<Vec<Vec<(i32, i32)>>>>;
+
+/// The popup's boxes' frames, or nothing once it is down.
+fn popup_boxes(seen: &BoxCorners) -> Action {
+    use navml::widgets::menu::popup_menu::PopupMenu;
+
+    let seen = seen.clone();
+    Action::call(move |context| {
+        let tree = &context.tree;
+        let popup = tree
+            .children(tree.root().unwrap())
+            .iter()
+            .copied()
+            .find(|&child| tree.get::<PopupMenu>(child).is_some());
+        let frames = popup.map_or_else(Vec::new, |popup| {
+            PopupMenu::boxes(tree, popup)
+                .into_iter()
+                .map(|opened| {
+                    let frame = tree.frame(opened);
+                    (frame.x, frame.y)
+                })
+                .collect()
+        });
+        seen.lock().unwrap().push(frames);
+    })
+}
+
+fn left_at(x: i32, y: i32, action: MouseAction) -> Action {
+    MouseClickEvent {
+        x,
+        y,
+        button: MouseButton::Left,
+        action,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    }
+    .into()
+}
+
+#[test]
+fn a_popup_submenu_opens_beside_its_entry_and_answers_with_its_item() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 12));
+    let (start, answer) = submenu_popup(&mut app);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            start,
+            Action::call(|_| {}),
+            KeyEvent::new("down").into(),
+            KeyEvent::new("right").into(),
+            popup_boxes(&seen),
+            KeyEvent::new("left").into(),
+            popup_boxes(&seen),
+            KeyEvent::new("right").into(),
+            KeyEvent::new("escape").into(),
+            popup_boxes(&seen),
+            KeyEvent {
+                char: Some('s'),
+                ..KeyEvent::new("s")
+            }
+            .into(),
+            KeyEvent::new("enter").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    // Two columns in and one row under `Sub`, the second entry.
+    assert_eq!(seen[0], [(5, 3), (7, 6)]);
+    // Left and Esc each close the submenu alone.
+    assert_eq!(seen[1], [(5, 3)]);
+    assert_eq!(seen[2], [(5, 3)]);
+    let (answer, one) = answer.lock().unwrap().take().expect("answered");
+    assert_eq!(answer.chosen, Some(one));
+}
+
+/// Beyond Python's: mutations showed these uncaught.
+#[test]
+fn right_on_an_item_opens_and_chooses_nothing() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 12));
+    let (start, answer) = submenu_popup(&mut app);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            start,
+            Action::call(|_| {}),
+            KeyEvent::new("right").into(),
+            popup_boxes(&seen),
+            KeyEvent::new("escape").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    assert_eq!(seen.lock().unwrap()[0], [(5, 3)]);
+    let (answer, _) = answer.lock().unwrap().take().expect("answered");
+    assert_eq!(answer.chosen, None);
+}
+
+#[test]
+fn a_press_on_the_first_box_closes_the_submenu_and_choosing_it_again_opens_one() {
+    let mut app = Application::new(NoHooks).with_terminal(FakeTerminal::new(40, 12));
+    let (start, _answer) = submenu_popup(&mut app);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    run_app(
+        &mut app,
+        vec![
+            start,
+            Action::call(|_| {}),
+            KeyEvent::new("down").into(),
+            KeyEvent::new("right").into(),
+            // `Alpha`'s row in the first box: the submenu goes.
+            left_at(8, 4, MouseAction::Press),
+            popup_boxes(&seen),
+            KeyEvent::new("down").into(),
+            KeyEvent::new("right").into(),
+            // Released on `Sub` without a press there: one submenu, not two.
+            left_at(8, 5, MouseAction::Release),
+            popup_boxes(&seen),
+            KeyEvent::new("escape").into(),
+            KeyEvent::new("escape").into(),
+            Action::call(|_| {}),
+        ],
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0], [(5, 3)]);
+    assert_eq!(seen[1], [(5, 3), (7, 6)]);
+}

@@ -369,6 +369,7 @@ fn the_application_s_components_build() {
             "widgets/shell/exit_dialog/exit_dialog_nml.rs",
             "widgets/shell/file_history_dialog/file_history_dialog_nml.rs",
             "widgets/shell/main_menu/main_menu_nml.rs",
+            "widgets/shell/menu_params_dialog/menu_params_dialog_nml.rs",
             "widgets/shell/shell/shell_nml.rs",
             "widgets/tree/change_dir_dialog/change_dir_dialog_nml.rs",
             "widgets/tree/tree_window/tree_window_nml.rs",

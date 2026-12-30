@@ -16,8 +16,16 @@
 //! how); PgUp and PgDn then move a box's height, and the wheel moves the
 //! selection one entry, without wrapping round.
 //!
+//! **A submenu opens beside its entry**, as a [`MenuSession`]'s does: Enter,
+//! Right or a click on a [`SubMenu`] entry opens its box two columns in and
+//! one row under the entry, Esc or Left closes the top box, and the answer is
+//! the [`MenuItem`] chosen at whatever depth.  [`PopupMenu::menu_box`] stays
+//! the first box; [`PopupMenu::boxes`] is the open stack.
+//!
+//! [`MenuSession`]: crate::widgets::menu::menu_bar::menu_session::MenuSession
+//!
 //! **A caller can add keys** ([`PopupMenu::keys`]): one of them closes the
-//! box answering with the entry selected, enabled or not, and the answer's
+//! box answering with the entry selected in the top box, enabled or not, and the answer's
 //! [`PopupAnswer::pressed`] names the key -- so the caller can act on that
 //! entry and open the box again, as the bookmarks' box does to move one.
 //!
@@ -127,7 +135,7 @@ pub struct PopupMenu {
     pub behind: Option<WidgetId>,
     /// Keys that close the box on the entry selected; see the module.
     pub keys: Vec<String>,
-    /// The box, once open.
+    /// The first box, once open.
     pub menu_box: Option<WidgetId>,
     pending: Option<oneshot::Sender<Closed>>,
 }
@@ -254,10 +262,35 @@ impl PopupMenu {
         }
     }
 
+    /// The open boxes, the first one first and the one taking keys last.
+    pub fn boxes(tree: &Tree, id: WidgetId) -> Vec<WidgetId> {
+        tree.children(id)
+            .iter()
+            .copied()
+            .filter(|&child| tree.get::<PopupBox>(child).is_some())
+            .collect()
+    }
+
     fn open(id: WidgetId, tree: &mut Tree) {
         let popup = tree.get::<PopupMenu>(id).expect("a PopupMenu");
-        let (menu, (x, y), start, behind) = (popup.menu, popup.at, popup.start, popup.behind);
+        let (menu, at, start, behind) = (popup.menu, popup.at, popup.start, popup.behind);
         let layer = popup.geometry;
+        let opened = PopupMenu::drop_box(id, tree, layer, menu, at, start, behind);
+        tree.get_mut::<PopupMenu>(id).expect("a PopupMenu").menu_box = Some(opened);
+    }
+
+    /// A box for `menu` with its corner at `x`, `y`, kept on the screen:
+    /// Python's `_drop`.  The popup may be out of the tree (its own key is
+    /// running), so what it holds is passed.
+    fn drop_box(
+        id: WidgetId,
+        tree: &mut Tree,
+        layer: Geometry,
+        menu: WidgetId,
+        (x, y): (i32, i32),
+        current: i32,
+        behind: Option<WidgetId>,
+    ) -> WidgetId {
         let (width, height) = PopupMenu::measure(tree, menu, behind);
         let (layer_width, layer_height) = (layer.width.get(), layer.height.get());
         let width = width.min(layer_width.max(10));
@@ -271,41 +304,82 @@ impl PopupMenu {
         };
         let opened = PopupBox::with(tree, frame, Some(menu), behind);
         tree.add(id, opened);
-        tree.get_mut::<PopupMenu>(id).expect("a PopupMenu").menu_box = Some(opened);
         let menu_box = a_box(tree, opened);
-        if menu_box.selectable(tree, start) {
-            menu_box.current.set(start);
+        if menu_box.selectable(tree, current) {
+            menu_box.current.set(current);
         } else {
             menu_box.current.set(-1);
             menu_box.step(tree, 1);
         }
+        opened
     }
 
-    /// Enter on entry `index`: close with it, if it can be chosen.
-    pub fn choose(&mut self, id: WidgetId, tree: &mut Tree, index: i32) {
-        let Some(opened) = self.menu_box else {
+    /// Close every box opened after `opened`.
+    fn close_after(id: WidgetId, tree: &mut Tree, opened: WidgetId) {
+        let boxes = PopupMenu::boxes(tree, id);
+        let Some(at) = boxes.iter().position(|&each| each == opened) else {
             return;
         };
+        for &later in &boxes[at + 1..] {
+            tree.discard(later);
+        }
+    }
+
+    /// Enter on entry `index` of the top box: open a submenu beside it, or
+    /// close with an item, if it can be chosen.
+    pub fn choose(&mut self, id: WidgetId, tree: &mut Tree, index: i32) {
+        if let Some(&top) = PopupMenu::boxes(tree, id).last() {
+            self.choose_in(id, tree, top, index);
+        }
+    }
+
+    /// Enter on entry `index` of `opened`.
+    fn choose_in(&mut self, id: WidgetId, tree: &mut Tree, opened: WidgetId, index: i32) {
         let menu_box = a_box(tree, opened);
         let entries = menu_box.entries(tree);
         let Some(&entry) = usize::try_from(index).ok().and_then(|at| entries.get(at)) else {
             return;
         };
         menu_box.current.set(index);
-        if tree.get::<MenuItem>(entry).is_some() && PopupBox::enabled(tree, entry, self.behind) {
+        if !PopupBox::enabled(tree, entry, self.behind) {
+            return;
+        }
+        if tree.get::<SubMenu>(entry).is_some() {
+            PopupMenu::close_after(id, tree, opened);
+            let frame = tree.frame(opened);
+            let top = a_box(tree, opened).top.get();
+            let at = (frame.x + 2, frame.y + index - top + 2);
+            PopupMenu::drop_box(id, tree, self.geometry, entry, at, -1, self.behind);
+        } else if tree.get::<MenuItem>(entry).is_some() {
             self.close(id, tree, Some(entry));
         }
     }
 
     fn key(&mut self, id: WidgetId, tree: &mut Tree, event: &KeyEvent) {
-        let Some(opened) = self.menu_box else {
+        let boxes = PopupMenu::boxes(tree, id);
+        let Some(&opened) = boxes.last() else {
             return;
         };
         let menu_box = a_box(tree, opened);
         let current = menu_box.current;
         let keys: Vec<&str> = self.keys.iter().map(String::as_str).collect();
         if event.matches(&["escape"]) {
-            self.close(id, tree, None);
+            if boxes.len() > 1 {
+                tree.discard(opened);
+            } else {
+                self.close(id, tree, None);
+            }
+        } else if event.matches(&["left"]) && boxes.len() > 1 {
+            tree.discard(opened);
+        } else if event.matches(&["right"]) {
+            let entries = menu_box.entries(tree);
+            let on_submenu = usize::try_from(current.get_untracked())
+                .ok()
+                .and_then(|index| entries.get(index))
+                .is_some_and(|&entry| tree.get::<SubMenu>(entry).is_some());
+            if on_submenu {
+                self.choose_in(id, tree, opened, current.get_untracked());
+            }
         } else if !keys.is_empty() && event.matches(&keys) {
             let entries = menu_box.entries(tree);
             let selected = usize::try_from(current.get_untracked())
@@ -339,7 +413,8 @@ impl PopupMenu {
     }
 
     fn click(&mut self, id: WidgetId, tree: &mut Tree, event: &MouseClickEvent) {
-        let Some(opened) = self.menu_box else {
+        let boxes = PopupMenu::boxes(tree, id);
+        let Some(&top) = boxes.last() else {
             return;
         };
         if matches!(event.button, MouseButton::WheelUp | MouseButton::WheelDown) {
@@ -348,22 +423,28 @@ impl PopupMenu {
             } else {
                 1
             };
-            a_box(tree, opened).move_selection(tree, delta);
+            a_box(tree, top).move_selection(tree, delta);
             return;
         }
         if event.button != MouseButton::Left || event.is_wheel() {
             return;
         }
-        let frame = tree.frame(opened);
-        if frame.contains(event.x, event.y) {
+        let under = boxes
+            .iter()
+            .rev()
+            .copied()
+            .find(|&each| tree.frame(each).contains(event.x, event.y));
+        if let Some(opened) = under {
+            let frame = tree.frame(opened);
             let menu_box = a_box(tree, opened);
             let row = menu_box.entry_at(tree, event.y - frame.y);
             let inside = frame.x + 2 <= event.x && event.x < frame.x + frame.width - 2;
             if row >= 0 && inside && menu_box.selectable(tree, row) {
                 if event.action == MouseAction::Release {
-                    self.choose(id, tree, row);
+                    self.choose_in(id, tree, opened, row);
                 } else {
                     menu_box.current.set(row);
+                    PopupMenu::close_after(id, tree, opened);
                 }
             }
             return;
@@ -379,7 +460,7 @@ fn a_box(tree: &Tree, id: WidgetId) -> &MenuBox {
 }
 
 impl Widget for PopupMenu {
-    /// The box is placed when the popup opens, never by a cascade.
+    /// The boxes are placed when they open, never by a cascade.
     fn layout(&mut self, _id: WidgetId, _tree: &mut Tree, _width: i32, _height: i32) {}
 
     /// The box over its shadow; the layer itself paints and dims nothing.

@@ -90,6 +90,8 @@ mod settings;
 mod smartpad;
 /// Python's `tests/test_swap_panels.py`.
 mod swap_panels;
+/// Python's `tests/test_user_menu.py`.
+mod user_menu;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::{Help, Quit, ToggleConsole};
@@ -4668,7 +4670,8 @@ fn desktop_dump(tree: &Tree, root: WidgetId, width: i32, height: i32) -> String 
 /// the key bar's styles again the only thing that moved.  And once more,
 /// the same way, when F8 got the delete.  And once more when the prompt
 /// dropped DOS's `>` for a POSIX shell's `$`: `.>` became `.$`, and nothing
-/// else moved.
+/// else moved.  And once more when F2 got the user menu: *User* left the
+/// *Disabled* colour, the key bar's styles the only line that moved.
 #[test]
 fn the_desktop_paints_what_it_has_always_painted() {
     let directory = TempDir::new().unwrap();
@@ -5111,9 +5114,9 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
     let mut app = navigator(&root);
     let seen = Arc::new(Mutex::new(Vec::new()));
     run_app(&mut app, vec![key_bar(seen.clone())]).unwrap();
-    // View, Edit, MkDir and the menu work; the rest are file operations
-    // still to come.  Python's test kept Edit out until `f43ce4387` "Tests
-    // fix", failing at the commit that made F4 work.
+    // The user menu, View, Edit, MkDir and the menu work; the rest wait on
+    // something.  Python's test kept Edit out until `f43ce4387` "Tests fix",
+    // failing at the commit that made F4 work.
     let enabled: Vec<String> = seen
         .lock()
         .unwrap()
@@ -5121,7 +5124,7 @@ fn the_key_bar_greys_what_nobody_can_run_yet() {
         .filter(|(_, on)| *on)
         .map(|(title, _)| title.clone())
         .collect();
-    assert_eq!(enabled, ["View", "Edit", "MkDir", "Menu"]);
+    assert_eq!(enabled, ["User", "View", "Edit", "MkDir", "Menu"]);
 }
 
 #[test]

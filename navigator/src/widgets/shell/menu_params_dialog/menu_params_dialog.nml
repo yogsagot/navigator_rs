@@ -1,0 +1,35 @@
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+
+#: A user menu item's `%3` .. `%9`: DOS Navigator's `InputBox` with
+#: `dlMenuParams` for its title and the item's `<Title` line, or
+#: `dlMenuParamLabel`, for its caption -- on the row above the line, as
+#: `InputBox` put a label that would not fit beside it.
+MenuParamsDialog(Dialog):
+    #: The caption: the item's `<Title`, or DN's *Parameters*.
+    property caption: "~P~arameters"
+
+    modal_width: 60
+    modal_height: 9
+    title: "Menu Parameters"
+
+    Label:
+        id: caption_label
+        x: 2
+        y: 1
+        width: (parent.width - 4).max(0)
+        height: 1
+        text: root.caption.clone()
+
+    #: DN's `hsInputParams`.  The caption is the one above, so the field's
+    #: own is empty and takes no columns.
+    Field:
+        id: entry
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: ""
+        label_width: 0
+        history_id: "menu_params"

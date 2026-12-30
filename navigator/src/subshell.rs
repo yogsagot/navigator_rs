@@ -736,7 +736,7 @@ impl Subshell {
         };
         self.cleanup();
         self.nonce = nonce();
-        let directory = std::env::temp_dir().join(format!("navigator-shell-{}", self.nonce));
+        let directory = crate::tempdir::temp_root().join(format!("navigator-shell-{}", self.nonce));
         let made = {
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new().mode(0o700).create(&directory)

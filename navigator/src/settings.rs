@@ -590,7 +590,8 @@ section! {
         /// Not DN's: Midnight Commander's Ctrl+O, for whoever prefers it.
         internal_terminal: bool = true,
             "Ctrl+O shows the console inside Navigator; off hands the real terminal to the shell, as mc does";
-        temp_dir: String = "", "Temporary directory; empty means $TMPDIR", honoured = false;
+        /// DN's `SwpDir`: where the shell's rc files and the user menu's script go.
+        temp_dir: String = "", "Temporary directory; empty means $TMPDIR";
     }
 }
 

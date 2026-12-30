@@ -33,8 +33,8 @@ use crate::settings::Changes;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::editor::edit_window::FileSaved;
-use crate::widgets::manager::commands::ToggleMark;
 use crate::widgets::manager::commands::{HideLeft, HideRight};
+use crate::widgets::manager::commands::{ToggleMark, UserMenu};
 use crate::widgets::manager::manager::Manager;
 use crate::widgets::manager::manager::manager::{RunExternal, Side};
 use crate::widgets::manager::panel::panel::error_text;
@@ -53,8 +53,8 @@ use crate::widgets::shell::command_line::command_line::HISTORY_ID;
 use crate::widgets::shell::commands::{
     About, CommandLineEnd, CommandLineHome, CompleteCommandLine, EditHistory, EditorDefaults,
     ExecuteCommandLine, FileManagerDefaults, FileManagerSetup, InsertName, InsertPath,
-    InterfaceSetup, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup,
-    ToggleMarkBySpace, ViewHistory,
+    InterfaceSetup, LocalMenuFileEdit, MenuFileEdit, NewManager, OpenTreeWindow, SetupConfirmation,
+    StartupSetup, SystemSetup, ToggleMarkBySpace, ViewHistory,
 };
 use crate::widgets::shell::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::shell::console::Console;
@@ -417,14 +417,23 @@ impl Shell {
     /// prompt -- gets what is typed.  The windows come back when the shell
     /// reports its prompt, in [`Shell::command_finished`].
     pub fn run_command(&mut self, tree: &mut Tree, command: &str) {
+        self.run_command_typed(tree, command, true);
+    }
+
+    /// [`Shell::run_command`], where `typed` off is for a command the line
+    /// did not hold -- a user menu item's -- which leaves the line and its
+    /// history alone.  Python's `typed=` keyword.
+    pub fn run_command_typed(&mut self, tree: &mut Tree, command: &str, typed: bool) {
         if command.trim().is_empty() {
             return;
         }
-        navml::history::shared()
-            .borrow_mut()
-            .add(HISTORY_ID, command);
-        self.command_line(tree).clear();
-        self.walk = None;
+        if typed {
+            navml::history::shared()
+                .borrow_mut()
+                .add(HISTORY_ID, command);
+            self.command_line(tree).clear();
+            self.walk = None;
+        }
         let cwd = self.command_directory(tree);
         let console = self.console;
         if !self.console_visible.get()
@@ -1033,6 +1042,370 @@ impl Shell {
     }
 }
 
+// -- F2: the user menu (crate::usermenu) -------------------------------------------
+
+impl Shell {
+    /// Where a local menu is looked for from: the active panel's directory.
+    pub fn menu_directory(&self, tree: &Tree) -> PathBuf {
+        self.command_directory(tree)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// The active panel and the passive one if it is showing, as
+    /// `cmGetUserParams`.
+    pub fn menu_panels(&self, tree: &Tree) -> (Option<WidgetId>, Option<WidgetId>) {
+        let Some(manager) = self.active_manager(tree) else {
+            return (None, None);
+        };
+        let manager = tree.get::<Manager>(manager).expect("a Manager");
+        let passive = manager.passive_panel.get_untracked();
+        let showing = tree.geometry(passive).visible.get_untracked();
+        (
+            Some(manager.active_panel.get_untracked()),
+            showing.then_some(passive),
+        )
+    }
+}
+
+/// `panel` as the macros see it, its list file `list_file`.
+fn menu_side(tree: &Tree, panel: Option<WidgetId>, list_file: &str) -> crate::usermenu::Side {
+    let Some(panel) = panel.and_then(|panel| tree.get::<Panel>(panel)) else {
+        return crate::usermenu::Side::default();
+    };
+    let entry = panel.selected_entry();
+    crate::usermenu::Side::of(
+        &panel.path.get_untracked(),
+        entry.as_ref().map(|entry| entry.name.as_str()),
+        list_file,
+    )
+}
+
+/// The names `%1` or `%2` list: `panel`'s tagged ones, else the one at its
+/// cursor (`GetUserParams`); None without the panel.
+fn menu_names(tree: &Tree, panel: Option<WidgetId>) -> Option<Vec<String>> {
+    let panel = tree.get::<Panel>(panel?)?;
+    let marked = panel.marked_entries();
+    Some(if marked.is_empty() {
+        panel
+            .selected_entry()
+            .map(|entry| entry.name)
+            .into_iter()
+            .collect()
+    } else {
+        marked.into_iter().map(|entry| entry.name).collect()
+    })
+}
+
+/// `work` on a thread of its own, awaited: Python's `asyncio.to_thread`.
+async fn off_loop<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(work());
+    });
+    answered.await.ok()
+}
+
+/// The shell, out of the tree while `call` runs on it, as a handler would.
+fn with_shell<T>(tree: &mut Tree, call: impl FnOnce(&mut Shell, &mut Tree) -> T) -> Option<T> {
+    let root = tree.root()?;
+    let mut shell = tree.take_widget::<Shell>(root)?;
+    let answer = call(&mut shell, tree);
+    tree.restore_widget(root, shell);
+    Some(answer)
+}
+
+/// A `dn.mnu` in an editor, made by saving if it is not there yet.
+async fn edit_menu_file(waker: navkit::application::Waker, path: PathBuf) {
+    let desktop = waker
+        .ask(|context| {
+            with_shell(&mut context.tree, |shell, tree| {
+                hide_console_in(tree, shell.desktop, shell.console_visible);
+                shell.desktop
+            })
+        })
+        .await
+        .flatten();
+    let Some(desktop) = desktop else {
+        return;
+    };
+    if let Err(error) = open_editor(&waker, desktop, &path, true).await {
+        let prompt = format!("Cannot edit {}: {}", path.display(), error_text(&error));
+        tell(&waker, "Error", prompt).await;
+    }
+}
+
+/// What the user menu's box was built from, for reading its answer.
+struct MenuBoxBuilt {
+    popup_menu: WidgetId,
+    at: (i32, i32),
+    items: Vec<(WidgetId, crate::usermenu::Entry)>,
+    fkeys: Vec<(String, crate::usermenu::Entry)>,
+}
+
+/// `ExecUserMenu`: the menu in a box in the middle of the screen, and the
+/// item chosen run in the console.
+///
+/// The local `dn.mnu` -- the active panel's directory's, or the nearest above
+/// it -- else the global one; F2 in the box changes between them, F4 edits
+/// the one shown, and a caption's own F-key, which outranks both, chooses its
+/// item.  Neither file: `dlMNUNotFound`.
+async fn user_menu(waker: navkit::application::Waker, mut want_global: bool) {
+    use crate::usermenu::{MENU_NAME, caption, find_menu, parse};
+    use navml::widgets::menu::popup_menu::PopupMenu;
+    use navml::widgets::menu::sub_menu::{self, Place, SubMenu};
+
+    loop {
+        let places = waker
+            .ask(|context| {
+                let tree = &context.tree;
+                let shell = tree.get::<Shell>(tree.root()?)?;
+                Some((shell.menu_directory(tree), crate::usermenu::global_menu()))
+            })
+            .await
+            .flatten();
+        let Some((start, global)) = places else {
+            return;
+        };
+        let found = off_loop(move || {
+            find_menu(&start, &global, want_global)
+                .map(|(path, is_global)| (std::fs::read(&path), path, is_global))
+        })
+        .await
+        .flatten();
+        let Some((read, path, is_global)) = found else {
+            tell(&waker, "Error", format!("File {MENU_NAME} not found")).await;
+            return;
+        };
+        let text = match read {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) => {
+                let prompt = format!("Cannot read {}: {}", path.display(), error_text(&error));
+                tell(&waker, "Error", prompt).await;
+                return;
+            }
+        };
+        let menu = parse(&text, &path, is_global);
+        let entries = menu.items.clone();
+        let built = waker
+            .ask(move |context| {
+                let tree = &mut context.tree;
+                let root = tree.root()?;
+                let shell = tree.get::<Shell>(root)?;
+                let (active_panel, passive_panel) = shell.menu_panels(tree);
+                let active = menu_side(tree, active_panel, "-");
+                let passive = menu_side(tree, passive_panel, "-");
+                let box_menu = SubMenu::insert(tree, Frame::default());
+                let mut items = Vec::new();
+                let mut fkeys: Vec<(String, crate::usermenu::Entry)> = Vec::new();
+                fn fill(
+                    tree: &mut Tree,
+                    into: WidgetId,
+                    entries: &[crate::usermenu::Entry],
+                    sides: (&crate::usermenu::Side, &crate::usermenu::Side),
+                    items: &mut Vec<(WidgetId, crate::usermenu::Entry)>,
+                    fkeys: &mut Vec<(String, crate::usermenu::Entry)>,
+                ) {
+                    for entry in entries {
+                        let text = caption(entry, sides.0, sides.1);
+                        if !entry.children.is_empty() {
+                            let inner = sub_menu::add_submenu(tree, into, &text, Place::End)
+                                .expect("the end is always there");
+                            fill(tree, inner, &entry.children, sides, items, fkeys);
+                        } else if entry.is_line() {
+                            let _ = sub_menu::add_line(tree, into, Place::End);
+                        } else {
+                            let item = sub_menu::add_item(
+                                tree,
+                                into,
+                                &text,
+                                navml::widgets::menu::menu_item::MenuCommand::default(),
+                                "",
+                                Place::End,
+                            )
+                            .expect("the end is always there");
+                            items.push((item, entry.clone()));
+                            if let Some(key) = entry.fkey()
+                                && !fkeys.iter().any(|(known, _)| *known == key)
+                            {
+                                fkeys.push((key, entry.clone()));
+                            }
+                        }
+                    }
+                }
+                fill(
+                    tree,
+                    box_menu,
+                    &entries,
+                    (&active, &passive),
+                    &mut items,
+                    &mut fkeys,
+                );
+                if items.is_empty() {
+                    tree.discard(box_menu);
+                    return None;
+                }
+                let (width, height) = PopupMenu::measure(tree, box_menu, Some(root));
+                let screen = tree.frame(root);
+                Some(MenuBoxBuilt {
+                    popup_menu: box_menu,
+                    at: ((screen.width - width) / 2, (screen.height - height) / 2),
+                    items,
+                    fkeys,
+                })
+            })
+            .await
+            .flatten();
+        let Some(built) = built else {
+            return;
+        };
+        let mut keys: Vec<String> = built.fkeys.iter().map(|(key, _)| key.clone()).collect();
+        for key in ["f2", "f4"] {
+            if !keys.iter().any(|known| known == key) {
+                keys.push(key.to_string());
+            }
+        }
+        let (box_menu, at) = (built.popup_menu, built.at);
+        let answer = PopupMenu::execute(&waker, move |tree| {
+            let behind = tree.root();
+            let id = PopupMenu::with(tree, box_menu, at, -1, behind);
+            tree.get_mut::<PopupMenu>(id).expect("a PopupMenu").keys = keys;
+            id
+        })
+        .await;
+        let Ok(answer) = answer else {
+            return;
+        };
+        let pressed = answer.pressed.as_deref();
+        let entry = if let Some((_, entry)) = built
+            .fkeys
+            .iter()
+            .find(|(key, _)| Some(key.as_str()) == pressed)
+        {
+            entry.clone()
+        } else if pressed == Some("f2") {
+            want_global = !is_global;
+            continue;
+        } else if pressed == Some("f4") {
+            edit_menu_file(waker, path).await;
+            return;
+        } else {
+            let Some(chosen) = answer.chosen else {
+                return;
+            };
+            match built.items.iter().find(|(item, _)| *item == chosen) {
+                Some((_, entry)) => entry.clone(),
+                None => return,
+            }
+        };
+        run_menu_item(&waker, &menu, &entry).await;
+        return;
+    }
+}
+
+/// An item's lines, its parameters asked first if it wants them, run in the
+/// console as a script the shell sources.
+///
+/// `%1` and `%2` are files listing each panel's tagged names, or the one at
+/// its cursor (`GetUserParams`); they, and the script, are kept under fixed
+/// names in Navigator's own temporary directory
+/// ([`crate::tempdir::private_dir`]), as DN's `$DN$.BAT` and `$$$DN$$.LST`
+/// were in its swap directory.
+async fn run_menu_item(
+    waker: &navkit::application::Waker,
+    menu: &crate::usermenu::Menu,
+    entry: &crate::usermenu::Entry,
+) {
+    use crate::widgets::shell::menu_params_dialog::MenuParamsDialog;
+
+    let commands = menu.commands(entry);
+    let mut params = String::new();
+    if commands.asks {
+        let (title, default) = (commands.title.clone(), commands.default.clone());
+        let answer = Dialog::execute(waker, move |tree| {
+            MenuParamsDialog::insert_with(tree, Frame::default(), &title, &default)
+        })
+        .await;
+        match answer
+            .ok()
+            .and_then(|answer| answer.get::<String>().cloned())
+        {
+            Some(answer) => params = answer,
+            None => return,
+        }
+    }
+    if commands.lines.is_empty() {
+        return;
+    }
+    let gathered = waker
+        .ask(|context| {
+            let tree = &context.tree;
+            let shell = tree.get::<Shell>(tree.root()?)?;
+            let (active, passive) = shell.menu_panels(tree);
+            Some((
+                [menu_names(tree, active), menu_names(tree, passive)],
+                [menu_side(tree, active, "-"), menu_side(tree, passive, "-")],
+                crate::tempdir::temp_root(),
+            ))
+        })
+        .await
+        .flatten();
+    let Some((lists, sides, root)) = gathered else {
+        return;
+    };
+    let write = move || -> std::io::Result<PathBuf> {
+        let directory = crate::tempdir::private_dir_in(&root)?;
+        let mut files = Vec::new();
+        for (name, listed) in ["active.lst", "passive.lst"].into_iter().zip(lists) {
+            let Some(listed) = listed else {
+                files.push("-".to_string());
+                continue;
+            };
+            let target = directory.join(name);
+            let text: String = listed.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(&target, text)?;
+            files.push(target.to_string_lossy().into_owned());
+        }
+        let script = directory.join("usermenu.sh");
+        let [active, passive] = sides;
+        let active = crate::usermenu::Side {
+            list_file: files[0].clone(),
+            ..active
+        };
+        let passive = crate::usermenu::Side {
+            list_file: files[1].clone(),
+            ..passive
+        };
+        let text = crate::usermenu::script_text(
+            &commands,
+            &active,
+            &passive,
+            &script.to_string_lossy(),
+            &params,
+        );
+        std::fs::write(&script, text)?;
+        Ok(script)
+    };
+    let script = match off_loop(write).await {
+        Some(Ok(script)) => script,
+        Some(Err(error)) => {
+            let prompt = format!("Cannot write the menu's script: {}", error_text(&error));
+            tell(waker, "Error", prompt).await;
+            return;
+        }
+        None => return,
+    };
+    let command = format!(
+        ". {}",
+        crate::subshell::shell_quote(&script.to_string_lossy())
+    );
+    waker.call(move |context| {
+        with_shell(&mut context.tree, |shell, tree| {
+            shell.run_command_typed(tree, &command, false)
+        });
+    });
+}
+
 /// Ctrl+O's flip, on the cells it needs rather than on the shell, which may
 /// be lifted out of the tree while its own handler calls it.
 /// Run a setup dialog, then apply what it accepted and save it.
@@ -1434,6 +1807,9 @@ impl Widget for Shell {
             EventType::of::<InsertName>(),
             EventType::of::<InsertPath>(),
             EventType::of::<ToggleMarkBySpace>(),
+            EventType::of::<UserMenu>(),
+            EventType::of::<MenuFileEdit>(),
+            EventType::of::<LocalMenuFileEdit>(),
         ]
     }
 
@@ -1651,6 +2027,26 @@ impl Widget for Shell {
                     })
                     .await;
                 });
+            }
+            return handled(true);
+        }
+        if event.is::<UserMenu>() {
+            // F2, Utilities > *User menu*: `cmUserMenu`, DN's `ExecUserMenu`.
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(user_menu(waker, false));
+            }
+            return handled(true);
+        }
+        let menu_file = if event.is::<MenuFileEdit>() {
+            Some(crate::usermenu::global_menu())
+        } else if event.is::<LocalMenuFileEdit>() {
+            Some(self.menu_directory(tree).join(crate::usermenu::MENU_NAME))
+        } else {
+            None
+        };
+        if let Some(path) = menu_file {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(edit_menu_file(waker, path));
             }
             return handled(true);
         }

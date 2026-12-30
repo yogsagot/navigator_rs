@@ -11,6 +11,15 @@ use crate::commands::commands;
 commands! {
     /// ≡ > About: DOS Navigator's `cmAbout`, the name, version and author.
     About => "About";
+    /// Options > Global menu definition: the global `dn.mnu` in an editor.
+    ///
+    /// DOS Navigator's `cmMenuFileEdit`; F4 in the global user menu too.
+    MenuFileEdit => "";
+    /// Options > Local menu definition: the active panel's `dn.mnu` in an
+    /// editor.
+    ///
+    /// DOS Navigator's `cmLocalMenuFileEdit`; F4 in a local user menu too.
+    LocalMenuFileEdit => "";
     /// Enter with something on the command line: run it.
     ///
     /// DOS Navigator's `cmExecCommandLine`, which the panel's own Enter sent

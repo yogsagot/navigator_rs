@@ -26,5 +26,6 @@ pub mod file_history_dialog;
 pub mod file_record_list;
 pub mod keybar;
 pub mod main_menu;
+pub mod menu_params_dialog;
 #[allow(clippy::module_inception)]
 pub mod shell;

@@ -2178,6 +2178,46 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   comparison left alone. Equivalent mutants left: the size check before reading (the chunks tell them apart) and
   `fill`'s loop (a regular file reads short only at its end). The pty driver's `compare` mode compares the fixture
   with `alpha` by contents, then unselects, then presses Ctrl+C.
+- User menu (Python's `71d868f6b`): **F2 is DN's `ExecUserMenu`** (`UserMenu`, already bound in Manager's `keys:`
+  block and on Utilities, now handled by the `Shell`; the golden desktop's *User* left the *Disabled* colour, its key
+  bar's styles the only line that moved). nav's **`crate::usermenu`** reads `dn.mnu` (USERMENU.PAS for POSIX):
+  `parse(text, path, is_global)` (`>N Caption` nested by depth, `>N` alone a line, `>>N` read as `>N`, the number as
+  Python's `int` through `margins_dialog::integer`; lines split as `str.splitlines`), `Entry` (`is_line`, `fkey` for
+  `F1 `..`F12 `), `Menu::commands` (`Commands`: lines to the next `>`, `;` and blank dropped, `<Title`/`<=default`
+  and an unescaped `%3`..`%9` asking), `Side::of` (`FSplit`: a dot-file and `..` have no extension), `expand(text,
+  active, passive, Extra { script, params }, quote)` -- DN's macros `! .! !\ !/ !:` and the passive `$` forms, `!!`,
+  `$$`, `%%`, `%0`..`%9`, **matched by hand in one pass** where Python uses a regex, a value quoted with
+  `shell_quote` only where it needs it and never the typed words or the literals -- `caption`, `script_text`,
+  `local_menu` (the nearest above), `global_menu` (beside `navigator.ini`) and `find_menu(start, global,
+  want_global)`, which takes the global path because `config_dir`'s test hook is the loop thread's while the search
+  runs on another. **`crate::tempdir`** is DN's `SwpDir`: `temp_root` (System setup's *Temporary directory*, now
+  honoured, `~` expanded, else `std::env::temp_dir`; the subshell's rc directory goes there too) and
+  `private_dir`/`private_dir_in(root)` (`navigator-<uid>`, 0700, refused unless a directory of this user's alone).
+  The `Shell`'s `user_menu(waker, want_global)` task finds and reads the menu on a thread, builds a `SubMenu` (the
+  ids noted beside their entries, since the popup discards its menu), centres a `PopupMenu` with the captions'
+  F-keys, F2 and F4 as its keys; a caption's F-key chooses its item, F2 changes between the local and the global
+  menu, F4 edits the one shown, *File dn.mnu not found* when neither exists. `run_menu_item` asks markup+Rust
+  **`MenuParamsDialog(Dialog)`** (`widgets/shell/menu_params_dialog/`, *Menu Parameters*, `property caption`, history
+  `"menu_params"`, `insert_with(tree, frame, caption, default)`, OK answering the line as typed; the caption's link
+  set by the hand-written half), writes `active.lst`/`passive.lst` (the tagged names, else the cursor's; `-` for a
+  hidden passive panel) and `usermenu.sh` in the private directory on a thread, and sources it with
+  **`Shell::run_command_typed(.., false)`** (Python's `typed=`), which leaves the command line and its history alone.
+  Options > *Global menu definition* / *Local menu definition* are nav's `MenuFileEdit`/`LocalMenuFileEdit`
+  (`widgets/shell/commands.rs`), opening the file in an editor (`new`, so saving makes it). navml's **`PopupMenu`
+  opens submenus** as a `MenuSession` does: `PopupMenu::boxes` is the stack (`menu_box` stays the first), Enter, Right
+  or a release on a `SubMenu` drops its box two columns in and one row under the entry (`drop_box`, Python's
+  `_drop`; `choose_in` for a given box), Esc or Left closes the top box, a press in a lower box closes those above
+  it, the wheel and the caller's keys act on the top box. Tests: `navigator/src/tests/user_menu.rs` (Python's
+  `test_user_menu.py`, `Console::ran` standing for the replaced `run_command`, `settings::hooks::CONFIG_DIR` for
+  `XDG_CONFIG_HOME`) and navml's `test_menus.rs` for the popup's submenus; beyond Python's (mutations showed them
+  uncaught): `..`'s split, a title's leading blanks, F10..F12 and F13, a captionless item with items under it,
+  `walk`, a hidden passive panel's `-`, F2 back from the global menu, the command line and history left alone, the
+  popup's Left and Esc closing one box, Right on an item, a press closing a submenu and a release reopening one.
+  Equivalent mutants left: the F-key dedup (the answer takes the first match anyway) and putting the console away
+  before F4's editor (a window opening does that through `OpenedEvent`). The pty driver gained `mnu` (a local
+  `dn.mnu` in the fixture) and `global` keys; its `usermenu` mode runs an item, a submenu's asking item and F5's
+  list, each output shown with Ctrl+O, then edits the global menu (the screens differ only where `$$HOME` and the
+  editor's title name each side's own HOME).
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2189,7 +2229,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `a3089f733` "Compare directories dialog". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `71d868f6b` "User menu". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2203,7 +2243,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `71d868f6b` "User menu". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `448e61db5` "Panel Options". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
