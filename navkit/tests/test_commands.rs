@@ -294,6 +294,64 @@ fn a_disabled_command_leaves_its_key_to_on_key_and_further_out() {
     assert_eq!(recorder(&tree, editor).keys_seen, ["ctrl+s"]);
 }
 
+/// An editor that takes Ctrl+S itself before its table runs Save:
+/// Python's overridden `_run_key`.
+struct Intercepting {
+    taken: Vec<String>,
+    inner: Recorder,
+}
+
+impl Widget for Intercepting {
+    fn keys(&self) -> Vec<(&'static str, Binding)> {
+        self.inner.keys()
+    }
+
+    fn handles(&self) -> Vec<EventType> {
+        self.inner.handles()
+    }
+
+    fn on_custom_event<'a>(
+        &'a mut self,
+        id: WidgetId,
+        tree: &'a mut Tree,
+        event: &'a dyn CustomEvent,
+    ) -> Handled<'a> {
+        self.inner.on_custom_event(id, tree, event)
+    }
+
+    fn intercept_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        if event.name() == "ctrl+s" {
+            self.taken.push(event.name());
+            return handled(true);
+        }
+        handled(false)
+    }
+}
+
+#[test]
+fn an_intercepted_key_never_reaches_the_table() {
+    let editor = Intercepting {
+        taken: Vec::new(),
+        inner: Recorder::editor(),
+    };
+    let (mut tree, root, editor) = tree_of(Recorder::new(), editor);
+    assert!(awaited(tree.dispatch_key(root, &ctrl("s"))));
+    let intercepting = tree.get::<Intercepting>(editor).unwrap();
+    assert_eq!(intercepting.taken, ["ctrl+s"]);
+    assert!(intercepting.inner.ran.is_empty());
+    // A key it declines goes on to the table.
+    assert!(awaited(tree.dispatch_key(root, &key("f4"))));
+    assert_eq!(
+        tree.get::<Intercepting>(editor).unwrap().inner.ran,
+        ["Close"]
+    );
+}
+
 #[test]
 fn a_command_nobody_handles_is_disabled() {
     let (mut tree, frame, _child) = tree_of(

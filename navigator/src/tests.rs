@@ -70,6 +70,8 @@ mod fileattr;
 mod filecopy;
 /// Python's `tests/test_fileerase.py`.
 mod fileerase;
+/// Python's `tests/test_linedraw.py`.
+mod linedraw;
 /// Python's `tests/test_link_dialog.py`.
 mod link_dialog;
 /// Python's `tests/test_panel_scan.py`.

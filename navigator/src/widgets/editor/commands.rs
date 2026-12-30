@@ -185,6 +185,9 @@ commands! {
     /// `cmFCenter`: Alt+C, ^B^C -- the block one paragraph, centred between
     /// the margins.
     FCenter => "Center";
+    /// `cmSwitchDrawMode`: F4, ^Q^M, Editor > Misc > *Line Drawing* -- off,
+    /// single lines, double lines, and off again.
+    SwitchDrawMode => "Line Drawing";
     /// `cmSwitchIndent`: Editor > Options > *Autoindent* (`AutoIndent`).
     SwitchIndent => "Autoindent";
     /// `cmSwitchBack`: Editor > Options > *Backspace indents* (`BackIndent`).

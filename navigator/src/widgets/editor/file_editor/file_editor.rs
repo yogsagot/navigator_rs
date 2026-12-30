@@ -48,6 +48,7 @@ use crate::editor::document::{
     Code, DEFAULT_NEWLINE, Document, EditKind, Ending, Pos, Text, newline_named, shifted,
     string_of, text, with_breaks,
 };
+use crate::editor::linedraw;
 use crate::editor::paragraph::{self, Format};
 use crate::editor::save::write_file;
 use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
@@ -59,9 +60,9 @@ use crate::widgets::editor::commands::{
     LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
     MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock,
     Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch,
-    SwitchBack, SwitchBlock, SwitchBrackets, SwitchIndent, SwitchInsert, SwitchSave, SwitchWrap,
-    TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft, WordRight,
-    movement_extend,
+    SwitchBack, SwitchBlock, SwitchBrackets, SwitchDrawMode, SwitchIndent, SwitchInsert,
+    SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
+    WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -194,6 +195,14 @@ fn recased(original: &[Code], change: &dyn Fn(&str) -> String) -> Text {
     }
     out.extend(text(&change(&run)));
     out
+}
+
+/// What a drawing key does with the pen: `DrawLine`'s three ways.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pen {
+    Draw,
+    Erase,
+    Move,
 }
 
 /// Which `FormatBlock` a paragraph command asks for, if `command` is one:
@@ -539,6 +548,12 @@ pub struct FileEditor {
     /// Editor setup, switched for this editor alone from Editor > Options.
     pub auto_indent: Reactive<bool>,
     pub back_indent: Reactive<bool>,
+    /// `DrawMode`: 0 off, 1 single lines, 2 double.  While on, the arrows
+    /// draw (with Shift), erase (with Ctrl) or only move
+    /// ([`FileEditor::draw_key`]).
+    pub draw_mode: Reactive<u8>,
+    /// `LastDir`: where the pen came into the cell it is on, or None.
+    pen: Rc<Cell<Option<usize>>>,
     /// The marked stream block, its start before its end, or None: from one
     /// place in the text to another.  It stays when the cursor moves, as
     /// DN's *Persistent blocks* kept it, and follows the edits made around it
@@ -597,6 +612,7 @@ impl FileEditor {
         let settings = crate::settings::shared();
         let vertical_blocks = Reactive::new(settings.editor.vertical_blocks.get_untracked())
             .named("FileEditor.vertical_blocks");
+        let draw_mode = Reactive::new(0).named("FileEditor.draw_mode");
         geometry.add_state("overwrite", overwrite);
         let modified = {
             let buffer = buffer.clone();
@@ -631,7 +647,7 @@ impl FileEditor {
                     line.get(),
                     col.get(),
                     tab_size,
-                    vertical_blocks.get(),
+                    block_mark(vertical_blocks.get(), draw_mode.get(), unicode),
                     unicode,
                 ) + &pending_chord(&geometry.tree_chord())
             })
@@ -659,6 +675,8 @@ impl FileEditor {
                 .named("FileEditor.auto_indent"),
             back_indent: Reactive::new(settings.editor.backspace_unindents.get_untracked())
                 .named("FileEditor.back_indent"),
+            draw_mode,
+            pen: Rc::default(),
             path: Reactive::new(None).named("FileEditor.path"),
             revision,
             line,
@@ -779,6 +797,138 @@ impl FileEditor {
             }
         }
         None
+    }
+
+    // -- F4: line drawing ----------------------------------------------------
+
+    /// The keys `DrawLine` answered, and the direction each goes.
+    const DRAW_KEYS: [(&'static str, usize); 8] = [
+        ("up", linedraw::UP),
+        ("right", linedraw::RIGHT),
+        ("down", linedraw::DOWN),
+        ("left", linedraw::LEFT),
+        ("e", linedraw::UP),
+        ("d", linedraw::RIGHT),
+        ("x", linedraw::DOWN),
+        ("s", linedraw::LEFT),
+    ];
+
+    /// A drawing key, drawn, erased or moved by: Shift draws, Ctrl erases,
+    /// neither only moves.  A letter needs Ctrl; Alt is never one.
+    fn draw_key(&self, event: &KeyEvent) -> bool {
+        let key = event.key.as_str();
+        let Some(&(_, direction)) = Self::DRAW_KEYS.iter().find(|(name, _)| *name == key) else {
+            return false;
+        };
+        if event.alt || (key.chars().count() == 1 && !event.ctrl) {
+            return false;
+        }
+        let how = if event.shift {
+            Pen::Draw
+        } else if event.ctrl {
+            Pen::Erase
+        } else {
+            Pen::Move
+        };
+        self.draw_line(direction, how);
+        true
+    }
+
+    /// The character in a cell, a blank past a line's end or outside the
+    /// text (an undecodable byte is no line).
+    fn cell(&self, line: i64, col: i64) -> char {
+        if line < 0 || line as usize >= self.line_total() || col < 0 {
+            return ' ';
+        }
+        let text = self.line_text(line as usize);
+        let (index, past) = columns::index_at(&text, col as usize, self.tab_size);
+        if past > 0 || index >= text.len() {
+            return ' ';
+        }
+        text[index].char().unwrap_or(' ')
+    }
+
+    /// `char` into a cell, the line padded out to it with blanks if short.
+    fn put(&self, line: usize, col: usize, char: char) {
+        let text = self.line_text(line);
+        let (index, past) = columns::index_at(&text, col, self.tab_size);
+        if past > 0 || index >= text.len() {
+            let mut padded = vec![Code::of(' '); past];
+            padded.push(Code::of(char));
+            self.insert_at(Pos::new(line, text.len()), &padded);
+        } else if text[index] != Code::of(char) {
+            self.delete_range(Pos::new(line, index), Pos::new(line, index + 1));
+            self.insert_at(Pos::new(line, index), &[Code::of(char)]);
+        }
+    }
+
+    /// `DrawLine`: draw, erase or only move one cell `direction` (0 up, 1
+    /// right, 2 down, 3 left).
+    ///
+    /// Drawing or erasing is skipped going straight back the way the pen
+    /// came; either way the cursor then moves, a line added below the last,
+    /// and the pen remembers the side it came in by.  Each stroke is one undo
+    /// step.
+    fn draw_line(&self, direction: usize, how: Pen) {
+        let (line, col) = (
+            self.line.get_untracked() as i64,
+            self.col.get_untracked() as i64,
+        );
+        let double = self.draw_mode.get_untracked() == 2;
+        if how != Pen::Move && self.pen.get() != Some(direction) {
+            let (up, down) = (self.cell(line - 1, col), self.cell(line + 1, col));
+            let (left, right) = (self.cell(line, col - 1), self.cell(line, col + 1));
+            self.moved();
+            self.begin(None);
+            let (row, column) = (line as usize, col as usize);
+            if how == Pen::Draw {
+                let char =
+                    linedraw::drawn([up, right, down, left], double, direction, self.pen.get());
+                self.put(row, column, char);
+            } else {
+                let total = self.line_total() as i64;
+                for (y, x, char, arm) in [
+                    (line - 1, col, up, 4),
+                    (line + 1, col, down, 1),
+                    (line, col - 1, left, 2),
+                ] {
+                    if (0..total).contains(&y)
+                        && x >= 0
+                        && let Some(new) = linedraw::without_arm(char, arm)
+                    {
+                        self.put(y as usize, x as usize, new);
+                    }
+                }
+                self.put(row, column, ' ');
+                if columns::width(&self.line_text(row), self.tab_size) > column + 1
+                    && let Some(new) = linedraw::without_arm(right, 8)
+                {
+                    self.put(row, column + 1, new);
+                }
+            }
+            self.end();
+        }
+        self.moved();
+        match direction {
+            linedraw::UP => self.go_column(line - 1, col),
+            linedraw::DOWN => {
+                if line as usize == self.line_total() - 1 {
+                    self.begin(None);
+                    let (end, newline) = {
+                        let buffer = self.buffer.borrow();
+                        (buffer.document.end(), buffer.document.newline)
+                    };
+                    self.insert_at(end, &newline.text());
+                    self.end();
+                }
+                self.go_column(line + 1, col);
+            }
+            linedraw::RIGHT => self.go_column(line, col + 1),
+            _ => self.go_column(line, (col - 1).max(0)),
+        }
+        if how != Pen::Move {
+            self.pen.set(Some((direction + 2) % 4));
+        }
     }
 
     // -- ^K1-9 and ^Q1-9 -----------------------------------------------------
@@ -2177,10 +2327,15 @@ impl FileEditor {
     /// Where `(↔)`/`(↕)` stands in [`FileEditor::info_text`], in characters,
     /// end exclusive: what a click switches -- `TInfoLine`'s `Length(S)+7 ..
     /// Length(S)+9`, worked out from the text itself because the code before
-    /// it may be longer than three.  Nothing before it is a parenthesis.
+    /// it may be longer than three.  While drawing it is `{┼}`/`{╬}`, which
+    /// stands in the same place.  Nothing before it is a parenthesis or a
+    /// brace.
     pub fn block_indicator(&self) -> (usize, usize) {
         let text = self.info_text.get_untracked();
-        let start = text.chars().position(|char| char == '(').unwrap_or(0);
+        let start = text
+            .chars()
+            .position(|char| char == '(' || char == '{')
+            .unwrap_or(0);
         (start, start + 3)
     }
 
@@ -2823,6 +2978,10 @@ impl FileEditor {
             self.undo();
         } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
+        } else if command.is::<SwitchDrawMode>() {
+            // `cmSwitchDrawMode`: off, single, double, off; the pen lifted.
+            self.draw_mode.update(|mode| (mode + 1) % 3);
+            self.pen.set(None);
         } else if command.is::<SwitchIndent>() {
             // `AutoIndent := not AutoIndent`.
             self.auto_indent.update(|on| !on);
@@ -2856,7 +3015,7 @@ fn info_line(
     line: usize,
     col: usize,
     tab_size: usize,
-    vertical_blocks: bool,
+    block: &str,
     unicode: bool,
 ) -> String {
     let bar = if unicode { "═" } else { "=" };
@@ -2872,17 +3031,26 @@ fn info_line(
         Some(&code) if past == 0 => code.escaped_byte().map_or(code.value(), u32::from),
         _ => 0,
     };
-    let block = match (vertical_blocks, unicode) {
-        (true, true) => "(↕)",
-        (true, false) => "(|)",
-        (false, true) => "(↔)",
-        (false, false) => "(-)",
-    };
     format!(
         "{mark}{bar}{bar}{}:{} [{code:03}] {block}",
         line + 1,
         col + 1
     )
+}
+
+/// The info line's last mark: the block's kind, `(↔)` or `(↕)`, or while
+/// drawing the pen's weight, `{┼}` or `{╬}`, where the block's kind was.
+pub(crate) fn block_mark(vertical_blocks: bool, draw_mode: u8, unicode: bool) -> &'static str {
+    match (draw_mode, vertical_blocks, unicode) {
+        (0, true, true) => "(↕)",
+        (0, true, false) => "(|)",
+        (0, false, true) => "(↔)",
+        (0, false, false) => "(-)",
+        (1, _, true) => "{┼}",
+        (_, _, true) => "{╬}",
+        (1, _, false) => "{+}",
+        (_, _, false) => "{#}",
+    }
 }
 
 /// What the info line ends with while a chord waits for its last key
@@ -2983,6 +3151,7 @@ impl Widget for FileEditor {
             ("alt+t", binding(SortBlock)),
             ("alt+insert", binding(CalcBlock)),
             ("alt+g", binding(GotoLineNumber)),
+            ("f4", binding(SwitchDrawMode)),
             ("ctrl+p", binding(AsciiTable)),
             ("alt+left", binding(BracketPair)),
             ("alt+right", binding(BracketPair)),
@@ -3043,6 +3212,9 @@ impl Widget for FileEditor {
             // ^Q'[' and ^Q^], as DN's table has them, neither with the
             // other's form.
             "[" => BracketPair,
+            "m" => SwitchDrawMode,
+            // ^Q^M: Ctrl+M is Enter on a terminal that cannot tell them apart.
+            "enter" => SwitchDrawMode,
             "1" => GotoMarker(1),
             "2" => GotoMarker(2),
             "3" => GotoMarker(3),
@@ -3095,6 +3267,7 @@ impl Widget for FileEditor {
             EventType::of::<SwitchBlock>(),
             EventType::of::<SwitchSave>(),
             EventType::of::<SwitchBrackets>(),
+            EventType::of::<SwitchDrawMode>(),
             EventType::of::<SwitchIndent>(),
             EventType::of::<SwitchBack>(),
             EventType::of::<SwitchWrap>(),
@@ -3213,6 +3386,19 @@ impl Widget for FileEditor {
                 || self.block_command(command)
                 || self.command(command),
         )
+    }
+
+    /// While drawing, the arrows (and ^E ^D ^X ^S) are `DrawLine`'s before
+    /// any command they are bound to: a key table hands a command on without
+    /// the Shift or Ctrl that decide here between drawing, erasing and
+    /// moving.  Python overrides `_run_key`.
+    fn intercept_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(self.draw_mode.get_untracked() != 0 && self.draw_key(event))
     }
 
     fn on_key<'a>(

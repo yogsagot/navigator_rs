@@ -1078,6 +1078,23 @@ pub trait Widget: Any {
         handled(false)
     }
 
+    /// Offered a key *before* this widget's key table is, on the focus path.
+    /// Resolve to true to keep it from the table and from [`Widget::on_key`].
+    ///
+    /// Python's widget overrides `_run_key`, the step that runs its table,
+    /// and calls the base's when it is done; a Rust widget cannot replace the
+    /// tree's step, so the walk asks this first.  An editor drawing lines
+    /// needs it: a table hands a command on without the Shift or Ctrl that
+    /// decide between drawing, erasing and moving.  Declines by default.
+    fn intercept_key<'a>(
+        &'a mut self,
+        _id: WidgetId,
+        _tree: &'a mut Tree,
+        _event: &'a KeyEvent,
+    ) -> Handled<'a> {
+        handled(false)
+    }
+
     /// Offered a press *before* its children are, in this widget's own
     /// coordinates.  Resolve to true to keep it from them.
     ///
@@ -2239,6 +2256,16 @@ impl Tree {
         claimed
     }
 
+    /// Await `id`'s [`Widget::intercept_key`]; false if it is busy.
+    async fn intercept_key(&mut self, id: WidgetId, event: &KeyEvent) -> bool {
+        let Some(mut widget) = self.lift_widget(id) else {
+            return false;
+        };
+        let claimed = widget.intercept_key(id, self, event).await;
+        self.restore_widget(id, widget);
+        claimed
+    }
+
     /// Await `id`'s [`Widget::intercept_mouse_click`] (or its double-click
     /// twin); false if it is busy.
     async fn intercept_mouse<P: PointerEvent>(&mut self, id: WidgetId, event: &P) -> bool {
@@ -3339,7 +3366,10 @@ impl Tree {
             path.push(id);
         }
         for widget in path {
-            if self.run_key(widget, event).await || self.offer_key(widget, event).await {
+            if self.intercept_key(widget, event).await
+                || self.run_key(widget, event).await
+                || self.offer_key(widget, event).await
+            {
                 return true;
             }
         }

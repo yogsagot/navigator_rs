@@ -2011,6 +2011,31 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   uncaught): `auto` and an unknown name at both tiers in navkit's own tests, and a `Spinner` with no `frames`
   declared painting braille only at the Nerd tier. The pty cannot show a spinner (a box comes up only for a read
   past a second), so `asyncread` only checked nothing else moved.
+- Draw lines (Python's `cb0bc8968`): **F4 in the editor is DN's `cmSwitchDrawMode`** (nav's `SwitchDrawMode` "Line
+  Drawing", in the editor's own table; ^Q M, ^Q ^M and `ctrl+q enter` -- Ctrl+M arriving as Enter -- in its ^Q table;
+  Editor > Misc > *Line Drawing*). nav's **`crate::editor::linedraw`** is the model (`drawn([up, right, down, left],
+  double, direction, came)`, `without_arm(char, arm)`; DN's four 15-entry tables `Line00/01/10/11` by mask -- up 1,
+  right 2, down 4, left 8 -- and the `…Contact` sets). `FileEditor::draw_mode` (`Reactive<u8>`: off, single, double)
+  and a private `pen` (`LastDir`, an `Rc<Cell>`, lifted by every switch and changed only by a stroke, so a plain move
+  keeps it); the info line's last mark is `block_mark` (`{┼}`/`{╬}`, ASCII `{+}`/`{#}`, where `(↔)`/`(↕)` was), and
+  `block_indicator` finds a `{` as well as a `(`. **Python overrides `_run_key`, the step that runs a widget's key
+  table**, since a command does not carry the Shift or Ctrl that decide; navkit gained **`Widget::intercept_key`**,
+  which `Tree::dispatch_key` offers each widget on the focus path before its table (the widget lifted), declining by
+  default. `FileEditor::intercept_key` takes the arrows and Ctrl+E/D/X/S while drawing: Shift draws, Ctrl erases,
+  neither moves; Alt and a bare letter are not drawing keys. `draw_line` reads the four neighbours as `char`s (a
+  blank past a line's end or outside the text), puts a character with `put` (the line padded with blanks), skips the
+  stroke going straight back the way the pen came, erases by blanking the cell and taking the arm into it off any
+  neighbouring junction, and adds a line going down off the last; each stroke is one undo group. Tests beyond
+  Python's (mutations showed them uncaught): navkit's intercepted key never reaching the table; crossing a line of
+  the pen's own weight, going left across the other weight, each neighbour's arm alone, a junction without the arm
+  and the mixed tables' junctions; ^Q M, straight back, a plain move keeping the pen, a switch lifting it, Alt and a
+  bare letter, Ctrl+X/Ctrl+E, drawing what is there leaving the text unmodified, erasing beside a junction above,
+  below and left, the indicator's place, every mark. Equivalent mutants left: `without_arm`'s blank for a mask of
+  nought (a junction less one arm keeps two at least), and three guards Python has too -- `cell`'s `past > 0` and
+  `col < 0` (past the end the index is the line's length; a column below nought wraps past it), `draw_line`'s width
+  check before the right neighbour (past the line's end the cell is a blank, which has no arm) and the left move's
+  `max(0)` (`go_column` clamps). The pty driver's `linedraw` mode draws a box, a double line across it, erases,
+  undoes and switches off with ^Q^M in a new file.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2022,7 +2047,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `ed8795aea` "Spinner braile". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `cb0bc8968` "Draw lines". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2036,7 +2061,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `cb0bc8968` "Draw lines". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `aee6d1293` "Duplicate line". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
