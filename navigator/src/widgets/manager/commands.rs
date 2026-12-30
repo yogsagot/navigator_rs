@@ -64,6 +64,10 @@ commands! {
     ///
     /// DOS Navigator's `cmHideRight`, Manager > Show/hide right panel.
     HideRight => "";
+    /// Ctrl+U: the two sides change places.
+    ///
+    /// DOS Navigator's `cmSwapPanels`, Manager > Swap panels.
+    SwapPanels => "";
     /// Ctrl+P: hide the side without the keyboard, or show it again.
     ///
     /// DOS Navigator's `cmSwitchOther`, Manager > Show/hide inactive panel.

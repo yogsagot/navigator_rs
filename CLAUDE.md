@@ -2127,6 +2127,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   settings, the box opening on the panel's mode, ^K W's append refused, Save as holding the new name. The pty
   driver's `sortby` mode sorts by size, time and the menu's name; its `lock` mode holds `one.txt` with `flock` and
   F2 is refused.
+- Swap panels (Python's `e6a86a0a2`): **Ctrl+U is DN's `cmSwapPanels`** (nav's `SwapPanels`, untitled, in
+  Manager's `keys:` block; Manager > Swap panels). `Manager::swap_panels` shows a hidden side first, moves the right
+  panel to the left one's place in the `panels` row (`Tree::place_child`, which re-lays the row; every other child
+  is hidden but a replacement), puts a tree or quick view back before the panel it stands in for, and swaps the
+  markup's `left`/`right` ids: each panel goes over whole (directory, cursor, tags, modes, order) and keeps the
+  keyboard. Every effect and computed that caught the two ids names a panel, not a side, so none changed; Python's
+  swapped `on_execute_file` handlers have no counterpart, since `ExecuteFile` walks up to the `Shell`.
+  `Manager::command` now takes `&mut self`. Tests: `navigator/src/tests/swap_panels.rs` (Python's
+  `test_swap_panels.py`); beyond Python's (mutations showed them uncaught): the menu entry's command, and a tree
+  standing in for the *left* panel going to the right (in front of the right panel the swap already leaves it in
+  place). Equivalent mutant left: the `invalidate` after it (the re-layout writes reactive cells). The pty driver's
+  `swap` mode swaps with a tag, with the tree, with a side hidden, and from the menu.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2138,7 +2150,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `222f3b5ea` "Lock file and Panel sort by". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `e6a86a0a2` "Swap panels". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2152,7 +2164,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `e6a86a0a2` "Swap panels". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `b10564d53` "Counting directory length". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

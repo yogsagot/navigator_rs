@@ -1,7 +1,7 @@
 use crate::widgets::manager::commands::{ChangeAttributes, ChangeDirectory, Copy, Delete, Edit, MakeDirectory, MakeLink, RenameMove};
 use crate::widgets::manager::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::widgets::manager::commands::{ArchiveFiles, Calculator, ChangeDrive, ChangeLeft, ChangeRight, DeleteSingle, DiskInfo, EditNamed};
-use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup};
+use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup, SwapPanels};
 use crate::widgets::manager::commands::{PrintFile, QuickView, SortBy};
 use crate::widgets::shell::commands::{InsertName, InsertPath};
 use crate::widgets::manager::commands::{ToggleMark, ToggleShowMode};
@@ -81,6 +81,7 @@ Manager(Window):
         ctrl+f9: PrintFile
         ctrl+l: DiskInfo
         ctrl+p: HideInactive
+        ctrl+u: SwapPanels
         ctrl+t: ToggleTree
         ctrl+q: QuickView
         ctrl+y: ToggleShowMode

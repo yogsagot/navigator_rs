@@ -84,6 +84,8 @@ mod print_file;
 mod settings;
 /// Python's `tests/test_smartpad.py`.
 mod smartpad;
+/// Python's `tests/test_swap_panels.py`.
+mod swap_panels;
 /// Python's `tests/test_viewer.py`.
 mod viewer;
 use crate::commands::{Help, Quit, ToggleConsole};

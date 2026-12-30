@@ -66,7 +66,7 @@ use crate::widgets::manager::commands::{
     ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
-use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight};
+use crate::widgets::manager::commands::{HideInactive, HideLeft, HideRight, SwapPanels};
 use crate::widgets::manager::panel::panel::{SORT_MODES, error_text};
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::manager::select_dialog::SelectDialog;
@@ -408,7 +408,7 @@ impl Manager {
     // is the application's.
 
     /// Run one of the panel commands; false for anything else.
-    fn command(&self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
+    fn command(&mut self, id: WidgetId, tree: &mut Tree, event: &dyn CustomEvent) -> bool {
         let panel = self.active_panel.get();
         if event.downcast_ref::<SwitchPanel>().is_some() {
             self.switch_panel(tree);
@@ -474,6 +474,8 @@ impl Manager {
             self.toggle_quick_view(tree);
         } else if event.downcast_ref::<HideInactive>().is_some() {
             self.toggle_inactive_side(tree);
+        } else if event.downcast_ref::<SwapPanels>().is_some() {
+            self.swap_panels(tree);
         } else if event.downcast_ref::<View>().is_some() {
             // F3: or `$PAGER` on the console, with *Internal viewer* off in
             // System Setup.  No mode asked for: the record's, else the
@@ -744,6 +746,54 @@ impl Manager {
     /// `if LSelected then SwitchRight else SwitchLeft`: with one side hidden,
     /// the one showing is the selected one, so this shows the other.  Unlike
     /// Ctrl+F1/Ctrl+F2 it never falls back to the console.
+    /// Ctrl+U: `cmSwapPanels`, the two sides change places.
+    ///
+    /// Each panel goes over whole -- directory, cursor, tags, view mode,
+    /// order -- and so does a tree or quick view standing in for one, beside
+    /// the panel it stands in for.  The keyboard stays with the panel it was
+    /// with, now on the other side, as DN's `LeftView` and `RightView`
+    /// changed places and the selected view stayed selected.  `left` and
+    /// `right` are names for the sides, so they change places too; every
+    /// effect and computed that caught the two ids names a panel, not a side,
+    /// and needs nothing.
+    ///
+    /// A hidden side is shown first, as DN's `cmHideRight`/`cmHideLeft`
+    /// before the swap showed it; the two after it, meant to hide a side
+    /// again, found both showing by then and did nothing.
+    pub fn swap_panels(&mut self, tree: &mut Tree) {
+        if let Some(side) = self.hidden_side.get_untracked() {
+            self.show_side(tree, side);
+        }
+        let (left, right) = (self.markup.left, self.markup.right);
+        let row = self.markup.panels;
+        let place = |tree: &Tree, child: WidgetId| {
+            tree.children(row)
+                .iter()
+                .position(|&known| known == child)
+                .expect("a panel is in the row")
+        };
+        // The right panel to where the left one is: every other child of the
+        // row is hidden but a replacement, which is placed next, so the two
+        // showing are then in their new order.
+        let at_left = place(tree, left);
+        tree.place_child(row, right, at_left);
+        if let (Some(replacement), Some(replaced)) = (
+            self.replacement.get_untracked(),
+            self.replaced.get_untracked(),
+        ) {
+            let index = tree
+                .children(row)
+                .iter()
+                .filter(|&&child| child != replacement)
+                .position(|&child| child == replaced)
+                .expect("the replaced panel is in the row");
+            tree.place_child(row, replacement, index);
+        }
+        self.markup.left = right;
+        self.markup.right = left;
+        tree.invalidate();
+    }
+
     pub fn toggle_inactive_side(&self, tree: &Tree) {
         let within = |side| {
             tree.geometry(self.side_view(side))
@@ -2653,6 +2703,7 @@ impl Widget for Manager {
             EventType::of::<HideLeft>(),
             EventType::of::<HideRight>(),
             EventType::of::<HideInactive>(),
+            EventType::of::<SwapPanels>(),
         ]
     }
 
