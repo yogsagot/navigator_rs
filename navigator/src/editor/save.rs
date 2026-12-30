@@ -17,6 +17,17 @@
 //! two -- the new file is then removed and the old one was never touched.  A
 //! write in place cannot be stopped half way without leaving half a file, so
 //! it says so ([`FileJob::set_cancellable`]) and runs to its end.
+//!
+//! **A backup is the old file under `NAME.bak`** (*Create backup files*,
+//! `ebfCBF`): `SaveFile` erased the old backup and renamed the file to it
+//! before writing.  Here the old file is linked under the backup's name once
+//! the new text is all written, just before the new file replaces it, so a
+//! write that is stopped or fails leaves the old backup alone, and the backup
+//! is the old file itself, mode, owner and times included.  A write in place
+//! copies it first.  DN put `.BAK` *instead of* the extension, all 8.3 had
+//! room for; here it is put after it, a departure, since `foo.c` and `foo.h`
+//! would otherwise share one backup and each save would lose the other's.  As
+//! in DN (`ClrIO`), a backup that cannot be made is no reason not to save.
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -79,9 +90,22 @@ pub(crate) fn temporary_in(directory: &Path, name: &str) -> io::Result<(File, Pa
     ))
 }
 
+/// Where `path`'s backup goes: beside it, `.bak` after its name.
+pub fn backup_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
 /// Put `data` in `path`, as safely as the file allows.
 pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
-    match write_chunks(path, std::iter::once(data.to_vec()), None) {
+    write_file_backed(path, data, false)
+}
+
+/// [`write_file`], keeping the old file, if there was one, as [`backup_of`]
+/// it when `backup`.
+pub fn write_file_backed(path: &Path, data: &[u8], backup: bool) -> io::Result<()> {
+    match write_chunks(path, std::iter::once(data.to_vec()), None, backup) {
         Ok(()) => Ok(()),
         Err(FileError::Io(error)) => Err(error),
         // Nothing stops a write without a job.
@@ -91,11 +115,13 @@ pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Put the `chunks` in `path`, as [`write_file`] does.  A `job` that is
 /// stopped between chunks ends it as [`FileError::Stopped`], with the old file
-/// as it was -- unless the write is in place, which finishes.
+/// as it was -- unless the write is in place, which finishes.  `backup`
+/// keeps the old file, if there was one, as [`backup_of`] it.
 pub fn write_chunks(
     path: &Path,
     chunks: impl IntoIterator<Item = Vec<u8>>,
     job: Option<&FileJob>,
+    backup: bool,
 ) -> Result<(), FileError> {
     // A test's hold before the first byte, on this thread: after the
     // in-place decision, as Python's held generator is first read there.
@@ -122,6 +148,9 @@ pub fn write_chunks(
     {
         if let Some(job) = job {
             job.set_cancellable(false);
+        }
+        if backup {
+            back_up(&target, false);
         }
         return Ok(write_in_place(&target, chunks)?);
     }
@@ -150,12 +179,45 @@ pub fn write_chunks(
                 fs::set_permissions(&temporary, fs::Permissions::from_mode(0o666 & !umask()))?;
             }
         }
+        if backup && info.is_some() {
+            back_up(&target, true);
+        }
         Ok(fs::rename(&temporary, &target)?)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// `EraseFile(NAME.BAK)` and `Rename(F, NAME.BAK)`, errors ignored.
+///
+/// `link` gives the backup the old file's own inode, which the new file is
+/// about to be renamed over; a file about to be rewritten in place has to be
+/// copied instead, as a link would be rewritten with it.
+fn back_up(path: &Path, link: bool) {
+    let backup = backup_of(path);
+    match fs::remove_file(&backup) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        // A directory of that name, or a directory we may not change.
+        Err(_) => return,
+    }
+    // A file system without hard links: copy it.
+    if link && fs::hard_link(path, &backup).is_ok() {
+        return;
+    }
+    let _ = copy_whole(path, &backup);
+}
+
+/// Python's `shutil.copy2`: the bytes, the mode and the times.
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    fs::copy(from, to)?;
+    let info = fs::metadata(from)?;
+    let times = fs::FileTimes::new()
+        .set_accessed(info.accessed()?)
+        .set_modified(info.modified()?);
+    File::options().write(true).open(to)?.set_times(times)
 }
 
 fn write_in_place(path: &Path, chunks: impl IntoIterator<Item = Vec<u8>>) -> io::Result<()> {

@@ -335,7 +335,7 @@ pub async fn save(waker: Waker, editor: WidgetId) -> bool {
         return false;
     };
     let written = match &path {
-        Some(path) => write(&waker, editor, path.clone())
+        Some(path) => write(&waker, editor, path.clone(), create_backup())
             .await
             .map_err(|error| error_text(&error)),
         None => Err("no file name".to_string()),
@@ -369,6 +369,14 @@ pub async fn save(waker: Waker, editor: WidgetId) -> bool {
     }
 }
 
+/// The Editor setup's *Create backup files*.
+fn create_backup() -> bool {
+    crate::settings::shared()
+        .editor
+        .create_backup
+        .get_untracked()
+}
+
 /// `FileSaved` from the editor's window, if it is still open on the
 /// desktop.
 fn emit_saved(tree: &mut Tree, editor: WidgetId, path: PathBuf) {
@@ -386,8 +394,11 @@ fn emit_saved(tree: &mut Tree, editor: WidgetId, path: PathBuf) {
 /// The text is taken as it is when the write starts; what is typed while it
 /// runs is not in the file, and leaves the text changed.  *Writing file*
 /// comes up if it takes a while, and *Cancel* there leaves the file as it
-/// was.  True once written, false if cancelled.
-async fn write(waker: &Waker, editor: WidgetId, path: PathBuf) -> io::Result<bool> {
+/// was.  True once written, false if cancelled.  `backup` keeps the old file
+/// as `NAME.bak`: only F2 asks for one, as only `SaveFile` made one
+/// (`CheckForOver`'s, behind Save as and ^K W, ran when the file did not
+/// exist, and so never had one to make).
+async fn write(waker: &Waker, editor: WidgetId, path: PathBuf, backup: bool) -> io::Result<bool> {
     let lock = waker
         .ask(move |context| {
             let tree = &context.tree;
@@ -415,6 +426,7 @@ async fn write(waker: &Waker, editor: WidgetId, path: PathBuf) -> io::Result<boo
                 &path,
                 encode_lines(&lines, &endings, Some(job), ENCODE_STEP),
                 Some(job),
+                backup,
             )
         },
         total,
@@ -638,7 +650,7 @@ pub async fn write_block(waker: Waker, editor: WidgetId) {
                     .and_then(|mut file| file.write_all(&data))?;
                 Ok(())
             } else {
-                write_chunks(&target, std::iter::once(data), Some(job))
+                write_chunks(&target, std::iter::once(data), Some(job), false)
             }
         },
         0,
@@ -1158,7 +1170,7 @@ pub async fn save_as(waker: Waker, editor: WidgetId) {
     let Some((_, restore)) = check_for_over(&waker, &path, false).await else {
         return;
     };
-    let written = write(&waker, editor, path.clone()).await;
+    let written = write(&waker, editor, path.clone(), false).await;
     restore_mode(&path, restore);
     match written {
         Err(error) => {

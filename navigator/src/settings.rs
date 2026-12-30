@@ -709,7 +709,7 @@ section! {
         "editor",
         "Options > Configuration > Editor/Viewer -- the editor (DN's dlgEditorDefaults)"
     ) {
-        create_backup: bool = false, "Create backup files", honoured = false;
+        create_backup: bool = false, "F2 keeps the old file as NAME.bak";
         backspace_unindents: bool = true,
             "Backspace in the leading blanks goes back to the indent of a line above";
         auto_brackets: bool = false, "A new editor types ( { [ with their partner after them";

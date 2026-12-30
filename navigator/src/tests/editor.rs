@@ -35,7 +35,7 @@ use crate::widgets::{Manager, Shell};
 use crate::editor::buffer::{EditBuffer, Merge};
 use crate::editor::columns::{self, TAB};
 use crate::editor::document::{Document, Ending, Pos, text};
-use crate::editor::save::write_file;
+use crate::editor::save::{write_chunks, write_file, write_file_backed};
 
 // -- the document ------------------------------------------------------------
 
@@ -213,6 +213,112 @@ fn a_hard_linked_file_is_written_in_place() {
     fs::hard_link(&first, &second).unwrap();
     write_file(&first, b"new").unwrap();
     assert_eq!(fs::read(&second).unwrap(), b"new");
+}
+
+#[test]
+fn a_backup_is_the_old_file_under_name_bak() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("foo.c");
+    fs::write(&target, b"old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(directory.path().join("foo.c.bak"), b"older").unwrap();
+    write_file_backed(&target, b"new", true).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    let backup = directory.path().join("foo.c.bak");
+    assert_eq!(fs::read(&backup).unwrap(), b"old");
+    assert_eq!(
+        fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert!(!directory.path().join("foo.bak").exists());
+}
+
+/// The names in `directory`, sorted.
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn without_backup_or_an_old_file_none_is_made() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("a.txt");
+    fs::write(&target, b"old").unwrap();
+    write_file(&target, b"new").unwrap();
+    write_file_backed(&directory.path().join("b.txt"), b"new", true).unwrap();
+    assert_eq!(names_in(directory.path()), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn a_stopped_write_leaves_the_old_backup() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("a.txt");
+    fs::write(&target, b"old").unwrap();
+    fs::write(directory.path().join("a.txt.bak"), b"older").unwrap();
+    let job = crate::job::FileJob::new();
+    job.stop();
+    let result = write_chunks(&target, [b"new".to_vec()], Some(&job), true);
+    assert!(matches!(result, Err(crate::job::FileError::Stopped)));
+    assert_eq!(
+        fs::read(directory.path().join("a.txt.bak")).unwrap(),
+        b"older"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+}
+
+#[test]
+fn a_file_written_in_place_is_backed_up_by_a_copy() {
+    let directory = TempDir::new().unwrap();
+    let first = directory.path().join("a");
+    fs::write(&first, b"old").unwrap();
+    fs::hard_link(&first, directory.path().join("b")).unwrap();
+    write_file_backed(&first, b"new", true).unwrap();
+    assert_eq!(fs::read(directory.path().join("b")).unwrap(), b"new");
+    assert_eq!(fs::read(directory.path().join("a.bak")).unwrap(), b"old");
+}
+
+// Beyond Python's: mutations showed these uncaught.
+
+#[test]
+fn a_file_written_in_place_gets_no_backup_unasked() {
+    let directory = TempDir::new().unwrap();
+    let first = directory.path().join("a");
+    fs::write(&first, b"old").unwrap();
+    fs::hard_link(&first, directory.path().join("b")).unwrap();
+    write_file(&first, b"new").unwrap();
+    assert_eq!(names_in(directory.path()), ["a", "b"]);
+}
+
+#[test]
+fn a_backup_copy_keeps_the_old_file_s_time() {
+    let directory = TempDir::new().unwrap();
+    let first = directory.path().join("a");
+    fs::write(&first, b"old").unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&first)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fs::hard_link(&first, directory.path().join("b")).unwrap();
+    write_file_backed(&first, b"new", true).unwrap();
+    let backup = fs::metadata(directory.path().join("a.bak")).unwrap();
+    assert_eq!(backup.modified().unwrap(), old);
+}
+
+#[test]
+fn a_backup_that_cannot_be_made_does_not_stop_the_save() {
+    let directory = TempDir::new().unwrap();
+    let target = directory.path().join("a.txt");
+    fs::write(&target, b"old").unwrap();
+    fs::create_dir(directory.path().join("a.txt.bak")).unwrap();
+    write_file_backed(&target, b"new", true).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
 }
 
 /// Not Python's: a new file is made with the umask's mode, and the rename
@@ -6084,6 +6190,32 @@ fn f2_with_optimal_fill_writes_tabs_and_the_text_keeps_its_blanks() {
     assert_eq!(written, b"\tx!\n");
     assert_eq!(seen.text, b"        x!\n");
     assert!(!seen.modified);
+}
+
+#[test]
+fn f2_with_create_backup_keeps_the_old_file_and_save_as_does_not() {
+    crate::settings::shared().editor.create_backup.set(true);
+    let (_directory, root) = files();
+    fs::write(root.join("copy.txt"), b"old copy").unwrap();
+    let mut actions = some(typed("x"));
+    actions.extend(some(vec![press("f2"), pause(), settled()]));
+    actions.extend(save_as_to("copy.txt"));
+    actions.extend(some(vec![alt_letter('y'), pause(), settled()]));
+    opened_after(&root, b"first\n", actions);
+    assert_eq!(fs::read(root.join("text.txt.bak")).unwrap(), b"first\n");
+    assert_eq!(fs::read(root.join("text.txt")).unwrap(), b"xfirst\n");
+    assert_eq!(fs::read(root.join("copy.txt")).unwrap(), b"xfirst\n");
+    assert!(!root.join("copy.txt.bak").exists());
+}
+
+#[test]
+fn f2_without_create_backup_makes_none() {
+    let (_directory, root) = files();
+    let mut actions = some(typed("x"));
+    actions.extend(some(vec![press("f2"), pause(), settled()]));
+    opened_after(&root, b"first\n", actions);
+    assert_eq!(fs::read(root.join("text.txt")).unwrap(), b"xfirst\n");
+    assert!(!root.join("text.txt.bak").exists());
 }
 
 #[test]

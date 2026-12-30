@@ -2089,6 +2089,18 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   ^K R) now say the block is never taken. Tests beyond Python's (mutations showed them uncaught): under the pair with
   no block, typing stays one undo run and Del deletes a character. The pty driver's `nopersist` mode now only
   unmarks; its `overblocks` mode presets the pair and replaces, deletes, backspaces, splits and tabs.
+- Create backup files (Python's `d7c098f25`): Editor's **`create_backup`** is honoured: F2 (and so Save all and the
+  SmartPad's save) keeps the old file as **`NAME.bak`** (`editor::save::backup_of`: `.bak` *after* the name, a
+  departure from DN's 8.3 `.BAK` in place of the extension). `write_chunks` gained `backup` and `write_file` a
+  `write_file_backed` twin (Python's keyword): the old file is hard-linked to the backup once the new text is all
+  written, just before the rename, so a stopped or failed write leaves the old backup alone and the backup keeps
+  mode, owner and times; a write in place copies it first (`copy_whole`, `shutil.copy2`: bytes, mode, times); an
+  old backup that cannot be removed, or a backup that cannot be made, is no reason not to save. Save as and ^K W
+  pass false, as `CheckForOver` never had a file to back up. Tests beyond Python's (mutations showed them
+  uncaught): an in-place write makes no backup unasked, and a copied backup keeps the old file's time. Equivalent
+  mutants left: the "an old file exists" guard (with none, the link and the copy both fail) and the return after
+  an old backup that cannot be removed (the link and the copy then fail on it). The pty driver's `backup` mode saves
+  twice, saves as over a file and lists what is left.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2100,7 +2112,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9c4626585` "Overwrite blocks". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `d7c098f25` "Create backup files". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2114,7 +2126,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `d7c098f25` "Create backup files". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `222f3b5ea` "Lock file and Panel sort by". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.
