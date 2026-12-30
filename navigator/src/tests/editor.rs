@@ -1123,6 +1123,8 @@ struct Marked {
     rectangle: Option<(usize, usize, usize, usize)>,
     /// Whether a block is marked and shown: `has_block`.
     shown: bool,
+    /// Whether the text differs from what was saved.
+    modified: bool,
 }
 
 /// The editor on text.txt after `keys`: Shift+movements mark, the rest act.
@@ -1155,10 +1157,12 @@ fn marked_in(root: &Path, text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
             (editor.line.get_untracked(), editor.col.get_untracked()),
             navkit::reactive::untracked(|| editor.rectangle()),
             navkit::reactive::untracked(|| editor.has_block()),
+            editor.modified.get_untracked(),
         )
     }));
     run_app(&mut app, actions).unwrap();
-    let (block, block_text, text, cursor, rectangle, shown) = seen.lock().unwrap().remove(0);
+    let (block, block_text, text, cursor, rectangle, shown, modified) =
+        seen.lock().unwrap().remove(0);
     let clipboard = terminal.state().clipboard.clone();
     Marked {
         block,
@@ -1168,6 +1172,7 @@ fn marked_in(root: &Path, text: Option<&[u8]>, keys: Vec<Action>) -> Marked {
         clipboard,
         rectangle,
         shown,
+        modified,
     }
 }
 
@@ -1520,10 +1525,12 @@ fn mouse_then(
             (editor.line.get_untracked(), editor.col.get_untracked()),
             navkit::reactive::untracked(|| editor.rectangle()),
             navkit::reactive::untracked(|| editor.has_block()),
+            editor.modified.get_untracked(),
         )
     }));
     run_app(&mut app, actions).unwrap();
-    let (block, block_text, text, cursor, rectangle, shown) = seen.lock().unwrap().remove(0);
+    let (block, block_text, text, cursor, rectangle, shown, modified) =
+        seen.lock().unwrap().remove(0);
     let state = terminal.state();
     let marked = Marked {
         block,
@@ -1533,6 +1540,7 @@ fn mouse_then(
         clipboard: state.clipboard.clone(),
         rectangle,
         shown,
+        modified,
     };
     let mut probe = probe.lock().unwrap().take().unwrap();
     probe.answers = answers.lock().unwrap().clone();
@@ -5879,4 +5887,81 @@ fn f6_ends_the_typing_run_before_it() {
         vec![letter('x'), press("f6"), with("backspace", false, true)],
     );
     assert_eq!(seen.text, b"xa\n");
+}
+
+// -- the word's and the line's case -------------------------------------------
+
+#[test]
+fn ctrl_bracket_keys_change_the_case_of_the_word_at_the_cursor() {
+    let seen = text_editor(
+        b"one two.three\n",
+        then(vec![at(0, 5), vec![with("[", true, false)]]),
+    );
+    assert_eq!(seen.text, b"one TWO.three\n");
+    assert_eq!(seen.cursor, (0, 5));
+    let seen = text_editor(b"ONE TWO\n", vec![with("]", true, false)]);
+    assert_eq!(seen.text, b"one TWO\n");
+    let seen = text_editor(b"oNE two\n", vec![with("\\", true, false)]);
+    assert_eq!(seen.text, b"One two\n");
+}
+
+#[test]
+fn the_word_just_behind_the_cursor_counts() {
+    let seen = text_editor(
+        b"abc def\n",
+        then(vec![at(0, 3), vec![with("/", false, true)]]),
+    );
+    assert_eq!(seen.text, b"Abc def\n");
+}
+
+#[test]
+fn with_shift_or_the_line_command_the_whole_line_changes_and_loses_its_trailing_blanks() {
+    let seen = text_editor(b"abc def  \n", vec![chord("[", true, true, false)]);
+    assert_eq!(seen.text, b"ABC DEF\n");
+}
+
+#[test]
+fn a_blank_line_or_no_word_changes_nothing() {
+    let seen = text_editor(b"   \n", vec![with("[", true, false)]);
+    assert_eq!(seen.text, b"   \n");
+    assert!(!seen.modified);
+    let seen = text_editor(b"(x)\n", vec![with("[", true, false)]);
+    assert_eq!(seen.text, b"(x)\n");
+}
+
+#[test]
+fn one_undo_takes_the_change_back() {
+    let seen = text_editor(
+        b"abc\n",
+        vec![with("[", true, false), with("backspace", false, true)],
+    );
+    assert_eq!(seen.text, b"abc\n");
+}
+
+// Beyond Python's: what mutations showed uncaught.
+
+#[test]
+fn the_other_line_keys_lower_and_capitalize_the_whole_line() {
+    let seen = text_editor(b"ABC DEF  \n", vec![chord("]", true, true, false)]);
+    assert_eq!(seen.text, b"abc def\n");
+    let seen = text_editor(b"aBC dEF\n", vec![chord("\\", true, true, false)]);
+    assert_eq!(seen.text, b"Abc Def\n");
+}
+
+#[test]
+fn a_cursor_in_the_trailing_blanks_takes_the_word_before_them() {
+    let seen = text_editor(
+        b"one abc   \n",
+        then(vec![at(0, 8), vec![with("[", true, false)]]),
+    );
+    assert_eq!(seen.text, b"one ABC\n");
+}
+
+#[test]
+fn a_word_already_in_that_case_leaves_the_text_unmodified() {
+    let seen = text_editor(b"ABC\n", vec![with("[", true, false)]);
+    assert_eq!(seen.text, b"ABC\n");
+    assert!(!seen.modified);
+    let seen = text_editor(b"(x)\n", vec![with("[", true, false)]);
+    assert!(!seen.modified);
 }

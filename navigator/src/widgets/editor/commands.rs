@@ -154,6 +154,18 @@ commands! {
     LowcaseBlock => "Lowercase";
     /// `cmCapitalizeBlock`: ^K^\\ -- each word of the block capitalised.
     CapitalizeBlock => "Capitalize";
+    /// `cmUpWord`: Ctrl+[, Editor > Misc > Uppercase > *Word*.
+    UpWord => "Uppercase word";
+    /// `cmLowWord`: Ctrl+], Editor > Misc > Lowercase > *Word*.
+    LowWord => "Lowercase word";
+    /// `cmCapWord`: Ctrl+\\, Alt+/, Editor > Misc > Capitalize > *Word*.
+    CapWord => "Capitalize word";
+    /// `cmUpString`: Ctrl+Shift+[, Editor > Misc > Uppercase > *Line*.
+    UpString => "Uppercase line";
+    /// `cmLowString`: Ctrl+Shift+], Editor > Misc > Lowercase > *Line*.
+    LowString => "Lowercase line";
+    /// `cmCapString`: Ctrl+Shift+\\, Editor > Misc > Capitalize > *Line*.
+    CapString => "Capitalize line";
     /// `cmSortBlock`: ^K^S, Alt+T -- the column block's lines sorted by its
     /// columns.
     SortBlock => "Sort";

@@ -64,6 +64,7 @@ use crate::widgets::editor::commands::{
     SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo, UnindentBlock,
     UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
+use crate::widgets::editor::commands::{CapString, CapWord, LowString, LowWord, UpString, UpWord};
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
 use navml::widgets::dialog::static_text::{StaticText, StaticTextMarkup};
@@ -2675,6 +2676,49 @@ impl FileEditor {
         self.go_column(line as i64, col as i64);
     }
 
+    /// The case of the word at the cursor, or of the whole `line`: DN's
+    /// `cmUpWord` .. `cmCapString`.
+    ///
+    /// Nothing on a blank line.  The line loses its trailing blanks either
+    /// way.  The word runs back from the cursor to a `BREAK_CHARS` character
+    /// and on to the next, so one just behind the cursor counts.  The cursor
+    /// stays; one undo step.
+    fn recase_here(&self, change: &dyn Fn(&str) -> String, line: bool) {
+        let text = self.current();
+        let space = Code::of(' ');
+        let Some(last) = text.iter().rposition(|&code| code != space) else {
+            return;
+        };
+        let kept = &text[..=last];
+        let new: Text = if line {
+            recased(kept, change)
+        } else {
+            let index = self.mark_pos().index.min(kept.len());
+            let mut start = index;
+            while start > 0 && !is_break(kept[start - 1]) {
+                start -= 1;
+            }
+            let mut stop = start;
+            while stop < kept.len() && !is_break(kept[stop]) {
+                stop += 1;
+            }
+            let mut new = kept[..start].to_vec();
+            new.extend(recased(&kept[start..stop], change));
+            new.extend(&kept[stop..]);
+            new
+        };
+        if new == text {
+            return;
+        }
+        let (number, col) = (self.line.get_untracked(), self.col.get_untracked());
+        self.moved();
+        self.begin(None);
+        self.delete_range(Pos::new(number, 0), Pos::new(number, text.len()));
+        self.insert_at(Pos::new(number, 0), &new);
+        self.end();
+        self.go_column(number as i64, col as i64);
+    }
+
     /// `cmDuplicateLine`: `FileLines^.AtInsert(LastY+1, GetLine(LastY))`, one
     /// undo step.  The copy is put after the line's own text, so the line
     /// keeps its ending and the copy takes the file's usual break before it.
@@ -2993,6 +3037,18 @@ impl FileEditor {
             self.undo();
         } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
+        } else if command.is::<UpWord>() {
+            self.recase_here(&|text| text.to_uppercase(), false);
+        } else if command.is::<LowWord>() {
+            self.recase_here(&|text| text.to_lowercase(), false);
+        } else if command.is::<CapWord>() {
+            self.recase_here(&capitalized, false);
+        } else if command.is::<UpString>() {
+            self.recase_here(&|text| text.to_uppercase(), true);
+        } else if command.is::<LowString>() {
+            self.recase_here(&|text| text.to_lowercase(), true);
+        } else if command.is::<CapString>() {
+            self.recase_here(&capitalized, true);
         } else if command.is::<DuplicateLine>() {
             self.duplicate_line();
         } else if command.is::<SwitchDrawMode>() {
@@ -3170,6 +3226,16 @@ impl Widget for FileEditor {
             ("alt+g", binding(GotoLineNumber)),
             ("f4", binding(SwitchDrawMode)),
             ("f6", binding(DuplicateLine)),
+            // `$1A1B`, `$1B1D`, `^\` and `kbAltSlash`; with Shift, the line.
+            // Ctrl+[ is Esc's byte, so it and the Ctrl+Shift forms need the
+            // kitty keyboard protocol to arrive as themselves.
+            ("ctrl+[", binding(UpWord)),
+            ("ctrl+]", binding(LowWord)),
+            ("ctrl+\\", binding(CapWord)),
+            ("alt+/", binding(CapWord)),
+            ("ctrl+shift+[", binding(UpString)),
+            ("ctrl+shift+]", binding(LowString)),
+            ("ctrl+shift+\\", binding(CapString)),
             ("ctrl+p", binding(AsciiTable)),
             ("alt+left", binding(BracketPair)),
             ("alt+right", binding(BracketPair)),
@@ -3287,6 +3353,12 @@ impl Widget for FileEditor {
             EventType::of::<SwitchBrackets>(),
             EventType::of::<SwitchDrawMode>(),
             EventType::of::<DuplicateLine>(),
+            EventType::of::<UpWord>(),
+            EventType::of::<LowWord>(),
+            EventType::of::<CapWord>(),
+            EventType::of::<UpString>(),
+            EventType::of::<LowString>(),
+            EventType::of::<CapString>(),
             EventType::of::<SwitchIndent>(),
             EventType::of::<SwitchBack>(),
             EventType::of::<SwitchWrap>(),

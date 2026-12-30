@@ -1111,13 +1111,16 @@ fn key_event_with(key: ct::KeyEvent, ctrl_h: bool) -> Option<KeyEvent> {
                 c => c.to_lowercase().collect(),
             };
             let char = (c == ' ').then_some(' ');
+            // Shift as the terminal said: a legacy C0 byte cannot say it, a
+            // kitty report can (`CSI 91;6u`, Ctrl+Shift+[), and Python's
+            // `_kitty_key` keeps it.
             KeyEvent {
                 releases: false,
                 key,
                 char,
                 ctrl,
                 alt,
-                shift: false,
+                shift,
             }
         }
         ct::KeyCode::Char(c) => KeyEvent {

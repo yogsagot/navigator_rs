@@ -1,5 +1,5 @@
 use crate::commands::PrintFile;
-use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DuplicateLine, SwitchDrawMode, SwitchBack, SwitchIndent, SwitchBrackets, SwitchSave, SwitchWrap, FCenter, FJustify, FLeft, FRight, SetMargins, GotoLineNumber, ContSearch, Replace, ReverseSearch, StartSearch, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
+use crate::widgets::editor::commands::{AsciiTable, CalcBlock, CapString, CapWord, LowString, LowWord, UpString, UpWord, CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DuplicateLine, SwitchDrawMode, SwitchBack, SwitchIndent, SwitchBrackets, SwitchSave, SwitchWrap, FCenter, FJustify, FLeft, FRight, SetMargins, GotoLineNumber, ContSearch, Replace, ReverseSearch, StartSearch, LoadText, SaveAll, SaveTextAs, PrintBlock, IndentBlock, InsertDate, InsertTime, LowcaseBlock, MoveBlock, BlockRead, SaveText, SortBlock, UnindentBlock, Undo, UpcaseBlock, SwitchBlock, BlockWrite};
 use crate::widgets::editor::file_editor::{FileEditor, InfoLine};
 use navml::commands::CloseWindow;
 use navml::widgets::dialog::scroll_bar::ScrollBar;
@@ -283,9 +283,11 @@ EditWindow(Window):
                 text: "~U~ppercase"
                 MenuItem:
                     text: "~W~ord"
+                    command: UpWord
                     key: "Ctrl ["
                 MenuItem:
                     text: "~L~ine"
+                    command: UpString
                     key: "Ctrl+Shift ["
                 MenuItem:
                     text: "~B~lock"
@@ -296,9 +298,11 @@ EditWindow(Window):
                 text: "~L~owercase"
                 MenuItem:
                     text: "~W~ord"
+                    command: LowWord
                     key: "Ctrl ]"
                 MenuItem:
                     text: "~L~ine"
+                    command: LowString
                     key: "Ctrl+Shift ]"
                 MenuItem:
                     text: "~B~lock"
@@ -309,9 +313,11 @@ EditWindow(Window):
                 text: "~C~apitalize"
                 MenuItem:
                     text: "~W~ord"
+                    command: CapWord
                     key: "Ctrl \\"
                 MenuItem:
                     text: "~L~ine"
+                    command: CapString
                     key: "Ctrl+Shift \\"
                 MenuItem:
                     text: "~B~lock"

@@ -176,6 +176,21 @@ fn modifiers() {
     }
 }
 
+/// A kitty report says Shift on a Ctrl key (`CSI 91;6u`, `CSI 97;6u`), and
+/// the key keeps it, as Python's `_kitty_key` does; a legacy C0 byte has none.
+#[test]
+fn ctrl_shift_on_a_character_keeps_its_shift() {
+    assert_eq!(
+        name_of(KeyCode::Char('['), CONTROL.union(SHIFT)),
+        "ctrl+shift+["
+    );
+    assert_eq!(
+        name_of(KeyCode::Char('a'), CONTROL.union(SHIFT)),
+        "ctrl+shift+a"
+    );
+    assert_eq!(name_of(KeyCode::Char('a'), CONTROL), "ctrl+a");
+}
+
 #[test]
 fn unicode() {
     let chars: Vec<_> = ['ā', 'β', '☺']
