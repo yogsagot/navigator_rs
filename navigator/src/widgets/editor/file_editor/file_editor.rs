@@ -84,6 +84,13 @@ fn persistent_blocks() -> bool {
         .get_untracked()
 }
 
+/// DN's `EdOpt and (ebfPbl + ebfObl) = ebfObl`: *Overwrite blocks* on and
+/// *Persistent blocks* off, the one pair under which an edit takes the block.
+fn overwrites_blocks() -> bool {
+    let editor = &crate::settings::shared().editor;
+    editor.overwrite_blocks.get_untracked() && !persistent_blocks()
+}
+
 /// The Editor setup's *Line divisor*: what a text with no break yet types
 /// for Enter, and what ^K W joins a block's lines with.
 fn line_divisor() -> Ending {
@@ -1822,12 +1829,12 @@ impl FileEditor {
 
     /// ^Q D and ^Q T: the date or time, in DN's `Date (D-M-Y)` and `Time
     /// (H:M:S)` forms -- the attributes dialog's -- inserted at the cursor,
-    /// never typed over what is there even in overwrite; with *Persistent
-    /// blocks* off it replaces the block.  The clock is navml's
+    /// never typed over what is there even in overwrite, and the block left
+    /// alone, as `InsertDateTime` left it.  The clock is navml's
     /// [`datetime::today`] and [`datetime::now`], which a test pins.
     fn insert_now(&self, stamp: &str) {
         self.moved();
-        self.begin_replacing(None);
+        self.begin(None);
         let at = self.pad();
         let end = self.insert_at(at, &text(stamp));
         self.go(end);
@@ -1896,7 +1903,7 @@ impl FileEditor {
     pub fn read_block(&self, read: &[Code]) {
         let inserted = with_breaks(read, self.buffer.borrow().document.newline);
         self.moved();
-        self.begin_replacing(None);
+        self.begin(None);
         self.column_block.set(None);
         self.vertical_blocks.set(false);
         self.block_hidden.set(false);
@@ -2419,29 +2426,41 @@ impl FileEditor {
         self.buffer.borrow_mut().begin(cursor, merge);
     }
 
-    /// [`FileEditor::begin`] an edit that, with *Persistent blocks* off,
-    /// replaces the block.
+    /// [`FileEditor::begin`] what is typed or pasted: `InputChar`'s and
+    /// `PasteBlock`'s `DeleteBlock` under [`overwrites_blocks`], then
+    /// `BlockOff`.
     ///
-    /// The block goes in the same undo group as what replaces it, and starts
-    /// a group of its own rather than joining a run of typing before it.
-    fn begin_replacing(&self, merge: Option<Merge>) {
-        if persistent_blocks() || !untracked(|| self.has_block()) {
+    /// A block taken goes in the same undo group as what replaces it, and
+    /// starts a group of its own rather than joining a run of typing before
+    /// it.
+    fn begin_typed(&self, merge: Option<Merge>) {
+        if overwrites_blocks() && untracked(|| self.has_block()) {
+            self.moved();
             self.begin(merge);
+            self.take_block();
             return;
         }
-        self.moved();
+        self.block_off();
         self.begin(merge);
-        self.take_block();
     }
 
-    /// Backspace and Del with *Persistent blocks* off: the block, if any,
-    /// and nothing else.
-    fn deleting_block(&self) -> bool {
-        if persistent_blocks() || !untracked(|| self.has_block()) {
-            return false;
+    /// `BlockOff`: with *Persistent blocks* off the block goes; on, it stays.
+    fn block_off(&self) {
+        if !persistent_blocks() {
+            self.unmark();
         }
-        self.delete_block();
-        true
+    }
+
+    /// Del's `DeleteBlock` under [`overwrites_blocks`]: the block alone.
+    /// Otherwise the block goes ([`FileEditor::block_off`], with *Persistent
+    /// blocks* off) and Del deletes as ever.
+    fn deleting_block(&self) -> bool {
+        if overwrites_blocks() && untracked(|| self.has_block()) {
+            self.delete_block();
+            return true;
+        }
+        self.block_off();
+        false
     }
 
     fn end(&self) {
@@ -2480,7 +2499,7 @@ impl FileEditor {
     pub fn type_text(&self, typed: &[Code]) {
         let column = self.col.get_untracked();
         let pair = self.closing_pair(typed);
-        self.begin_replacing(Some(Merge::Type));
+        self.begin_typed(Some(Merge::Type));
         let at = self.pad();
         if self.overwrite.get_untracked() {
             let stop = self.current().len().min(at.index + typed.len());
@@ -2565,7 +2584,7 @@ impl FileEditor {
         }
         let newline = self.buffer.borrow().document.newline;
         let inserted = with_breaks(&text(pasted), newline);
-        self.begin_replacing(None);
+        self.begin_typed(None);
         let at = self.pad();
         let end = self.insert_at(at, &inserted);
         self.go(end);
@@ -2578,7 +2597,7 @@ impl FileEditor {
     /// text's end; a piece with nothing after it loses its padding.  The
     /// cursor stays at the top-left corner.
     fn insert_rectangle(&self, pieces: &[Text]) {
-        self.begin_replacing(None);
+        self.begin_typed(None);
         let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
         self.put_rectangle(pieces, line, col);
         self.go_column(line as i64, col as i64);
@@ -2646,7 +2665,8 @@ impl FileEditor {
             self.go_column(line as i64 + 1, 0);
             return;
         }
-        self.begin_replacing(None);
+        self.block_off();
+        self.begin(None);
         // Again: a block replaced has moved the cursor to where it began.
         let line = self.line.get_untracked();
         let (index, _) = self.index();
@@ -2779,7 +2799,7 @@ impl FileEditor {
             self.go_column(line, stop as i64);
             return;
         }
-        self.begin_replacing(Some(Merge::Type));
+        self.begin(Some(Merge::Type));
         // Again: a block replaced has moved the cursor to where it began.
         let col = self.col.get_untracked();
         let stop = (col / self.tab_size + 1) * self.tab_size;
@@ -2849,10 +2869,12 @@ impl FileEditor {
     /// `MakeBack`: the character before the cursor, or the line break.
     ///
     /// On a line's first character, under *Backspace indents*,
-    /// [`FileEditor::unindent`] instead; with *Persistent
-    /// blocks* off and a block marked, the block alone.
+    /// [`FileEditor::unindent`] instead.  The block is never taken: with
+    /// *Persistent blocks* off it only goes (`BlockOff; MakeBack`).
     fn delete_back(&self) {
-        if self.deleting_block() || self.unindent() {
+        // `cmDelBackChar: BlockOff; MakeBack`: Backspace never takes the block.
+        self.block_off();
+        if self.unindent() {
             return;
         }
         let (index, past) = self.index();
@@ -2884,7 +2906,8 @@ impl FileEditor {
 
     /// `MakeDel`: the character under the cursor, or join the next line.
     ///
-    /// With *Persistent blocks* off and a block marked, the block alone.
+    /// With *Overwrite blocks* on and *Persistent blocks* off, a marked block
+    /// alone.
     fn delete_char(&self) {
         if self.deleting_block() {
             return;

@@ -1745,9 +1745,26 @@ fn replacing() -> Vec<Action> {
     keys
 }
 
-#[test]
-fn without_persistent_blocks_typing_replaces_the_block() {
+/// *Persistent blocks* off and *Overwrite blocks* on: DN's `(ebfPbl +
+/// ebfObl) = ebfObl`, the one pair under which an edit takes the block.
+fn overwriting_blocks() {
     without_persistent_blocks();
+    crate::settings::shared().editor.overwrite_blocks.set(true);
+}
+
+#[test]
+fn without_persistent_blocks_typing_only_unmarks() {
+    without_persistent_blocks();
+    let mut keys = shifted_rights(5);
+    keys.extend(typed("X"));
+    let seen = marked(keys);
+    assert!(seen.text.starts_with(b"firstX line\r\n"));
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn with_overwrite_blocks_typing_replaces_the_block() {
+    overwriting_blocks();
     let seen = marked(replacing());
     assert!(seen.text.starts_with(b"X line\r\n"));
     assert_eq!(seen.block, None);
@@ -1755,8 +1772,18 @@ fn without_persistent_blocks_typing_replaces_the_block() {
 }
 
 #[test]
-fn without_persistent_blocks_one_undo_takes_the_replacement_back() {
-    without_persistent_blocks();
+fn overwrite_blocks_does_nothing_while_blocks_persist() {
+    crate::settings::shared().editor.overwrite_blocks.set(true);
+    let mut keys = shifted_rights(5);
+    keys.extend(typed("X"));
+    let seen = marked(keys);
+    assert!(seen.text.starts_with(b"firstX line\r\n"));
+    assert_eq!(seen.block_text, "first");
+}
+
+#[test]
+fn one_undo_takes_the_replacement_back() {
+    overwriting_blocks();
     let mut keys = replacing();
     keys.push(chord("backspace", false, false, true));
     // The replacement went as one, leaving the typing before the block alone.
@@ -1764,19 +1791,40 @@ fn without_persistent_blocks_one_undo_takes_the_replacement_back() {
 }
 
 #[test]
-fn without_persistent_blocks_del_and_backspace_take_the_block_alone() {
-    for key in ["delete", "backspace"] {
-        without_persistent_blocks();
-        let mut keys = vec![press("right")];
-        keys.extend(shifted_rights(4));
-        keys.push(press(key));
-        assert!(marked(keys).text.starts_with(b"f line\r\n"), "{key}");
-    }
+fn with_overwrite_blocks_del_takes_the_block() {
+    overwriting_blocks();
+    let mut keys = vec![press("right")];
+    keys.extend(shifted_rights(4));
+    keys.push(press("delete"));
+    assert!(marked(keys).text.starts_with(b"f line\r\n"));
 }
 
 #[test]
-fn without_persistent_blocks_a_paste_replaces_the_block() {
+fn backspace_never_takes_the_block_and_unmarks_without_persistence() {
+    overwriting_blocks();
+    let mut keys = vec![press("right")];
+    keys.extend(shifted_rights(4));
+    keys.push(press("backspace"));
+    // `BlockOff; MakeBack`: the block goes, one character before the cursor
+    // with it.
+    let seen = marked(keys);
+    assert!(seen.text.starts_with(b"firs line\r\n"));
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn without_overwrite_blocks_del_unmarks_and_deletes_a_character() {
     without_persistent_blocks();
+    let mut keys = shifted_rights(2);
+    keys.push(press("delete"));
+    let seen = marked(keys);
+    assert!(seen.text.starts_with(b"fist line\r\n"));
+    assert_eq!(seen.block, None);
+}
+
+#[test]
+fn with_overwrite_blocks_a_paste_replaces_the_block() {
+    overwriting_blocks();
     let paste = Action::from(Event::Paste(PasteEvent {
         text: "new".to_string(),
     }));
@@ -1787,22 +1835,51 @@ fn without_persistent_blocks_a_paste_replaces_the_block() {
 // Beyond Python's: mutations showed these uncaught.
 
 #[test]
-fn without_persistent_blocks_enter_and_tab_replace_the_block() {
-    without_persistent_blocks();
+fn enter_and_tab_never_take_the_block() {
+    overwriting_blocks();
     let mut keys = shifted_rights(5);
     keys.push(press("enter"));
-    assert!(marked(keys).text.starts_with(b"\r\n line\r\n"));
-    without_persistent_blocks();
+    // `BlockOff`, then the line split at the cursor (autoindent drops the
+    // blank the moved part began with).
+    let seen = marked(keys);
+    assert!(
+        seen.text.starts_with(b"first\r\nline\r\n"),
+        "{:?}",
+        seen.text
+    );
+    assert_eq!(seen.block, None);
+    overwriting_blocks();
     let mut keys = shifted_rights(5);
     keys.push(press("tab"));
-    // From where the block began: a whole stop of blanks.
-    assert!(marked(keys).text.starts_with(b"         line\r\n"));
+    // Blanks to the next stop, the block left as it was.
+    let seen = marked(keys);
+    assert!(seen.text.starts_with(b"first    line\r\n"));
+    assert_eq!(seen.block_text, "first");
 }
 
 #[test]
-fn without_persistent_blocks_a_replacement_is_not_part_of_the_typing_before() {
+fn with_overwrite_blocks_and_no_block_typing_is_one_run() {
+    overwriting_blocks();
+    let mut keys = typed("ab");
+    keys.push(chord("backspace", false, false, true));
+    // Nothing to take, so nothing ends the typing run: one undo takes both.
+    assert!(marked(keys).text.starts_with(b"first line\r\n"));
+}
+
+#[test]
+fn with_overwrite_blocks_and_no_block_del_deletes_a_character() {
+    overwriting_blocks();
+    assert!(
+        marked(vec![press("delete")])
+            .text
+            .starts_with(b"irst line\r\n")
+    );
+}
+
+#[test]
+fn a_replacement_is_not_part_of_the_typing_before() {
     // A double click marks without ending the typing run, as a key would.
-    without_persistent_blocks();
+    overwriting_blocks();
     let before = typed("ab");
     let (seen, _, _) = mouse_then(None, before, vec![(9, 0, Pointer::Double)], {
         let mut after = typed("X");
@@ -2588,14 +2665,14 @@ fn the_date_is_inserted_even_in_overwrite() {
 // Beyond Python's: mutations showed these uncaught.
 
 #[test]
-fn without_persistent_blocks_the_date_replaces_the_block() {
+fn the_date_never_takes_the_block() {
     pinned_clock(0, 0, 0);
-    without_persistent_blocks();
+    overwriting_blocks();
     let seen = text_editor(
         b"abcd\n",
         then(vec![shifted_times("right", 2), vec![ctrl("q")], typed("d")]),
     );
-    assert_eq!(seen.text, b"04-10-2026cd\n");
+    assert_eq!(seen.text, b"ab04-10-2026cd\n");
 }
 
 #[test]
@@ -2959,8 +3036,8 @@ fn ctrl_k_r_marks_nothing_for_an_empty_file() {
 }
 
 #[test]
-fn without_persistent_blocks_ctrl_k_r_replaces_the_block() {
-    without_persistent_blocks();
+fn ctrl_k_r_never_takes_the_block() {
+    overwriting_blocks();
     let (_directory, root) = files();
     std::fs::write(root.join("piece.txt"), b"XY").unwrap();
     let seen = marked_in(
@@ -2972,7 +3049,7 @@ fn without_persistent_blocks_ctrl_k_r_replaces_the_block() {
             named("piece.txt"),
         ]),
     );
-    assert_eq!(seen.text, b"XYcd\n");
+    assert_eq!(seen.text, b"abXYcd\n");
     assert_eq!(seen.block_text, "XY");
 }
 

@@ -2078,6 +2078,17 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   there already. One test beyond Python's (a mutation showed it uncaught): the default theme gives *Current line
   selected* *Selected*'s colours, so a sheet of the test's own tells a block on the current line apart. The pty
   driver's `highlight` mode presets both, moves, marks on the lit line and switches the line off from the menu.
+- Overwrite blocks (Python's `9c4626585`): Editor's **`overwrite_blocks`** is honoured, and the block is taken only
+  under DN's `(ebfPbl + ebfObl) = ebfObl` -- *Overwrite blocks* on and *Persistent blocks* off
+  (`file_editor::overwrites_blocks`). `begin_replacing` became **`begin_typed`** (typing, a paste and a rectangle
+  paste: the block taken in the same undo group under that pair, else `block_off`), **`block_off`** is DN's `BlockOff`
+  (with *Persistent blocks* off the block goes, on it stays), and `deleting_block` is Del's alone: the block under the
+  pair, else `block_off` and the usual Del. Backspace never takes the block (`BlockOff; MakeBack`), Enter only
+  `block_off`s, and Tab, ^Q D/^Q T and ^K R leave the block where it is. So *Persistent blocks* off alone no longer
+  replaces anything: the earlier step's tests of that became Python's new ones, and ours (Enter and Tab, the date,
+  ^K R) now say the block is never taken. Tests beyond Python's (mutations showed them uncaught): under the pair with
+  no block, typing stays one undo run and Del deletes a character. The pty driver's `nopersist` mode now only
+  unmarks; its `overblocks` mode presets the pair and replaces, deletes, backspaces, splits and tabs.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2089,7 +2100,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `4be40fc05` "highlight the cursor's line and column". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `9c4626585` "Overwrite blocks". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2103,7 +2114,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `9c4626585` "Overwrite blocks". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `d7c098f25` "Create backup files". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

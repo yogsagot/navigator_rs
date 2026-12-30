@@ -722,7 +722,7 @@ section! {
         highlight_column: bool = false, "A new editor highlights the cursor's column";
         persistent_blocks: bool = true,
             "The block stays when the cursor moves; off, typing replaces it";
-        overwrite_blocks: bool = false, "Typing overwrites a block", honoured = false;
+        overwrite_blocks: bool = false, "With persistent blocks off, typing, pasting and Del replace the block";
         lock_file: bool = false, "Lock the file being edited", honoured = false;
         left_margin: i32 = 0, "Left margin a new editor formats paragraphs to";
         right_margin: i32 = 78, "Right margin a new editor formats paragraphs to";
