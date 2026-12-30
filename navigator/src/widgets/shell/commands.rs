@@ -108,6 +108,9 @@ commands! {
     /// Spelled out, as Python's is, whose handler name `FMSetup` would turn
     /// into `on_f_m_setup`.
     FileManagerSetup => "File Manager Setup";
+    /// Options > File Manager > Information panel: DOS Navigator's
+    /// `cmDriveInfoSetup`.
+    DriveInfoSetup => "Information Panel";
     /// Options > File Manager > New Manager defaults: DOS Navigator's
     /// `cmFMDefaults`.
     FileManagerDefaults => "Panel Defaults";

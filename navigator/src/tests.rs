@@ -78,6 +78,8 @@ mod filecopy;
 /// Python's `tests/test_fileerase.py`.
 mod fileerase;
 mod find_file;
+/// Python's `tests/test_info_panel.py`.
+mod info_panel;
 /// Python's `tests/test_linedraw.py`.
 mod linedraw;
 /// Python's `tests/test_link_dialog.py`.
@@ -5268,7 +5270,15 @@ fn the_ctrl_row_greys_what_is_not_written_and_not_what_is() {
     assert!(!enabled.contains(&"Print".to_string()));
     assert_eq!(
         *enabled,
-        ["New Manager", "Close", "Calc", "Tree", "Preview", "Show"]
+        [
+            "New Manager",
+            "Close",
+            "Calc",
+            "Info",
+            "Tree",
+            "Preview",
+            "Show"
+        ]
     );
 }
 

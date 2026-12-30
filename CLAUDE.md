@@ -2322,6 +2322,36 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `<= 0` and `TAN`'s `cos == 0` (`checked` or nothing reaches them), and `step`'s guards (the window is never in its own
   tab order, and the focus is always inside it). The pty driver's `calc` mode types, evaluates, goes on, copies,
   shows *Error*, tabs, closes and drops the history.
+- Ctrl+L information panel (Python's `b5717216f`): **Ctrl+L is DN's `cmDiskInfo`** (`DiskInfo`, already in Manager's
+  `keys:` block, now handled by the `Manager` and named by Panel > *Info*, so the key bar's Ctrl row shows *Info*
+  enabled): `Manager::switch_view(tree, self.info)`, a third replacement beside the tree and the quick view. nav's
+  **`crate::diskinfo`** is the model (`TDiskInfo`/`ReadDiskInfo` read for POSIX): `DiskFacts`, `mount_of` (the longest
+  mount holding the directory, `\040` read as a blank), `label_of` (`/dev/disk/by-label`, only for a device under
+  `/dev/`), `meminfo` (digits only, as Python's `isdigit`: Rust's `parse` would take `+5`), the resident set from
+  `/proc/self/statm`, `disk_usage` (libc `statvfs`, Python's `shutil.disk_usage`), `info_file` (`DirInfo` else
+  `File_ID.DIZ`, any case, at most `INFO_LINES`, read as Python's text mode reads lines -- `\n`, `\r\n`, `\r`, an
+  undecodable byte U+FFFD), `gather(directory, &Sources)` (Python's keyword paths a `Sources` with a `Default`) and
+  `lines(directory, entries, facts, shows)` (`(text, centred)`, `~` runs highlighted, a NUL-led line the information
+  file's rule; the thousands from `viewer::group_digits`). Rust-only **`InfoPanel`** (`widgets/manager/info_panel/`:
+  `directory`, `entries`, `facts`, `title_margin`, parts `title` and `highlight`; the disk read on the one-worker
+  `nav-info` pool, a read for a directory no longer wanted dropped). Python's `show` is **`InfoHandle::show`**, a `Clone`
+  handle of the panel's cells (`InfoPanel::handle`), since the manager's `info_follows_panel` effect (registered in
+  `Manager::mounted`, over both panels' `path`, `items`, `reload_token` and `found`) cannot hold the tree; a *Find:*
+  listing is not described. Options > File Manager > *Information panel* is `DriveInfoSetup` ("Information Panel",
+  `widgets/shell/commands.rs`), which the `Shell` answers with the markup+Rust **`DriveInfoDialog(Dialog)`**
+  (`widgets/setup/drive_info_dialog/`, DN's `dlgDriveInfoSetup` less EMS and XMS) through `setup_dialog`, saving the
+  new **`[drive_info]`** section (`settings::DriveInfoData`, nine booleans, `OPTIONS` in the dialog's order;
+  `Settings::sections` is ten). The sheet's four `InfoPanel` rules (byte for byte Python's). Tests:
+  `navigator/src/tests/info_panel.rs` (Python's `test_info_panel.py`, the setup test included); beyond Python's
+  (mutations showed them uncaught): a short mount line, a trailing-slash mount, the last equal mount winning, a signed
+  meminfo number, every line ending, the hundred-line cut, a directory under the information file's name, a label
+  only under `/dev/`, the totals without facts, one file and one byte, a directory's size not counted, each volume box
+  alone, no blank line before the memory without one, the panel hidden at first, a re-read reading the disk again, a
+  listing left undescribed, and what reaches the screen (the highlight and the rule). Equivalent mutants left: the
+  stale-read guard (one worker answers in the order asked) and reading `reload_token` (Ctrl+R puts new rows in, so
+  `items` already re-runs the effect). The pty driver's `infopanel` mode (the memory and free-space lines off, since
+  they differ between the processes) shows the panel, tabs to it and back, follows into `alpha`, unticks *Directory
+  Title* in the dialog and shows it gone.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2333,7 +2363,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `6916c8f96` "Calculator". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `b5717216f` "Ctrl+L information panel". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2347,7 +2377,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `b5717216f` "Ctrl+L information panel". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `3c166ba18` "Read file list". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

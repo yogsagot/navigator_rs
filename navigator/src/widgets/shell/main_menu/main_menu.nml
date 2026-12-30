@@ -1,4 +1,4 @@
-use crate::widgets::shell::commands::{About, EditHistory, EditorDefaults, FileManagerDefaults, FileManagerSetup, InterfaceSetup, LocalMenuFileEdit, MenuFileEdit, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup, ViewHistory};
+use crate::widgets::shell::commands::{About, DriveInfoSetup, EditHistory, EditorDefaults, FileManagerDefaults, FileManagerSetup, InterfaceSetup, LocalMenuFileEdit, MenuFileEdit, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup, ViewHistory};
 use crate::widgets::manager::commands::{Calculator, ChangeAttributes, ChangeLeft, ChangeRight, Copy, Delete, DeleteSingle, Edit, EditNamed, FindFile, MakeDirectory, MakeLink, RenameMove, UserMenu, View, ViewAsHex, ViewAsText, HideInactive, HideLeft, HideRight, SwapPanels};
 use crate::commands::{AsciiTable, OpenSmartpad, Quit, ToggleConsole};
 use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
@@ -273,6 +273,7 @@ MainMenu(MenuBar):
                 command: FileManagerSetup
             MenuItem:
                 text: "~I~nformation panel..."
+                command: DriveInfoSetup
             MenuItem:
                 text: "New Manager ~d~efaults..."
                 command: FileManagerDefaults

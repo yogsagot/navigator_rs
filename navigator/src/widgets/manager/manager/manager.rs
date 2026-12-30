@@ -64,8 +64,8 @@ use crate::widgets::file_ops::overwrite_query::OverwriteQuery;
 use crate::widgets::file_ops::write_win::WriteWin;
 use crate::widgets::manager::bookmark_label_dialog::BookmarkLabelDialog;
 use crate::widgets::manager::commands::{
-    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, Edit, EditNamed, GoParent,
-    InvertSelection, MakeDirectory, MakeLink, PrintFile, QuickView, RenameMove, Rescan,
+    ChangeAttributes, ChangeDirectory, Copy, Delete, DeleteSingle, DiskInfo, Edit, EditNamed,
+    GoParent, InvertSelection, MakeDirectory, MakeLink, PrintFile, QuickView, RenameMove, Rescan,
     ScrollNames, SelectGroup, SortBy, SwitchPanel, ToggleHidden, ToggleMark, ToggleShowMode,
     ToggleTree, UnselectGroup, View, ViewAsHex, ViewAsText,
 };
@@ -77,6 +77,7 @@ use crate::widgets::manager::commands::{
 use crate::widgets::manager::fast_rename::FastRenameLine;
 use crate::widgets::manager::find_file_dialog::FindFileDialog;
 use crate::widgets::manager::find_progress::FindProgress;
+use crate::widgets::manager::info_panel::InfoPanel;
 use crate::widgets::manager::make_list_dialog::{MakeList as MakeListAnswer, MakeListDialog};
 use crate::widgets::manager::panel::panel::{SORT_MODES, error_text, make_entry};
 use crate::widgets::manager::panel::{DirEntry, Panel};
@@ -279,6 +280,7 @@ impl Manager {
         .named("Manager.passive_panel");
         tree.geometry(markup.directory_tree).visible.set(false);
         tree.geometry(markup.quick).visible.set(false);
+        tree.geometry(markup.info).visible.set(false);
         let cells = |panel: WidgetId| {
             let panel = tree.get::<Panel>(panel).expect("a Panel");
             (panel.path, panel.selected)
@@ -483,6 +485,9 @@ impl Manager {
             }
         } else if event.downcast_ref::<QuickView>().is_some() {
             self.toggle_quick_view(tree);
+        } else if event.downcast_ref::<DiskInfo>().is_some() {
+            // Ctrl+L: `cmDiskInfo`, `SwitchView(dtInfo)`.
+            self.switch_view(tree, self.info);
         } else if event.downcast_ref::<HideInactive>().is_some() {
             self.toggle_inactive_side(tree);
         } else if event.downcast_ref::<CountLength>().is_some() {
@@ -1138,6 +1143,43 @@ impl Manager {
             untracked(|| opener.show(shown.as_deref()));
         })
         .named("Manager.quick_view_follows_panel");
+    }
+
+    /// The information panel describes the active panel's directory, read
+    /// again whenever the panel is (`cmRereadInfo`): an effect.  A *Find:*
+    /// listing is not described.
+    fn info_follows_panel(&self, id: WidgetId, tree: &mut Tree) {
+        let (replacement, info, active, left) =
+            (self.replacement, self.info, self.active_panel, self.left);
+        let cells = |panel: WidgetId| {
+            let panel = tree.get::<Panel>(panel).expect("a Panel");
+            (panel.path, panel.items, panel.reload_token, panel.found)
+        };
+        let (left_cells, right_cells) = (cells(self.left), cells(self.right));
+        let handle = tree.get::<InfoPanel>(info).expect("an InfoPanel").handle();
+        tree.effect(id, move || {
+            if replacement.get() != Some(info) {
+                return;
+            }
+            let (path, items, reload_token, found) = if active.get() == left {
+                left_cells
+            } else {
+                right_cells
+            };
+            let directory = path.get();
+            let entries: Vec<DirEntry> = items.with(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get::<DirEntry>().cloned())
+                    .collect()
+            });
+            reload_token.get();
+            if found.with(Option::is_some) {
+                return;
+            }
+            untracked(|| handle.show(&directory, entries, true));
+        })
+        .named("Manager.info_follows_panel");
     }
 
     /// F3: `cmFileView`, the selected file in a viewer window on this
@@ -3166,6 +3208,7 @@ impl Widget for Manager {
         self.remember_panel(id, tree);
         self.follow_effects(id, tree);
         self.quick_view_follows_panel(id, tree);
+        self.info_follows_panel(id, tree);
     }
 
     fn unmounting(&mut self, id: WidgetId, tree: &mut Tree) {
@@ -3382,6 +3425,7 @@ impl Widget for Manager {
             EventType::of::<ChangeLeft>(),
             EventType::of::<ChangeRight>(),
             EventType::of::<QuickView>(),
+            EventType::of::<DiskInfo>(),
             EventType::of::<View>(),
             EventType::of::<ViewAsText>(),
             EventType::of::<ViewAsHex>(),

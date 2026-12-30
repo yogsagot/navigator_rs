@@ -1,0 +1,30 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::label::Label;
+
+#: Options > File Manager > Information panel: DOS Navigator's `dlgDriveInfoSetup`.
+#:
+#: Its boxes in its order, less *EMS* and *XMS Information*, which only
+#: meant something on DOS; *Conventional Memory* is the machine's.  Help is
+#: left out, having nothing to show yet.
+DriveInfoDialog(Dialog):
+    modal_width: 46
+    modal_height: 15
+    title: "Information Panel Setup"
+
+    Label:
+        id: items_caption
+        x: 2
+        y: 1
+        width: 20
+        height: 1
+        text: "Items to display"
+        link: Some(options)
+
+    CheckBoxes:
+        id: options
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 9
+        items: vec!["~D~irectory Title".to_string(), "~T~otals".to_string(), "Volume ~S~ize".to_string(), "Volume ~F~ree space".to_string(), "Volume ~L~abel".to_string(), "Total ~m~emory".to_string(), "M~e~mory for user".to_string(), "Memory for ~N~avigator".to_string(), "~I~nformation file".to_string()]

@@ -765,6 +765,7 @@ mod calculator;
 mod commands;
 mod dircompare;
 mod dirlength;
+mod diskinfo;
 mod editor;
 mod file_history;
 mod fileattr;

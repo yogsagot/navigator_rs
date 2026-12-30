@@ -851,6 +851,43 @@ impl PanelDefaultsData {
     pub const LEFT_PANEL: &[&str] = &["files", "info", "tree", "absent"];
 }
 
+section! {
+    /// `dlgDriveInfoSetup` / `DriveInfoData`: what Ctrl+L's information panel
+    /// shows.
+    ///
+    /// DN's eleven boxes less its *EMS* and *XMS Information*, which only
+    /// meant something on DOS; the memory three are read for POSIX
+    /// (`InfoPanel`).
+    pub struct DriveInfoData(
+        "drive_info",
+        "Options > File Manager > Information panel (DN's dlgDriveInfoSetup)"
+    ) {
+        directory_title: bool = true, "The directory's name";
+        totals: bool = true, "How many files it holds, and their bytes";
+        volume_size: bool = true, "The file system's size";
+        volume_free: bool = true, "Its free space";
+        volume_label: bool = true, "Its label, or its device and type";
+        total_memory: bool = true, "The machine's memory (DN's conventional memory)";
+        user_memory: bool = true, "Memory available to programs (DN's memory for user)";
+        navigator_memory: bool = true, "Memory Navigator takes";
+        information_file: bool = true, "The directory's DirInfo or File_ID.DIZ";
+    }
+}
+
+impl DriveInfoData {
+    pub const OPTIONS: &[&str] = &[
+        "directory_title",
+        "totals",
+        "volume_size",
+        "volume_free",
+        "volume_label",
+        "total_memory",
+        "user_memory",
+        "navigator_memory",
+        "information_file",
+    ];
+}
+
 /// `(section, keys)` an older `navigator.ini` may hold for DN options that
 /// only meant something on DOS.  [`Settings::load`] drops them rather than
 /// keeping them as extras, so the next save leaves them out of the file.
@@ -989,6 +1026,7 @@ pub struct Settings {
     pub viewer: ViewerDefaultsData,
     pub file_manager: FMSetupData,
     pub panel_defaults: PanelDefaultsData,
+    pub drive_info: DriveInfoData,
     /// `(section, [(key, text)])` the file held and no field claims, kept
     /// verbatim so a save does not lose them.
     extras: RefCell<Ini>,
@@ -1014,13 +1052,14 @@ impl Settings {
             viewer: ViewerDefaultsData::new(),
             file_manager: FMSetupData::new(),
             panel_defaults: PanelDefaultsData::new(),
+            drive_info: DriveInfoData::new(),
             extras: RefCell::new(Vec::new()),
             path: RefCell::new(None),
         }
     }
 
     /// Every section, in the order the file lists them.
-    pub fn sections(&self) -> [&dyn Section; 9] {
+    pub fn sections(&self) -> [&dyn Section; 10] {
         [
             &self.appearance,
             &self.system,
@@ -1031,6 +1070,7 @@ impl Settings {
             &self.viewer,
             &self.file_manager,
             &self.panel_defaults,
+            &self.drive_info,
         ]
     }
 

@@ -12,6 +12,7 @@ use crate::widgets::manager::commands::{InvertSelection, SelectGroup, UnselectGr
 use crate::widgets::tree::directory_tree::DirectoryTree;
 use crate::widgets::manager::panel::Panel;
 use crate::widgets::viewer::quick_viewer::QuickViewer;
+use crate::widgets::manager::info_panel::InfoPanel;
 use navml::widgets::layout::horizontal_layout::HorizontalLayout;
 use navml::widgets::menu::menu_item::MenuItem;
 use navml::widgets::menu::menu_line::MenuLine;
@@ -127,6 +128,10 @@ Manager(Window):
             id: quick
             title_margin: 5
 
+        #: The information panel Ctrl+L puts there instead (DN's `TDiskInfo`).
+        InfoPanel:
+            id: info
+
     #: DOS Navigator's *Panel* menu (`dlgMainMenu`), the file manager's own:
     #: on the main bar after *Utilities*, where DN had it, but only while this
     #: window is the active one -- every entry acts on its panels, and from a
@@ -181,6 +186,7 @@ Manager(Window):
             key: "Ctrl-T"
         MenuItem:
             text: "I~n~fo"
+            command: DiskInfo
             key: "Ctrl-L"
         MenuItem:
             text: "Quic~k~ view"

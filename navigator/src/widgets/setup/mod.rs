@@ -14,6 +14,7 @@
 //! it) is [`crate::widgets::dialog_widget!`].
 
 pub mod confirmations_dialog;
+pub mod drive_info_dialog;
 pub mod editor_defaults_dialog;
 pub mod fm_defaults_dialog;
 pub mod fm_setup_dialog;

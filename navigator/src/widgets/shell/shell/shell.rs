@@ -51,10 +51,10 @@ use crate::widgets::shell::char_table::char_table::glyph;
 use crate::widgets::shell::command_line::CommandLine;
 use crate::widgets::shell::command_line::command_line::HISTORY_ID;
 use crate::widgets::shell::commands::{
-    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, EditHistory, EditorDefaults,
-    ExecuteCommandLine, FileManagerDefaults, FileManagerSetup, InsertName, InsertPath,
-    InterfaceSetup, LocalMenuFileEdit, MenuFileEdit, NewManager, OpenTreeWindow, SetupConfirmation,
-    StartupSetup, SystemSetup, ToggleMarkBySpace, ViewHistory,
+    About, CommandLineEnd, CommandLineHome, CompleteCommandLine, DriveInfoSetup, EditHistory,
+    EditorDefaults, ExecuteCommandLine, FileManagerDefaults, FileManagerSetup, InsertName,
+    InsertPath, InterfaceSetup, LocalMenuFileEdit, MenuFileEdit, NewManager, OpenTreeWindow,
+    SetupConfirmation, StartupSetup, SystemSetup, ToggleMarkBySpace, ViewHistory,
 };
 use crate::widgets::shell::completion_list::{CompletionChosen, CompletionList, CompletionTyped};
 use crate::widgets::shell::console::Console;
@@ -1834,6 +1834,7 @@ impl Widget for Shell {
             EventType::of::<StartupSetup>(),
             EventType::of::<InterfaceSetup>(),
             EventType::of::<SetupConfirmation>(),
+            EventType::of::<DriveInfoSetup>(),
             EventType::of::<EditorDefaults>(),
             EventType::of::<FileManagerSetup>(),
             EventType::of::<FileManagerDefaults>(),
@@ -1993,6 +1994,8 @@ impl Widget for Shell {
             Some(EditorDefaultsDialog::insert)
         } else if event.is::<FileManagerSetup>() {
             Some(FMSetupDialog::insert)
+        } else if event.is::<DriveInfoSetup>() {
+            Some(crate::widgets::setup::drive_info_dialog::DriveInfoDialog::insert)
         } else if event.is::<FileManagerDefaults>() {
             Some(FMDefaultsDialog::insert)
         } else {

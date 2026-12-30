@@ -363,6 +363,7 @@ fn the_application_s_components_build() {
             "widgets/manager/panel_setup_dialog/panel_setup_dialog_nml.rs",
             "widgets/manager/select_dialog/select_dialog_nml.rs",
             "widgets/setup/confirmations_dialog/confirmations_dialog_nml.rs",
+            "widgets/setup/drive_info_dialog/drive_info_dialog_nml.rs",
             "widgets/setup/editor_defaults_dialog/editor_defaults_dialog_nml.rs",
             "widgets/setup/fm_defaults_dialog/fm_defaults_dialog_nml.rs",
             "widgets/setup/fm_setup_dialog/fm_setup_dialog_nml.rs",

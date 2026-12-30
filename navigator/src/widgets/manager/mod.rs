@@ -20,6 +20,7 @@ pub mod compare_dialog;
 pub mod fast_rename;
 pub mod find_file_dialog;
 pub mod find_progress;
+pub mod info_panel;
 pub mod make_list_dialog;
 #[allow(clippy::module_inception)]
 pub mod manager;
