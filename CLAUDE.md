@@ -2288,6 +2288,40 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   set (only a bind mount or another file system tells them apart), and the re-read when the search ends (a live
   listing is already in the panel's order). The pty driver's `findfile` mode finds, lays the line, Shift+Enters
   (framed by a bare Shift) and opens Select from Alt+L.
+- Calculator (Python's `6916c8f96`): **Ctrl+F6 is DN's calculator** (`CCALC.PAS`, `PAR.PAS`; `Calculator`, already
+  in Manager's `keys:` block and on Utilities, now handled by the `Shell`, so the key bar's Ctrl row shows *Calc*
+  enabled). nav's **`crate::calculator`** is the model: `Number` (`Int(i128)` or `Float(f64)`, Python's `int |
+  float`), `tokens` (Python's regular expression read by hand, its alternatives in order: `$hex`, the exponent form
+  with its look-ahead, `.digits`, a digit and letters), `number` (DN's `$FF`, `0FFh`, `0x1F`, `101b`, `0b101`,
+  `17o`, a leading `0` octal), a precedence-climbing parser building a `Node` tree evaluated afterwards, so `IF`
+  asks only the side it takes and an unknown function is refused only when called (Python's closures), Python's
+  precedence departure (`^` tightest, from the right), and the display forms `decimal` (a float's `Display` is
+  Python's `Decimal(repr(..))` with `"f"`), `radix` (64-bit two's complement, None past it), `exponent` (Python's
+  `.10E`, the exponent signed and two digits at least), `shown`, `COPY_AS`. Python's `math` raises where a float
+  would go on: `checked` refuses a NaN or an infinity made from finite operands, so `1/exp(1000)` is an error, not
+  0. **Known difference**: Python's whole numbers have no end; here one that would pass `i128` becomes a float, so
+  `2^200` shows the float's digits and a bitwise operator refuses it. Markup+Rust **`CalculatorWindow(Window)`**
+  (`widgets/shell/calculator_window/`, `dlgCalculator`, 49x15 at 10,5; `property rows: Vec<String>`, five
+  `StaticText` rows reading `root.rows[n]`; `keys:` Esc `Cancel`, Enter `Default`, Tab/Shift+Tab `SelectNext`/
+  `SelectPrevious`, which it handles: `evaluate` (the line becomes its value, selected, the text into history
+  `"calc"`, the keyboard back on the line), `copy_value`, `leave` (history, then `Window::request_close`), `step`
+  (Tab wrapping inside the window); the indicator is an effect registered in `mounted`). **Its Alt+letter walk is an
+  instance `KeyEvent` handler** set in `build`, as `Modal`'s is: the window is out of the tree while its own `on_key`
+  runs, so the click a button's shortcut raises would not reach `on_copy_button_click`; any other key the handler
+  hands to the window's `on_key` itself. Rust-only **`CalcLine`** (`calc_line.rs` in the same directory, an
+  `InputLine` embedded): `result_selected`, so after *Evaluate* a digit replaces the result and any other printable
+  character goes on from it. `Shell::open_calculator` brings the open one forward, else opens one placed as DN put it,
+  clamped to the desktop; the console is put away after (the opening's `on_desktop_opened` does it too) where Python
+  puts it away first. The sheet's four `CalculatorWindow` rules (byte for byte Python's). Tests:
+  `navigator/src/tests/calculator.rs` (Python's `test_calculator.py`, the clipboard read off the fake terminal);
+  beyond Python's (mutations showed them uncaught): the number forms and their refusals, each operator's edges and
+  every precedence level, `IF`'s laziness and names refused when read, each function, `0^5000`, errors a later step
+  would hide, the forms' edges (two's complement bounds, a large float's digits), the result's first key only, the
+  buttons, an overflowing *Copy As* form, Shift+Tab, bringing an open calculator forward, a small desktop, the history
+  button, Enter from another control. Equivalent mutants left: the zero-base and negative-base checks in `power`, `ln`'s
+  `<= 0` and `TAN`'s `cos == 0` (`checked` or nothing reaches them), and `step`'s guards (the window is never in its own
+  tab order, and the focus is always inside it). The pty driver's `calc` mode types, evaluates, goes on, copies,
+  shows *Error*, tabs, closes and drops the history.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2299,7 +2333,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `9d1a53d81` "Alt+L (Make list), Alt+F6 (Fast rename), Alt+F7 (Find file)". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `6916c8f96` "Calculator". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2313,7 +2347,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `6916c8f96` "Calculator". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `b5717216f` "Ctrl+L information panel". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

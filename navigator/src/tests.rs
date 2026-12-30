@@ -54,6 +54,8 @@ mod attr_dialog;
 mod background_reads;
 /// Python's `tests/test_bookmarks.py`.
 mod bookmarks;
+/// Python's `tests/test_calculator.py`.
+mod calculator;
 /// Python's `tests/test_compare_dirs.py`.
 mod compare_dirs;
 /// Python's `tests/test_copy_dialog.py`.
@@ -5266,7 +5268,7 @@ fn the_ctrl_row_greys_what_is_not_written_and_not_what_is() {
     assert!(!enabled.contains(&"Print".to_string()));
     assert_eq!(
         *enabled,
-        ["New Manager", "Close", "Tree", "Preview", "Show"]
+        ["New Manager", "Close", "Calc", "Tree", "Preview", "Show"]
     );
 }
 
@@ -5535,7 +5537,7 @@ fn a_bound_entry_shows_its_live_key_and_an_unbound_one_dos_navigators() {
                 &["File", "Exit"],               // unbound Quit::default(): the original's
                 &["Panel", "Re-read"],           // bound twice: the first binding
                 &["Window", "Zoom"],             // the desktop's table
-                &["Utilities", "Calculator"],    // bound, but nobody handles it
+                &["Utilities", "Calculator"],    // bound, and the screen handles it
             ]
             .iter()
             .map(|path| key_caption(tree, menu_entry(tree, shell.menu, path), behind))

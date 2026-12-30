@@ -1,7 +1,7 @@
 //! The screen around the windows: the root `Shell`, the console behind the
 //! desktop, the menu bar's `MainMenu` and `Clock`, the key bar, the command
 //! line with its completion drop-down, the exit question, the file
-//! histories' dialog, and *ASCII Chart* with its grid.
+//! histories' dialog, *ASCII Chart* with its grid, and the calculator window.
 //!
 //! A **group**, not a component: every member is its own component directory
 //! in here, and this file re-exports none of them.  Reach a member through its
@@ -15,6 +15,7 @@
 //! module, not a component, since a command paints nothing.
 
 pub mod ascii_chart;
+pub mod calculator_window;
 pub mod char_table;
 pub mod clock;
 pub mod command_line;

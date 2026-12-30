@@ -370,6 +370,7 @@ fn the_application_s_components_build() {
             "widgets/setup/startup_dialog/startup_dialog_nml.rs",
             "widgets/setup/system_setup_dialog/system_setup_dialog_nml.rs",
             "widgets/shell/ascii_chart/ascii_chart_nml.rs",
+            "widgets/shell/calculator_window/calculator_window_nml.rs",
             "widgets/shell/clock/clock_nml.rs",
             "widgets/shell/exit_dialog/exit_dialog_nml.rs",
             "widgets/shell/file_history_dialog/file_history_dialog_nml.rs",

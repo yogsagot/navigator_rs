@@ -33,7 +33,7 @@ use crate::settings::Changes;
 use crate::subshell::{CommandFinished, CompletionsReady, HistoryChosen, HistoryReady};
 use crate::widgets::about_dialog::AboutDialog;
 use crate::widgets::editor::edit_window::FileSaved;
-use crate::widgets::manager::commands::{HideLeft, HideRight};
+use crate::widgets::manager::commands::{Calculator, HideLeft, HideRight};
 use crate::widgets::manager::commands::{ToggleMark, UserMenu};
 use crate::widgets::manager::manager::Manager;
 use crate::widgets::manager::manager::manager::{RunExternal, Side};
@@ -1631,6 +1631,42 @@ impl Shell {
 
     /// Disk > Directory tree: a tree window, opened on the active panel's
     /// directory -- or the working directory, with the file manager closed.
+    /// Ctrl+F6, Utilities > *Calculator*: `InsertCalc` -- the one calculator
+    /// window, brought forward if it is open, else opened where DN put it.
+    /// Python puts the console away first; here the window's opening does
+    /// (`on_desktop_opened`), and bringing one forward puts it away after.
+    pub fn open_calculator(&self, tree: &mut Tree) {
+        use crate::widgets::shell::calculator_window::CalculatorWindow;
+        use crate::widgets::shell::calculator_window::calculator_window::{HEIGHT, WIDTH, X, Y};
+
+        let desktop = self.desktop;
+        let open = Desktop::windows(tree, desktop)
+            .into_iter()
+            .find(|&window| tree.get::<CalculatorWindow>(window).is_some());
+        if let Some(window) = open {
+            Desktop::with(tree, desktop, |on, tree| on.activate(desktop, tree, window));
+            self.hide_console(tree);
+            return;
+        }
+        let window = CalculatorWindow::insert(tree, Frame::default());
+        Desktop::with(tree, desktop, |on, tree| on.open(desktop, tree, window));
+        let geometry = tree.geometry(desktop);
+        let (desktop_width, desktop_height) = (
+            geometry.width.get_untracked(),
+            geometry.height.get_untracked(),
+        );
+        let (width, height) = (WIDTH.min(desktop_width), HEIGHT.min(desktop_height));
+        navml::widgets::window::Window::with(tree, window, |on, _| {
+            on.locate(
+                X.min((desktop_width - width).max(0)),
+                Y.min((desktop_height - height).max(0)),
+                width,
+                height,
+            );
+        });
+        self.hide_console(tree);
+    }
+
     pub fn open_tree_window(&self, tree: &mut Tree) {
         let (start, hidden) = match self.active_manager(tree) {
             Some(manager) => {
@@ -1791,6 +1827,7 @@ impl Widget for Shell {
             EventType::of::<About>(),
             EventType::of::<AsciiTable>(),
             EventType::of::<OpenSmartpad>(),
+            EventType::of::<Calculator>(),
             EventType::of::<ViewHistory>(),
             EventType::of::<EditHistory>(),
             EventType::of::<SystemSetup>(),
@@ -1991,6 +2028,10 @@ impl Widget for Shell {
                             .await;
                 });
             }
+            return handled(true);
+        }
+        if event.downcast_ref::<Calculator>().is_some() {
+            self.open_calculator(tree);
             return handled(true);
         }
         if event.downcast_ref::<OpenSmartpad>().is_some() {
