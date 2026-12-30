@@ -67,7 +67,7 @@ use crate::widgets::manager::commands::{
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{
-    CountLength, HideInactive, HideLeft, HideRight, SwapPanels,
+    CompareDir, CountLength, HideInactive, HideLeft, HideRight, SwapPanels,
 };
 use crate::widgets::manager::panel::panel::{SORT_MODES, error_text};
 use crate::widgets::manager::panel::{DirEntry, Panel};
@@ -479,6 +479,11 @@ impl Manager {
         } else if event.downcast_ref::<CountLength>().is_some() {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(count_length(waker, panel));
+            }
+        } else if event.downcast_ref::<CompareDir>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let other = self.passive_panel.get_untracked();
+                let _ = tree.spawn(compare_directories(waker, panel, other));
             }
         } else if event.downcast_ref::<SwapPanels>().is_some() {
             self.swap_panels(tree);
@@ -1442,6 +1447,86 @@ pub const MOVE_BOOKMARK_KEYS: [&str; 2] = ["ctrl+up", "ctrl+down"];
 
 /// The key that asks for the selected bookmark's label.
 pub const LABEL_BOOKMARK_KEY: &str = "f2";
+
+/// Panel > Compare directories: `CM_CompareDirs`, `panel` against `other`
+/// and back.
+///
+/// *Compare directories* asks what to compare and whether to select or
+/// unselect; then each panel's files are compared with the other's
+/// ([`crate::dircompare`]) and its tags set from what differs.  Reading the
+/// files' contents goes on a thread, under *Comparing files* if it takes a
+/// while (DN's `dlComparing`), and Esc there leaves the tags as they were;
+/// the rest is the listings alone.  A panel that has moved on to another
+/// directory by the time it is done is left alone.
+pub async fn compare_directories(waker: Waker, panel: WidgetId, other: WidgetId) {
+    use crate::dircompare::{CompareRequest, differing, tagged};
+    use crate::job::FileJob;
+    use crate::widgets::editor::loading::slow_delay;
+    use crate::widgets::file_ops::write_win::WriteWin;
+    use crate::widgets::manager::compare_dialog::CompareDialog;
+    let Ok(answer) =
+        Dialog::execute(&waker, |tree| CompareDialog::insert(tree, Frame::default())).await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<CompareRequest>().copied() else {
+        return;
+    };
+    let listings = waker
+        .ask(move |context| {
+            let read = |id: WidgetId| {
+                let found = context.tree.get::<Panel>(id)?;
+                Some((found.path.get_untracked(), found.entries()))
+            };
+            Some((read(panel)?, read(other)?))
+        })
+        .await
+        .flatten();
+    let Some(((here, mine), (there, theirs))) = listings else {
+        return;
+    };
+    let compare = {
+        let (here, there) = (here.clone(), there.clone());
+        move |job: Option<&FileJob>| {
+            let first = differing(&mine, &theirs, request, Some((&here, &there)), job)?;
+            let second = differing(&theirs, &mine, request, Some((&there, &here)), job)?;
+            Some((first, second))
+        }
+    };
+    let found = if request.contents {
+        let job = FileJob::new();
+        let (work_job, box_job) = (job.clone(), job.clone());
+        let before = crate::dircompare::hooks::before_compare();
+        run_with_progress(
+            &waker,
+            move || {
+                if let Some(before) = before {
+                    before();
+                }
+                compare(Some(&work_job))
+            },
+            || job.stop(),
+            move |tree| WriteWin::insert_for(tree, Frame::default(), "Comparing files", box_job),
+            slow_delay(),
+        )
+        .await
+    } else {
+        compare(None)
+    };
+    let Some((first, second)) = found else {
+        return;
+    };
+    waker.call(move |context| {
+        for (side, place, names) in [(panel, here, first), (other, there, second)] {
+            if let Some(found) = context.tree.get::<Panel>(side)
+                && found.path.get_untracked() == place
+            {
+                let marked = found.marked.get_untracked();
+                found.marked.set(tagged(&marked, &names, request));
+            }
+        }
+    });
+}
 
 /// Alt+G: `CountLen`, each directory's bytes into its size column.
 ///
@@ -2824,6 +2909,7 @@ impl Widget for Manager {
             EventType::of::<HideInactive>(),
             EventType::of::<SwapPanels>(),
             EventType::of::<CountLength>(),
+            EventType::of::<CompareDir>(),
         ]
     }
 

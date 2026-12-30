@@ -354,6 +354,7 @@ fn the_application_s_components_build() {
             "widgets/file_ops/overwrite_query/overwrite_query_nml.rs",
             "widgets/file_ops/write_win/write_win_nml.rs",
             "widgets/manager/bookmark_label_dialog/bookmark_label_dialog_nml.rs",
+            "widgets/manager/compare_dialog/compare_dialog_nml.rs",
             "widgets/manager/manager/manager_nml.rs",
             "widgets/manager/select_dialog/select_dialog_nml.rs",
             "widgets/setup/confirmations_dialog/confirmations_dialog_nml.rs",

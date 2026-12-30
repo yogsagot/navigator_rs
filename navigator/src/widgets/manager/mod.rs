@@ -15,6 +15,7 @@
 
 pub mod bookmark_label_dialog;
 pub mod commands;
+pub mod compare_dialog;
 #[allow(clippy::module_inception)]
 pub mod manager;
 pub mod panel;

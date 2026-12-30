@@ -57,6 +57,12 @@ pub const ASCII_CLOSE_ICON: &str = "[x]";
 /// A fixed, centred box that holds all input until it closes.
 pub struct Modal {
     pub markup: ModalMarkup,
+    /// Controls the Alt+letter walk asks after every other, in tree order;
+    /// none unless a derived modal says so.  `Dialog` puts its own buttons
+    /// here (Python's overridden `activate_shortcut`): Turbo Vision gave the
+    /// key to the control inserted first, and a resource inserted its
+    /// buttons last, so a caption sharing a letter with *Cancel* won it.
+    pub shortcuts_last: Vec<WidgetId>,
 }
 
 impl std::ops::Deref for Modal {
@@ -102,7 +108,10 @@ impl Modal {
         tree.set_handler::<KeyEvent, _>(id, move |tree, event| {
             Box::pin(Modal::shortcut_key(tree, id, event))
         });
-        Modal { markup }
+        Modal {
+            markup,
+            shortcuts_last: Vec::new(),
+        }
     }
 
     /// The modal's own key: Alt and one letter, and nothing else.
@@ -145,8 +154,25 @@ impl Modal {
     /// Give `letter` to the first control under modal `id` that answers to
     /// it.  Each is asked with an [`ActivateEvent`]; a widget that is not a
     /// control declines it, which is Python's `isinstance(child, Control)`.
+    ///
+    /// [`Modal::shortcuts_last`] are asked last.
     pub async fn activate_shortcut(tree: &mut Tree, id: WidgetId, letter: &str) -> bool {
-        for control in Modal::controls(tree, id) {
+        let last = tree
+            .find::<Modal>(id)
+            .map(|modal| modal.shortcuts_last.clone())
+            .unwrap_or_default();
+        let controls = Modal::controls(tree, id);
+        let mut ordered: Vec<WidgetId> = controls
+            .iter()
+            .copied()
+            .filter(|control| !last.contains(control))
+            .collect();
+        ordered.extend(
+            controls
+                .into_iter()
+                .filter(|control| last.contains(control)),
+        );
+        for control in ordered {
             let activate = ActivateEvent::shortcut(letter);
             let claimed = tree.deliver(control, &activate).await;
             if activate.was_answered() {

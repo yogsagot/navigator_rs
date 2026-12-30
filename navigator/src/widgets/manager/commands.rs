@@ -69,6 +69,12 @@ commands! {
     ///
     /// DOS Navigator's `cmCountLen`, Panel > Count directory length.
     CountLength => "";
+    /// Panel > Compare directories: tag what each panel has that the other
+    /// lacks or has older.
+    ///
+    /// DOS Navigator's `cmCompareDir`.  Its Ctrl+C is not bound: that key is
+    /// kept for copying to the clipboard.
+    CompareDir => "";
     /// Ctrl+U: the two sides change places.
     ///
     /// DOS Navigator's `cmSwapPanels`, Manager > Swap panels.

@@ -180,7 +180,10 @@ impl Dialog {
 
     pub fn build(tree: &mut Tree, id: WidgetId, geometry: Geometry) -> Dialog {
         let base = Modal::build(tree, id, geometry);
-        let markup = DialogMarkup::build(tree, id, base);
+        let mut markup = DialogMarkup::build(tree, id, base);
+        // The tree puts this dialog's buttons first, for `focus_order`'s
+        // reason; an Alt+letter asks them last.
+        markup.base.shortcuts_last = vec![markup.ok, markup.no, markup.cancel, markup.info];
         tree.set_handler::<Cancel, _>(id, move |tree, _| {
             Dialog::with(tree, id, |dialog, tree| dialog.request_close(id, tree));
             handled(true)

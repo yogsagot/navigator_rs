@@ -2156,6 +2156,28 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   left: the duplicate check on a tagged directory under the cursor (counted twice, the same bytes) and the name
   check before a row is replaced (every change of rows bumps the listing first). The pty driver's `dirlen` mode
   counts `alpha` and `..`, re-reads, and counts from the menu.
+- Compare directories dialog (Python's `a3089f733`): Panel > Compare directories is DN's `cmCompareDir` (nav's
+  `CompareDir`, untitled and unbound: Ctrl+C stays the clipboard's, so the menu entry shows no key). nav's
+  **`crate::dircompare`**: `CompareRequest` (size, time, attributes, contents, select; `Default` is size and time,
+  *Select*), `differing(mine, theirs, request, directories, job)` (directories never compared nor tagged; names
+  exact; time to the second, this one no newer; the permission bits alone; contents read by hand as
+  `filecmp.cmp(shallow=False)` -- sizes first, then chunks -- an unreadable file never the same; comparing contents
+  without the two directories panics, Python's `ValueError`; a stopped job None) and `tagged` (*Select* tags exactly
+  what differs, *Unselect* takes it out). Markup+Rust **`CompareDialog(Dialog)`** (`widgets/manager/compare_dialog/`,
+  OK answers `Answer::of(CompareRequest)` through `CompareDialog::request(options, mode)`).
+  `manager::compare_directories(waker, panel, other)` reads both listings after the dialog, compares on the loop,
+  or for contents on a thread under *Comparing files* (`WriteWin`, after `slow_delay`; Esc leaves the tags), and
+  sets each panel's tags only if it is still in the directory compared. **Python's overridden
+  `Dialog.activate_shortcut`** (its own buttons asked last, so *Compare ~c~ontents* beats *~C~ancel*) is navml's
+  **`Modal::shortcuts_last`**, an opt-in list `Modal::activate_shortcut` asks after every other control (in tree
+  order), which `Dialog::build` fills with its four buttons -- since a derived dialog's own `KeyEvent` handler calls
+  `Modal::shortcut_key` itself, the order has to live where the walk does. `dircompare::hooks::BEFORE_COMPARE` (run
+  on the worker before a contents comparison) is for tests. Tests: `navigator/src/tests/compare_dirs.rs` (Python's
+  `test_compare_dirs.py`); beyond Python's (mutations showed them uncaught): a file against a directory of its
+  name, a stopped comparison, the file-type bits ignored by *attributes*, a panel that moved on during the
+  comparison left alone. Equivalent mutants left: the size check before reading (the chunks tell them apart) and
+  `fill`'s loop (a regular file reads short only at its end). The pty driver's `compare` mode compares the fixture
+  with `alpha` by contents, then unselects, then presses Ctrl+C.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2167,7 +2189,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `b10564d53` "Counting directory length". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `a3089f733` "Compare directories dialog". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2181,7 +2203,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `a3089f733` "Compare directories dialog". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `71d868f6b` "User menu". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

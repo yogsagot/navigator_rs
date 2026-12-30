@@ -54,6 +54,8 @@ mod attr_dialog;
 mod background_reads;
 /// Python's `tests/test_bookmarks.py`.
 mod bookmarks;
+/// Python's `tests/test_compare_dirs.py`.
+mod compare_dirs;
 /// Python's `tests/test_copy_dialog.py`.
 mod copy_dialog;
 /// Python's `tests/test_delete_dialog.py`.

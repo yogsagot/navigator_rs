@@ -762,6 +762,7 @@ fn run(arguments: &[String], inside: bool) -> ExitCode {
 mod about;
 mod bookmarks;
 mod commands;
+mod dircompare;
 mod dirlength;
 mod editor;
 mod file_history;
