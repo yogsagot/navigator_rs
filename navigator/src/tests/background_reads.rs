@@ -6,8 +6,9 @@
 //! has a thread-local stand-in that runs on the worker first.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -542,4 +543,122 @@ fn the_file_dialog_shows_the_directory_it_was_taken_to_last() {
         *seen.lock().unwrap(),
         [(vec!["inner.txt".to_string()], root.join("alpha"))]
     );
+}
+
+#[test]
+fn a_waiting_probe_is_asked_once_however_often_the_tree_paints() {
+    let (_directory, root) = files();
+    let release = Release::default();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (held, count) = (release.clone(), asked.clone());
+    tree_hooks::BEFORE_PROBE.with(|hook| {
+        *hook.borrow_mut() = Some(Arc::new(move |path: &Path| {
+            if path.ends_with("alpha") {
+                count.fetch_add(1, Ordering::SeqCst);
+                held.wait();
+            }
+        }))
+    });
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut actions = vec![
+        ctrl_t(),
+        pause(),
+        Action::call(|context| {
+            let view = directory_tree(&context.tree);
+            let node = view.selected_node.get_untracked().unwrap();
+            view.cells().expand(&node);
+        }),
+    ];
+    // Painted frame after frame while the probe waits: each paint asks for
+    // the row's branch, as `branch_end` does (no terminal paints here).
+    actions.extend((0..6).map(|_| {
+        Action::call(|context| {
+            branch_end(&context.tree);
+        })
+    }));
+    actions.push(release.setter());
+    actions.push(until(|tree| alpha(tree).node.known_children().is_some()));
+    actions.push(record(&seen, |_| ()));
+    run_app(&mut app, actions).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_probe_that_cannot_read_the_directory_shows_no_branch() {
+    let (_directory, root) = files();
+    let alpha_path = root.join("alpha");
+    fs::create_dir(alpha_path.join("inner")).unwrap();
+    fs::set_permissions(&alpha_path, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let result = run_app(
+        &mut app,
+        vec![
+            ctrl_t(),
+            pause(),
+            Action::call(|context| {
+                let view = directory_tree(&context.tree);
+                let node = view.selected_node.get_untracked().unwrap();
+                view.cells().expand(&node);
+            }),
+            pause(),
+            // Painting the row asks the probe.
+            Action::call(|context| {
+                branch_end(&context.tree);
+            }),
+            until(|tree| alpha(tree).node.known_children().is_some()),
+            pause(),
+            record(&seen, |context| branch_end(&context.tree)),
+        ],
+    );
+    fs::set_permissions(&alpha_path, fs::Permissions::from_mode(0o755)).unwrap();
+    result.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(!seen[0].contains('['), "{:?}", seen[0]);
+}
+
+#[test]
+fn a_count_a_re_read_overtook_does_not_replace_the_new_one() {
+    let (_directory, root) = files();
+    let release = Release::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (held, counted) = (release.clone(), calls.clone());
+    tree_hooks::BEFORE_COUNT.with(|hook| {
+        *hook.borrow_mut() = Some(Arc::new(move |_: &Path| {
+            // Only the first count waits; the re-read's goes straight through.
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                held.wait();
+            }
+        }))
+    });
+    let mut app = navigator(&root);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (added, gone) = (root.join("added.txt"), root.join("added.txt"));
+    let mut actions = vec![ctrl_t(), pause()];
+    // Painted frame after frame while the first count waits: counted once.
+    for _ in 0..4 {
+        actions.push(Action::call(|context| context.tree.invalidate()));
+        actions.push(pause());
+    }
+    actions.extend([
+        Action::call(move |context| {
+            fs::write(&added, "+++").unwrap();
+            directory_tree(&context.tree).reload();
+        }),
+        until(|tree| selected_count(tree).is_some()),
+        record(&seen, |context| selected_count(&context.tree)),
+        // The first count, let go now, would see the directory as it is then.
+        Action::call(move |_| fs::remove_file(&gone).unwrap()),
+        release.setter(),
+        pause(),
+        pause(),
+        pause(),
+        record(&seen, |context| selected_count(&context.tree)),
+    ]);
+    run_app(&mut app, actions).unwrap();
+    // The re-read's count, with the added file, stays.
+    assert_eq!(*seen.lock().unwrap(), [Some((3, 11)), Some((3, 11))]);
+    // Once while it waited however often it painted, once for the re-read.
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

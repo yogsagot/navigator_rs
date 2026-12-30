@@ -288,6 +288,9 @@ pub struct HiddenSwitch {
     counts: Rc<RefCell<HashMap<PathBuf, (u64, u64)>>>,
     /// The paths being counted on a thread now.
     counting: Rc<RefCell<HashSet<PathBuf>>>,
+    /// Bumped by every re-read: a count started before one is stale when it
+    /// lands, even if the path is being counted again by then.
+    count_generation: Rc<Cell<u64>>,
 }
 
 impl HiddenSwitch {
@@ -309,6 +312,7 @@ impl HiddenSwitch {
         let here = self.selected_path.get_untracked();
         self.counts.borrow_mut().clear();
         self.counting.borrow_mut().clear();
+        self.count_generation.set(self.count_generation.get() + 1);
         self.cells.root.set(Some(directory_root(self.shown.get())));
         if let Some(here) = here {
             show_path(self.cells, &here);
@@ -365,6 +369,7 @@ impl DirectoryTree {
             shown: Rc::new(Cell::new(true)),
             counts: Rc::new(RefCell::new(HashMap::new())),
             counting: Rc::default(),
+            count_generation: Rc::default(),
         };
         DirectoryTree {
             view,
@@ -420,6 +425,10 @@ impl DirectoryTree {
         switch.counting.borrow_mut().insert(path.to_path_buf());
         let before = hooks::BEFORE_COUNT.with(|hook| hook.borrow().clone());
         let (counts, counting) = (switch.counts.clone(), switch.counting.clone());
+        let (generation, started) = (
+            switch.count_generation.clone(),
+            switch.count_generation.get(),
+        );
         let (work, done) = (path.to_path_buf(), path.to_path_buf());
         COUNTS.run(
             &repeats,
@@ -430,8 +439,10 @@ impl DirectoryTree {
                 count_files(&work)
             },
             move |count| {
-                // Unless a re-read cleared it meanwhile.
-                if counting.borrow_mut().remove(&done) {
+                // Unless a re-read came meanwhile: its own count, if one is
+                // running, is the one to keep.
+                if generation.get() == started {
+                    counting.borrow_mut().remove(&done);
                     counts.borrow_mut().insert(done, count);
                 }
             },

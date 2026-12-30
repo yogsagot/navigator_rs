@@ -671,7 +671,17 @@ fn alt_q_twice_during_a_slow_read_opens_one_pad() {
         vec![
             alt("q"),
             until(is_write_win),
-            alt("q"),
+            // A second Alt+Q cannot reach the shell past the box: the pad is
+            // asked for as the handler asks.
+            Action::call(|context| {
+                let desktop = desktop_of(&context.tree);
+                let waker = context.waker();
+                context
+                    .spawn(async move {
+                        let _ = crate::smartpad::open_smartpad(&waker, desktop).await;
+                    })
+                    .unwrap();
+            }),
             pause(),
             Action::call(move |_| release.set()),
             until(opened_and_settled),

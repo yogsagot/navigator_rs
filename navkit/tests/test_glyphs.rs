@@ -5,6 +5,7 @@ use navkit::glyphs::{
     DOS_SCROLLBAR, DOUBLE_BOX, DOUBLE_JOINS, GLYPHS_ASCII, GLYPHS_NERD, GLYPHS_UNICODE, ROUND_BOX,
     SINGLE_BOX, charset, joins, marks, scrollbar, tier_named,
 };
+use navkit::glyphs::{ASCII_SPINNER, BRAILLE_SPINNER, DOS_SPINNER, spinner};
 use navkit::screen::char_width;
 use navkit::widget::Geometry;
 use navkit::{Declarations, Frame};
@@ -168,6 +169,23 @@ fn the_marks_are_four_single_cells() {
     for chars in [DOS_MARKS, ASCII_MARKS] {
         assert!(chars.iter().all(|char| char_width(*char) == 1), "{chars:?}");
     }
+}
+
+/// A spinner degrades to ASCII below the Unicode tier whatever its name, and
+/// an unknown name is the default's.
+#[test]
+fn a_spinner_degrades_to_ascii_and_defaults_to_dos() {
+    assert_eq!(spinner("braille", GLYPHS_UNICODE), BRAILLE_SPINNER);
+    assert_eq!(spinner("dos", GLYPHS_NERD), DOS_SPINNER);
+    assert_eq!(spinner("nonsense", GLYPHS_UNICODE), DOS_SPINNER);
+    assert_eq!(spinner("braille", GLYPHS_ASCII), ASCII_SPINNER);
+    assert_eq!(spinner("dos", GLYPHS_ASCII), ASCII_SPINNER);
+    let frames = [DOS_SPINNER, BRAILLE_SPINNER, ASCII_SPINNER];
+    assert!(
+        frames
+            .iter()
+            .all(|frames| frames.chars().all(|c| char_width(c) == 1))
+    );
 }
 
 /// Up, down, left, right, track, thumb -- one cell each, in that order.

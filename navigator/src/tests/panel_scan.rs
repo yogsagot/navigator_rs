@@ -309,3 +309,29 @@ fn with_no_application_the_read_is_waited_for() {
     assert!(!panel.scanning.get_untracked());
     assert_eq!(names(panel), ["..", "deeper", "inside.txt"]);
 }
+
+#[test]
+fn a_re_read_before_a_slow_read_lands_keeps_where_the_cursor_was_going() {
+    // Backing out into a slow directory, then re-reading it before the read
+    // lands: the cursor still goes back to where it came from.
+    let (_directory, root) = tree();
+    let slow = SlowDir::new();
+    let mut app = navigator(&root.join("slow").join("deeper"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hold = slow.clone();
+    run_app(
+        &mut app,
+        vec![
+            Action::call(move |_| hold.clear()),
+            KeyEvent::new("enter").into(),
+            until(|tree| left(tree).scanning.get_untracked()),
+            Action::call(|context| left(&context.tree).reload()),
+            pause(),
+            slow.setter(),
+            until(|tree| !left(tree).scanning.get_untracked()),
+            record(&seen, |context| selected_name(left(&context.tree))),
+        ],
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some("deeper".to_string())]);
+}
