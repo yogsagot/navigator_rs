@@ -13,9 +13,14 @@
 //! Beside them, `commands`: the commands the group's widgets handle -- a
 //! module, not a component, since a command paints nothing.
 
+pub mod advanced_search_dialog;
 pub mod bookmark_label_dialog;
 pub mod commands;
 pub mod compare_dialog;
+pub mod fast_rename;
+pub mod find_file_dialog;
+pub mod find_progress;
+pub mod make_list_dialog;
 #[allow(clippy::module_inception)]
 pub mod manager;
 pub mod panel;

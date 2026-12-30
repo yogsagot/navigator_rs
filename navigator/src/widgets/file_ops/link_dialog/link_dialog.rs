@@ -122,7 +122,7 @@ impl LinkDialog {
             .select_all();
         let options = tree.find::<CheckBoxes>(options).expect("CheckBoxes").value;
         options.set(if SESSION.get() { RELATIVE } else { 0 });
-        let sources: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
+        let sources: Vec<PathBuf> = entries.iter().map(|entry| entry.path_in(here)).collect();
         let dialog = tree.get_mut::<LinkDialog>(id).expect("a LinkDialog");
         // The request, or a cancel for an empty line -- what Cancel says.
         dialog.markup.base.set_accept(move || {

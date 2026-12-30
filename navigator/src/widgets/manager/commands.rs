@@ -75,6 +75,10 @@ commands! {
     /// DOS Navigator's `cmCompareDir`.  Its Ctrl+C is not bound: that key is
     /// kept for copying to the clipboard.
     CompareDir => "";
+    /// Shift+Enter in a *Find:* listing: the other panel goes to the file.
+    /// DOS Navigator's `cmChangeInactive`, `cmFindGotoFile` sent to the
+    /// passive panel.
+    ChangeInactive => "";
     /// Ctrl+U: the two sides change places.
     ///
     /// DOS Navigator's `cmSwapPanels`, Manager > Swap panels.

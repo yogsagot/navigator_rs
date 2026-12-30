@@ -65,4 +65,4 @@ impl FMSetupDialog {
     }
 }
 
-crate::widgets::setup::setup_dialog!(FMSetupDialog, FMSetupDialogMarkup);
+crate::widgets::dialog_widget!(FMSetupDialog, FMSetupDialogMarkup);

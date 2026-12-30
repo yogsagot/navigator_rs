@@ -5,7 +5,7 @@
 //! do, which panel is active, and where the panels open.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -37,15 +37,19 @@ use crate::file_history::{open_editor, open_viewer};
 use crate::fileattr::{self, AttrJob, AttrRequest};
 use crate::filecopy::{self, CopyJob, CopyRequest, OverwriteAnswer, Question, Reply};
 use crate::fileerase::{self, EraseJob, EraseQuestion, EraseReply, EraseRequest};
+use crate::filefind::{self, FindJob, FindListing, FindRequest, Found};
 use crate::filelink::{self, LinkRequest};
 use crate::job::FileJob;
 use crate::job::Job;
+use crate::makelist::make_lines;
 use crate::models::bookmark::Bookmark;
 use crate::printing::Spooler;
 use crate::progress::{PROGRESS_DELAY, PROGRESS_TICK, close_box, run_with_progress};
 use crate::settings;
 use crate::subshell::shell_quote;
 use crate::widgets::editor::edit_file_dialog::EditFileDialog;
+use crate::widgets::editor::edit_window::FileSaved;
+use crate::widgets::editor::edit_window::edit_window::{ask, say};
 use crate::widgets::editor::loading::slow_delay;
 use crate::widgets::file_ops::attr_dialog::AttrDialog;
 use crate::widgets::file_ops::attr_dialog::attr_dialog::gatherer;
@@ -67,9 +71,14 @@ use crate::widgets::manager::commands::{
 };
 use crate::widgets::manager::commands::{ChangeDrive, ChangeLeft, ChangeRight};
 use crate::widgets::manager::commands::{
-    CompareDir, CountLength, HideInactive, HideLeft, HideRight, PanelSetup, SwapPanels,
+    ChangeInactive, CompareDir, CountLength, FastRename, FindFile, HideInactive, HideLeft,
+    HideRight, MakeList, PanelSetup, SwapPanels,
 };
-use crate::widgets::manager::panel::panel::{SORT_MODES, error_text};
+use crate::widgets::manager::fast_rename::FastRenameLine;
+use crate::widgets::manager::find_file_dialog::FindFileDialog;
+use crate::widgets::manager::find_progress::FindProgress;
+use crate::widgets::manager::make_list_dialog::{MakeList as MakeListAnswer, MakeListDialog};
+use crate::widgets::manager::panel::panel::{SORT_MODES, error_text, make_entry};
 use crate::widgets::manager::panel::{DirEntry, Panel};
 use crate::widgets::manager::select_dialog::SelectDialog;
 use crate::widgets::shell::command_line::CommandLine;
@@ -489,6 +498,20 @@ impl Manager {
             if let Some(waker) = tree.waker() {
                 let _ = tree.spawn(panel_setup(waker, panel));
             }
+        } else if event.downcast_ref::<FindFile>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(find_file(waker, panel));
+            }
+        } else if event.downcast_ref::<FastRename>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(fast_rename(waker, panel));
+            }
+        } else if event.downcast_ref::<MakeList>().is_some() {
+            if let Some(waker) = tree.waker() {
+                let _ = tree.spawn(make_list(waker, panel));
+            }
+        } else if event.downcast_ref::<ChangeInactive>().is_some() {
+            self.change_inactive(tree);
         } else if event.downcast_ref::<SwapPanels>().is_some() {
             self.swap_panels(tree);
         } else if event.downcast_ref::<View>().is_some() {
@@ -946,6 +969,29 @@ impl Manager {
 
     // -- bookmarks -----------------------------------------------------------
 
+    /// Shift+Enter in a *Find:* listing: `cmChangeInactive`, the passive
+    /// panel on the found file's directory, its cursor on the file -- shown,
+    /// if it was hidden or stood behind the tree or the quick view.
+    fn change_inactive(&self, tree: &mut Tree) {
+        let active = self.active_panel.get_untracked();
+        let Some(entry) = tree
+            .get::<Panel>(active)
+            .and_then(Panel::selected_entry)
+            .filter(|entry| entry.directory.is_some())
+        else {
+            return;
+        };
+        let side = if active == self.left {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        let other = self.bring_side(tree, side);
+        if let Some(other) = tree.get::<Panel>(other) {
+            other.go_to_entry(&entry);
+        }
+    }
+
     /// `side`'s panel, showing: Alt+F1 and Alt+F2 change a panel, so one
     /// hidden by Ctrl+F1/F2 comes back, and the tree or quick view standing
     /// in its place gives way, as DN's `_ChangeDrive` replaced a drive that
@@ -1088,7 +1134,7 @@ impl Manager {
             let directory = path.get();
             let shown = entry
                 .filter(|entry| !entry.is_dir)
-                .map(|entry| directory.join(entry.name));
+                .map(|entry| entry.path_in(&directory));
             untracked(|| opener.show(shown.as_deref()));
         })
         .named("Manager.quick_view_follows_panel");
@@ -1126,7 +1172,7 @@ impl Manager {
         if entry.is_dir {
             return;
         }
-        run_external_on(tree, id, variable, fallback, &directory.join(&entry.name));
+        run_external_on(tree, id, variable, fallback, &entry.path_in(&directory));
     }
 
     /// F4: `cmEditFile`, the selected file in an editor window on this
@@ -1585,16 +1631,19 @@ pub async fn count_length(waker: Waker, panel: WidgetId) {
             let here = found.path.get_untracked();
             let marked = found.marked.get_untracked();
             let entries = found.entries();
+            // `..` leads back out of a *Find:* listing; it has no length.
+            let finding = found.found.get_untracked().is_some();
             let mut rows: Vec<(usize, DirEntry)> = entries
                 .iter()
                 .cloned()
                 .enumerate()
-                .filter(|(_, entry)| entry.is_dir && marked.contains(&entry.name))
+                .filter(|(_, entry)| entry.is_dir && marked.contains(&entry.key()))
                 .collect();
             let cursor = found.cursor.get_untracked();
             if let Ok(at) = usize::try_from(cursor)
                 && let Some(entry) = entries.get(at)
                 && entry.is_dir
+                && !(finding && entry.name == "..")
                 && !rows.iter().any(|(index, _)| *index == at)
             {
                 rows.insert(0, (at, entry.clone()));
@@ -1615,7 +1664,7 @@ pub async fn count_length(waker: Waker, panel: WidgetId) {
             if entry.name == ".." {
                 here.clone()
             } else {
-                here.join(&entry.name)
+                entry.path_in(&here)
             }
         })
         .collect();
@@ -1672,6 +1721,391 @@ pub async fn count_length(waker: Waker, panel: WidgetId) {
         }
         found.items.set(items);
     });
+}
+
+// -- find, rename, list ------------------------------------------------------
+
+thread_local! {
+    /// The *Find:* listings searches are filling, by id.  A listing is an
+    /// `Rc`, which a closure sent to the loop cannot carry, so a search's
+    /// task names its listing by id and the loop keeps it here until the
+    /// search ends -- the thread's, as everything on the loop is.
+    static SEARCHES: RefCell<HashMap<usize, Found>> = RefCell::default();
+}
+
+/// Alt+F7: `FindFile`, what *Find File* asks for found into `panel`.
+///
+/// The search runs on a thread ([`filefind::search`]) under *Search* -- the
+/// directory it is in and the count -- whose Cancel asks DN's *Cancel
+/// search?*.  The panel becomes a *Find:* listing with the first file found
+/// and fills as the rest are (`cmInsertFile`); nothing found leaves it as
+/// it was and says *No files found*.
+pub async fn find_file(waker: Waker, panel: WidgetId) {
+    let Ok(answer) = Dialog::execute(&waker, |tree| {
+        FindFileDialog::insert(tree, Frame::default())
+    })
+    .await
+    else {
+        return;
+    };
+    let Some(request) = answer.get::<FindRequest>().cloned() else {
+        return;
+    };
+    let (title, drives) = (format!("Find: {}", request.mask), request.scope == "drives");
+    let started = waker
+        .ask(move |context| {
+            let found = context.tree.get::<Panel>(panel)?;
+            let start = found.path.get_untracked();
+            let listing = Found::new(FindListing {
+                title,
+                origin: start.clone(),
+                entries: Vec::new(),
+                live: true,
+                return_to: found.selected_entry().map(|entry| entry.name),
+            });
+            let id = listing.id();
+            SEARCHES.with(|searches| searches.borrow_mut().insert(id, listing));
+            // What a test says is mounted, read here where it was said.
+            let stand_in = bookmarks::hooks::MOUNTED.with(|mounted| mounted.borrow().clone());
+            Some((start, found.show_hidden.get_untracked(), id, stand_in))
+        })
+        .await
+        .flatten();
+    let Some((start, hidden, listing, stand_in)) = started else {
+        return;
+    };
+    let job = FindJob::new();
+    let _stop = StopOnDrop((*job).clone());
+    let (finished, work) = oneshot::channel();
+    let (worker_job, worker_start) = (job.clone(), start.clone());
+    let before = filefind::hooks::before_search();
+    std::thread::spawn(move || {
+        if let Some(before) = before {
+            before();
+        }
+        let mounts = if drives {
+            stand_in.unwrap_or_else(bookmarks::mounted_places_here)
+        } else {
+            Vec::new()
+        };
+        let found = filefind::search(
+            &request,
+            &worker_start,
+            |directory, item| make_entry(item, Some(directory.to_path_buf())),
+            &worker_job,
+            hidden,
+            &mounts,
+        );
+        let _ = finished.send(found);
+    });
+    let (box_job, tick_job, tick_waker, tick_start) =
+        (job.clone(), job.clone(), waker.clone(), start.clone());
+    watch_job(
+        &waker,
+        work,
+        &job,
+        move |tree| FindProgress::insert_for(tree, Frame::default(), box_job.clone()),
+        async |_question| {},
+        "Cancel search?",
+        move || {
+            let (job, start) = (tick_job.clone(), tick_start.clone());
+            tick_waker.call(move |context| {
+                refresh_found(&context.tree, panel, listing, &job, &start);
+            });
+        },
+    )
+    .await;
+    let ended = waker
+        .ask(move |context| {
+            let tree = &mut context.tree;
+            refresh_found(tree, panel, listing, &job, &start);
+            let found = SEARCHES.with(|searches| searches.borrow_mut().remove(&listing))?;
+            found.0.borrow_mut().live = false;
+            let empty = found.0.borrow().entries.is_empty();
+            let shown = tree.get::<Panel>(panel)?;
+            if !empty && shown.found.get_untracked().as_ref() == Some(&found) {
+                shown.reload();
+                tree.focus(panel);
+            }
+            Some(empty)
+        })
+        .await
+        .flatten();
+    if ended == Some(true) {
+        say(&waker, "No files found".to_string()).await;
+    }
+}
+
+/// What the search has found, into its listing and onto `panel` while the
+/// panel is still where the search began: the listing shown the first time,
+/// re-read after.
+fn refresh_found(tree: &Tree, panel: WidgetId, listing: usize, job: &FindJob, start: &Path) {
+    let Some(found) = SEARCHES.with(|searches| searches.borrow().get(&listing).cloned()) else {
+        return;
+    };
+    let Some(shown) = tree.get::<Panel>(panel) else {
+        return;
+    };
+    if job.found_count() == found.0.borrow().entries.len() || shown.path.get_untracked() != start {
+        return;
+    }
+    found.0.borrow_mut().entries = job.found();
+    if shown.found.get_untracked().as_ref() == Some(&found) {
+        shown.reload();
+    } else {
+        shown.show_found(found);
+    }
+}
+
+/// Alt+F6: `cmFastRename` -> `CM_RenameSingle`, the name edited in place.
+///
+/// [`FastRenameLine`] over the name at the cursor -- never `..` -- and the
+/// file renamed when it ends with another name; a name already taken is
+/// refused, as DOS's rename refused it where POSIX's would replace it.  The
+/// cursor stays on the file under its new name, a tag goes with it, and Up
+/// or Down ending the line is then the panel's (`PutEvent`).
+pub async fn fast_rename(waker: Waker, panel: WidgetId) {
+    let wanted = waker
+        .ask(move |context| {
+            let tree = &context.tree;
+            let found = tree.get::<Panel>(panel)?;
+            let entry = found.selected_entry().filter(|entry| entry.name != "..")?;
+            let (x, y, width) = found.name_cell()?;
+            let (ox, oy) = tree.offset(panel);
+            let frame = tree.frame(panel);
+            let here = entry
+                .directory
+                .clone()
+                .unwrap_or_else(|| found.path.get_untracked());
+            Some((entry, here, ox + frame.x + x, oy + frame.y + y, width))
+        })
+        .await
+        .flatten();
+    let Some((entry, here, x, y, width)) = wanted else {
+        return;
+    };
+    let old = entry.name.clone();
+    let line_name = old.clone();
+    let Ok((new, key)) = FastRenameLine::execute(&waker, move |tree| {
+        FastRenameLine::insert_over(tree, &line_name, x, y, width)
+    })
+    .await
+    else {
+        return;
+    };
+    if let Some(new) = new.filter(|new| !new.is_empty() && *new != old) {
+        let (source, target) = (here.join(&old), here.join(&new));
+        let (sender, renamed) = oneshot::channel();
+        let (from, to) = (source.clone(), target.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(rename_unless_taken(&from, &to));
+        });
+        match renamed
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("stopped")))
+        {
+            Err(error) => {
+                let reason = error_text(&error);
+                say(
+                    &waker,
+                    format!("Could not rename {old}\nto {new}: {reason}"),
+                )
+                .await;
+            }
+            Ok(()) => {
+                let old_key = entry.key();
+                let renamed = DirEntry {
+                    name: new.clone(),
+                    ..entry
+                };
+                let new_key = renamed.key();
+                waker.call(move |context| {
+                    let tree = &mut context.tree;
+                    let Some(found) = tree.get::<Panel>(panel) else {
+                        return;
+                    };
+                    if let Some(listing) = found.found.get_untracked() {
+                        // The listing knows its files by name: tell it the new one.
+                        for item in &mut listing.0.borrow_mut().entries {
+                            if item.key() == old_key {
+                                item.name = new.clone();
+                            }
+                        }
+                    }
+                    let mut marked = found.marked.get_untracked();
+                    if marked.remove(&old_key) {
+                        marked.insert(new_key.clone());
+                        found.marked.set(marked);
+                    }
+                    found.reload_at(Some(new_key));
+                    tree.emit_soon(panel, FileSaved { path: target });
+                });
+            }
+        }
+    }
+    if let Some(key) = key {
+        waker.post(navkit::Event::Key(key));
+    }
+}
+
+/// Rename `source` to `target`, refusing a `target` that is another file
+/// already there: POSIX's `rename` would replace it.
+pub(crate) fn rename_unless_taken(source: &Path, target: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(target).is_ok() && !same_file(source, target) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "a file of that name is already there",
+        ));
+    }
+    std::fs::rename(source, target)
+}
+
+/// Whether two paths name one file (`os.path.samefile`): a case-only
+/// rename on a file system that folds case, say.
+fn same_file(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(one), std::fs::metadata(other)) {
+        (Ok(one), Ok(other)) => one.dev() == other.dev() && one.ino() == other.ino(),
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// *Make List File*'s boxes as last left, for the session (DN kept
+    /// `MakeListFileOptions` in its configuration): Python's class
+    /// attribute, the thread's.
+    static MAKE_LIST_OPTIONS: Cell<i64> = const { Cell::new(0) };
+}
+
+/// Alt+L: `CM_MakeList` -> `MakeListFile`, the tagged files in a list file.
+///
+/// Nothing tagged, *Select* comes first, and nothing tagged after it is
+/// nothing to do.  Then *Make List File*; a file already there is asked
+/// about -- *Yes* replaces it, *Append* adds to it -- and what is written
+/// is untagged, file by file as DN's `cmCopyUnselect` did, and every panel
+/// showing the list's directory re-reads (`RereadDirectory`).  The relative
+/// name is the active panel's directory's, DN's current one.
+pub async fn make_list(waker: Waker, panel: WidgetId) {
+    let state = waker
+        .ask(move |context| {
+            let found = context.tree.get::<Panel>(panel)?;
+            Some((
+                found.items.with(Vec::is_empty),
+                found.marked_entries().is_empty(),
+            ))
+        })
+        .await
+        .flatten();
+    let Some((false, untagged)) = state else {
+        return;
+    };
+    if untagged {
+        let Ok(answer) = Dialog::execute(&waker, |tree| {
+            SelectDialog::insert_with(tree, Frame::default(), true, false)
+        })
+        .await
+        else {
+            return;
+        };
+        let Some((mask, except_mask)) = answer.get::<(String, bool)>().cloned() else {
+            return;
+        };
+        let selected = waker
+            .ask(move |context| {
+                let found = context.tree.get::<Panel>(panel)?;
+                found.select_group(&mask, true, except_mask);
+                Some(())
+            })
+            .await
+            .flatten();
+        if selected.is_none() {
+            return;
+        }
+    }
+    let marked = waker
+        .ask(move |context| {
+            let found = context.tree.get::<Panel>(panel)?;
+            Some((found.marked_entries(), found.path.get_untracked()))
+        })
+        .await
+        .flatten();
+    let Some((entries, here)) = marked.filter(|(entries, _)| !entries.is_empty()) else {
+        return;
+    };
+    let options = MAKE_LIST_OPTIONS.with(Cell::get);
+    let Ok(answer) = Dialog::execute(&waker, move |tree| {
+        MakeListDialog::insert_with(tree, Frame::default(), options)
+    })
+    .await
+    else {
+        return;
+    };
+    let Some((name, action, options)) = answer.get::<MakeListAnswer>().cloned() else {
+        return;
+    };
+    MAKE_LIST_OPTIONS.with(|kept| kept.set(options));
+    let target = std::path::absolute(here.join(filecopy::expand_user(&name)))
+        .unwrap_or_else(|_| here.join(&name));
+    let mut appending = false;
+    if target.exists() {
+        let file = target
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let prompt = format!("File {file}\nalready exists.\nOK to overwrite it?");
+        let reply = ask(&waker, "Warning", prompt, "yes-no-cancel", Some("A~p~pend")).await;
+        let Some(&replace) = reply.get::<bool>() else {
+            return;
+        };
+        appending = !replace;
+    }
+    let files: Vec<PathBuf> = entries.iter().map(|entry| entry.path_in(&here)).collect();
+    let list_dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
+    let lines = make_lines(&files, &action, &list_dir, options);
+    let (sender, written) = oneshot::channel();
+    let path = target.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(write_list(&path, &lines, appending));
+    });
+    if let Err(error) = written
+        .await
+        .unwrap_or_else(|_| Err(std::io::Error::other("stopped")))
+    {
+        let reason = error_text(&error);
+        say(
+            &waker,
+            format!("Cannot open {}: {reason}", target.display()),
+        )
+        .await;
+        return;
+    }
+    waker.call(move |context| {
+        if let Some(found) = context.tree.get::<Panel>(panel) {
+            found.untag(&entries);
+        }
+        context.tree.emit_soon(panel, FileSaved { path: target });
+    });
+}
+
+/// `lines` into `path`, each with a line feed, its directory made first;
+/// added to its end if `appending`.
+fn write_list(path: &Path, lines: &[String], appending: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(appending)
+        .truncate(!appending)
+        .open(path)?;
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    file.write_all(text.as_bytes())
 }
 
 /// `dlSortName` .. `dlSortUnsorted`, in [`SORT_MODES`]' order -- DN's menu
@@ -2141,19 +2575,11 @@ pub async fn copy_files(waker: Waker, copy: CopyFiles) {
 /// After a copy, a move or a delete: untag in `panel` what was `done` in
 /// full, and let both panels look again.  What was kept keeps its tag.
 fn forget_done(waker: &Waker, panel: WidgetId, other: WidgetId, done: &[PathBuf]) {
-    let names: HashSet<String> = done
-        .iter()
-        .filter_map(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect();
+    let done = done.to_vec();
     waker.call(move |context| {
         let tree = &context.tree;
         if let Some(found) = tree.get::<Panel>(panel) {
-            if !names.is_empty() {
-                let mut marked = found.marked.get();
-                marked.retain(|name| !names.contains(name));
-                found.marked.set(marked);
-            }
+            found.untag_paths(&done);
             found.reload();
         }
         if let Some(found) = tree.get::<Panel>(other) {
@@ -2223,23 +2649,33 @@ async fn watch_copy(
         job,
         move |tree| CopyProgress::insert_for(tree, Frame::default(), is_move, box_job.clone()),
         async |question| answer_copy_question(waker, question).await,
+        ABORT_OPERATION,
+        || {},
     )
     .await
 }
+
+/// What the box's closing asks before a worker stops: `dlQueryAbort`.
+const ABORT_OPERATION: &str = "Abort operation?";
 
 /// A worker's progress box, its one button, and its questions, until
 /// `work` ends; answer what `work` did.
 ///
 /// The box is `make_box`'s, put up once the work has taken
-/// `PROGRESS_DELAY`; it reads the job itself.  Each question the worker puts
-/// goes to `answer`, one at a time.  The box closing -- its button, or Esc
-/// -- holds the worker and asks `dlQueryAbort` before anything stops.
+/// `PROGRESS_DELAY`; it reads the job itself.  `tick` runs every
+/// `PROGRESS_TICK` while the work goes on, for what else follows it -- a
+/// *Find:* listing filling -- where Python's `refresh` copies the job into
+/// the box.  Each question the worker puts goes to `answer`, one at a time.
+/// The box closing -- its button, or Esc -- holds the worker and asks
+/// `abort` before anything stops.
 async fn watch_job<Q, R, T: Default>(
     waker: &Waker,
     mut work: oneshot::Receiver<T>,
     job: &Job<Q, R>,
     make_box: impl Fn(&mut Tree) -> WidgetId + Clone + Send + 'static,
     answer: impl AsyncFn(&Q) -> R,
+    abort: &str,
+    tick: impl Fn(),
 ) -> T {
     let started = Instant::now();
     let mut shown: Option<ProgressBox> = None;
@@ -2270,13 +2706,13 @@ async fn watch_job<Q, R, T: Default>(
                 // *Stop*, or Esc: `dlQueryAbort` before anything stops.
                 shown = None;
                 job.pause();
-                if ask_yes_no(waker, "Abort operation?".to_string(), "Confirm").await {
+                if ask_yes_no(waker, abort.to_string(), "Confirm").await {
                     job.stop();
                 }
                 job.resume();
                 continue;
             }
-            Woke::Tick => {}
+            Woke::Tick => tick(),
         }
         if let Some(pending) = job.take_question() {
             let reply = answer(&pending.question).await;
@@ -2415,7 +2851,7 @@ pub async fn delete_files(waker: Waker, delete: DeleteFiles) {
         request
     } else {
         EraseRequest {
-            sources: entries.iter().map(|entry| here.join(&entry.name)).collect(),
+            sources: entries.iter().map(|entry| entry.path_in(&here)).collect(),
             recursive: false,
         }
     };
@@ -2433,6 +2869,8 @@ pub async fn delete_files(waker: Waker, delete: DeleteFiles) {
         &job,
         move |tree| DeleteProgress::insert_for(tree, Frame::default(), box_job.clone()),
         async |question| answer_erase_question(&waker, question).await,
+        ABORT_OPERATION,
+        || {},
     )
     .await;
     forget_done(&waker, panel, other, &done);
@@ -2496,7 +2934,7 @@ pub async fn change_attributes(waker: Waker, change: DeleteFiles) {
     // entry, and user and group lists a directory server may be slow with.
     let looking = FileJob::new();
     let box_job = looking.clone();
-    let paths = entries.iter().map(|entry| here.join(&entry.name)).collect();
+    let paths = entries.iter().map(|entry| entry.path_in(&here)).collect();
     let facts = run_with_progress(
         &waker,
         gatherer(paths),
@@ -2552,6 +2990,8 @@ pub async fn change_attributes(waker: Waker, change: DeleteFiles) {
             };
             answer_erase_question(&waker, &failure).await == EraseReply::Yes
         },
+        ABORT_OPERATION,
+        || {},
     )
     .await;
     forget_done(&waker, panel, other, &done);
@@ -2567,10 +3007,10 @@ pub async fn change_attributes(waker: Waker, change: DeleteFiles) {
 /// spooler ([`crate::printing`]) stands for DN's print manager; one that
 /// refuses stops the run and says why.
 pub async fn print_files(waker: Waker, panel: WidgetId, entries: Vec<DirEntry>, here: PathBuf) {
-    let files: Vec<String> = entries
+    let files: Vec<DirEntry> = entries
         .iter()
         .filter(|entry| !entry.is_dir)
-        .map(|entry| entry.name.clone())
+        .cloned()
         .collect();
     if files.is_empty() {
         return;
@@ -2584,8 +3024,9 @@ pub async fn print_files(waker: Waker, panel: WidgetId, entries: Vec<DirEntry>, 
         return;
     }
     let spooler = Spooler::new();
-    for name in files {
-        let path = here.join(&name);
+    for entry in files {
+        let path = entry.path_in(&here);
+        let name = entry.name.clone();
         let problem = spooler
             .run_off_loop(move |spooler| spooler.spool_file(&path))
             .await
@@ -2606,9 +3047,7 @@ pub async fn print_files(waker: Waker, panel: WidgetId, entries: Vec<DirEntry>, 
         // `cmCopyUnselect`: what has gone to the printer is untagged.
         waker.call(move |context| {
             if let Some(found) = context.tree.get::<Panel>(panel) {
-                let mut marked = found.marked.get_untracked();
-                marked.remove(&name);
-                found.marked.set(marked);
+                found.untag(&[entry]);
             }
         });
     }
@@ -2654,11 +3093,7 @@ pub async fn make_links(waker: Waker, copy: CopyFiles) {
     waker.call(move |context| {
         let tree = &context.tree;
         if let Some(found) = tree.get::<Panel>(panel) {
-            if !linked.is_empty() {
-                let mut marked = found.marked.get();
-                marked.retain(|name| !linked.contains(name));
-                found.marked.set(marked);
-            }
+            found.untag_paths(&linked);
             found.reload();
         }
         if let Some(found) = tree.get::<Panel>(other) {
@@ -2669,12 +3104,8 @@ pub async fn make_links(waker: Waker, copy: CopyFiles) {
 
 /// Make the links `request` asks for; answer the names of the sources
 /// linked.
-async fn link_each(
-    waker: &Waker,
-    request: &LinkRequest,
-    here: &std::path::Path,
-) -> HashSet<String> {
-    let mut linked = HashSet::new();
+async fn link_each(waker: &Waker, request: &LinkRequest, here: &std::path::Path) -> Vec<PathBuf> {
+    let mut linked = Vec::new();
     let destination = filecopy::resolve_target(&request.target, &request.sources, here);
     if destination.create {
         let prompt = format!(
@@ -2703,9 +3134,7 @@ async fn link_each(
             }
             continue;
         }
-        if let Some(name) = source.file_name() {
-            linked.insert(name.to_string_lossy().into_owned());
-        }
+        linked.push(source.clone());
     }
     linked
 }
@@ -2858,6 +3287,27 @@ impl Widget for Manager {
                 || tree.geometry(self.quick).focus_within.get())
                 && !Manager::selection(tree, self.active_panel.get()).is_empty();
         }
+        let finding = |panel: WidgetId| {
+            tree.get::<Panel>(panel)
+                .is_some_and(|panel| panel.found.get().is_some())
+        };
+        if command.is::<MakeDirectory>() {
+            // `TFindDrive.MakeDir` made nothing: a *Find:* listing has no
+            // directory to make one in.
+            return !finding(self.active_panel.get());
+        }
+        if command.is::<ChangeInactive>() {
+            let panel = self.active_panel.get();
+            return finding(panel)
+                && tree
+                    .get::<Panel>(panel)
+                    .and_then(Panel::selected_entry)
+                    .is_some_and(|entry| entry.name != "..");
+        }
+        if command.is::<CompareDir>() {
+            // Two directories, compared: a *Find:* listing is not one.
+            return !finding(self.left) && !finding(self.right);
+        }
         if command.is::<SwitchPanel>() {
             // With one side hidden there is no other one for Tab to go to.
             return self.hidden_side.get().is_none();
@@ -2944,6 +3394,10 @@ impl Widget for Manager {
             EventType::of::<CountLength>(),
             EventType::of::<CompareDir>(),
             EventType::of::<PanelSetup>(),
+            EventType::of::<FindFile>(),
+            EventType::of::<FastRename>(),
+            EventType::of::<MakeList>(),
+            EventType::of::<ChangeInactive>(),
         ]
     }
 

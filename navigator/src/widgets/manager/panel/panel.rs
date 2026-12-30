@@ -37,6 +37,7 @@ use navml::quick_search;
 use navml::widgets::dialog::list_viewer::{Item, ListKey, ListPainter, ListViewer, follow_rows};
 
 use crate::bookmarks;
+use crate::filefind::Found;
 use crate::filetypes;
 use crate::icons;
 use crate::widgets::char_count;
@@ -95,6 +96,26 @@ pub struct DirEntry {
     pub gid: Option<u32>,
     /// Whether Alt+G has counted this directory's bytes into `size`.
     pub counted: bool,
+    /// Where the entry is, for one listed away from the panel's own
+    /// directory -- a *Find:* listing's (DN's per-file `Owner`); None for one
+    /// in the directory the panel shows.
+    pub directory: Option<PathBuf>,
+}
+
+impl DirEntry {
+    /// What tags and the cursor know the entry by: its name, or, for one from
+    /// elsewhere, its whole path -- a *Find:* listing may hold two `README`s.
+    pub fn key(&self) -> String {
+        match &self.directory {
+            None => self.name.clone(),
+            Some(directory) => directory.join(&self.name).to_string_lossy().into_owned(),
+        }
+    }
+
+    /// The entry's path, in the panel showing `here`.
+    pub fn path_in(&self, here: &Path) -> PathBuf {
+        self.directory.as_deref().unwrap_or(here).join(&self.name)
+    }
 }
 
 /// A user's or group's name by id, asked once per id rather than once per row
@@ -310,6 +331,101 @@ fn entry_of(name: String, metadata: &std::fs::Metadata) -> DirEntry {
         uid: Some(metadata.uid()),
         gid: Some(metadata.gid()),
         counted: false,
+        directory: None,
+    }
+}
+
+/// `item` as a [`DirEntry`]: its target's facts, or a dangling link's own,
+/// and what a link says it points at.  `directory` for an entry listed away
+/// from its own directory (a *Find:* listing's).
+pub(crate) fn make_entry(item: &std::fs::DirEntry, directory: Option<PathBuf>) -> DirEntry {
+    let name = item.file_name().to_string_lossy().into_owned();
+    // Follow symbolic links, as os.scandir's stat() does; a dangling link
+    // describes the link itself.
+    let metadata =
+        std::fs::metadata(item.path()).or_else(|_| std::fs::symlink_metadata(item.path()));
+    let is_link = item
+        .file_type()
+        .is_ok_and(|file_type| file_type.is_symlink());
+    let link_target = is_link
+        .then(|| std::fs::read_link(item.path()).ok())
+        .flatten()
+        .map(|target| target.to_string_lossy().into_owned());
+    match metadata {
+        Ok(metadata) => DirEntry {
+            is_link,
+            link_target,
+            directory,
+            ..entry_of(name, &metadata)
+        },
+        Err(_) => DirEntry {
+            name,
+            is_link,
+            link_target,
+            directory,
+            ..DirEntry::default()
+        },
+    }
+}
+
+/// The entry for `path` as it is now, or None if it is gone.
+pub(crate) fn entry_at(path: &Path, directory: Option<PathBuf>) -> Option<DirEntry> {
+    let own = std::fs::symlink_metadata(path).ok()?;
+    let is_link = own.file_type().is_symlink();
+    let link_target = is_link
+        .then(|| std::fs::read_link(path).ok())
+        .flatten()
+        .map(|target| target.to_string_lossy().into_owned());
+    let metadata = if is_link {
+        std::fs::metadata(path).unwrap_or(own)
+    } else {
+        own
+    };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(DirEntry {
+        is_link,
+        link_target,
+        directory,
+        ..entry_of(name, &metadata)
+    })
+}
+
+/// A *Find:* listing re-read (`DosReread`): each entry as it is now, the gone
+/// ones dropped, under a `..` that leads back.  A thread runs it.
+pub(crate) fn restat_found(
+    entries: &[DirEntry],
+    show_hidden: bool,
+    sort: &str,
+    first: KindsFirst,
+    mask: &str,
+) -> (Vec<DirEntry>, Option<String>) {
+    let trimmed = mask.trim();
+    let filtered = !trimmed.is_empty() && trimmed != filetypes::ALL_FILES;
+    let mut found = vec![up_entry()];
+    for entry in entries {
+        if entry.name == ".." || (!show_hidden && entry.name.starts_with('.')) {
+            continue;
+        }
+        let Some(fresh) = entry_at(&entry.path_in(Path::new("/")), entry.directory.clone()) else {
+            continue;
+        };
+        if filtered && !fresh.is_dir && !filetypes::in_filter(&fresh.name, mask) {
+            continue;
+        }
+        found.push(fresh);
+    }
+    (order_entries(found, sort, first), None)
+}
+
+/// A *Find:* listing's `..`, leading back out of it.
+fn up_entry() -> DirEntry {
+    DirEntry {
+        name: "..".to_string(),
+        is_dir: true,
+        ..DirEntry::default()
     }
 }
 
@@ -513,7 +629,13 @@ struct ScanRequest {
     path: PathBuf,
     return_to: Option<String>,
     keep: Option<Kept>,
+    /// What is listed: the path, or the *Find:* listing shown at it -- so a
+    /// listing's own re-reads keep tags and cursor, and entering one does not.
+    place: Place,
 }
+
+/// What a panel lists: its path, and which *Find:* listing, if one.
+type Place = (PathBuf, Option<usize>);
 
 /// What a read found: the listing, and why not if it could not be read.
 type Scanned = (Vec<DirEntry>, Option<String>);
@@ -697,30 +819,7 @@ pub(crate) fn read_directory(
                 {
                     continue;
                 }
-                // Follow symbolic links, as os.scandir's stat() does; a
-                // dangling link describes the link itself.
-                let metadata = std::fs::metadata(item.path())
-                    .or_else(|_| std::fs::symlink_metadata(item.path()));
-                let is_link = item
-                    .file_type()
-                    .is_ok_and(|file_type| file_type.is_symlink());
-                let link_target = is_link
-                    .then(|| std::fs::read_link(item.path()).ok())
-                    .flatten()
-                    .map(|target| target.to_string_lossy().into_owned());
-                entries.push(match metadata {
-                    Ok(metadata) => DirEntry {
-                        is_link,
-                        link_target,
-                        ..entry_of(name, &metadata)
-                    },
-                    Err(_) => DirEntry {
-                        name,
-                        is_link,
-                        link_target,
-                        ..DirEntry::default()
-                    },
-                });
+                entries.push(make_entry(&item, None));
             }
         }
         Err(problem) => error = Some(error_text(&problem)),
@@ -858,6 +957,10 @@ pub struct Panel {
     /// to leave out ([`filetypes::in_filter`]).  Per panel, set by Alt+S;
     /// directories are always listed.
     pub file_mask: Reactive<String>,
+    /// A *Find:* listing shown in place of the directory (Alt+F7, DN's
+    /// `TFindDrive`, [`crate::filefind::FindListing`]), or None.  It belongs to the directory it
+    /// was shown at: going anywhere else drops it.
+    pub found: Reactive<Option<Found>>,
     /// The icon gutter's width, as [`Panel::gutter`] says, read reactively.
     pub gutter_width: Computed<i32>,
     /// `(column, x, width)` for every detailed-mode column; see
@@ -892,7 +995,7 @@ pub struct Panel {
     pub name_offset: Computed<i32>,
     /// The directory the last rescan read, which tells a re-read (keep the
     /// tags) from a move (drop them).
-    listed: Rc<RefCell<Option<PathBuf>>>,
+    listed: Rc<RefCell<Option<Place>>>,
     /// Set by [`Panel::enter`] for the rescan that is about to happen, so
     /// the cursor can land on the directory we just climbed out of.
     pub return_to: Rc<RefCell<Option<String>>>,
@@ -1042,6 +1145,7 @@ impl Panel {
             .named("Panel.sort_mode"),
             display: Reactive::new(None).named("Panel.display"),
             file_mask: Reactive::new(filetypes::ALL_FILES.to_string()).named("Panel.file_mask"),
+            found: Reactive::new(None).named("Panel.found"),
             gutter_width,
             detail_columns: detail,
             list_columns: listed,
@@ -1081,7 +1185,7 @@ impl Panel {
         let (show_hidden, keep, listed) =
             (self.show_hidden, self.keep.clone(), self.listed.clone());
         let sort_mode = self.sort_mode;
-        let (display, file_mask) = (self.display, self.file_mask);
+        let (display, file_mask, found) = (self.display, self.file_mask, self.found);
         let (items, error, scanning) = (self.items, self.error, self.scanning);
         let (generation, pending, waiting) = (
             self.generation.clone(),
@@ -1103,11 +1207,22 @@ impl Panel {
                 archives: shows_in(own.as_ref(), "archives_first"),
             });
             let here = path.get();
+            let mut listing = found.get();
+            if listing
+                .as_ref()
+                .is_some_and(|listing| listing.0.borrow().origin != here)
+            {
+                // The panel went somewhere: the *Find:* listing is left behind.
+                // An effect's own write does not wake it again.
+                found.set(None);
+                listing = None;
+            }
             // Taken now, for this read: a later move or reload sets its own.
             let mut request = ScanRequest {
                 path: here.clone(),
                 return_to: note.borrow_mut().take(),
                 keep: keep.borrow_mut().take(),
+                place: (here.clone(), listing.as_ref().map(Found::id)),
             };
             if let Some(superseded) = pending.borrow().as_ref()
                 && superseded.path == here
@@ -1124,6 +1239,25 @@ impl Panel {
             if let Some(old) = waiting.borrow_mut().take() {
                 old.cancel();
             }
+            let restat = match &listing {
+                Some(listing) if listing.0.borrow().live => {
+                    // Still being searched: the entries as found, only ordered.
+                    let mut entries = vec![up_entry()];
+                    entries.extend(
+                        listing
+                            .0
+                            .borrow()
+                            .entries
+                            .iter()
+                            .filter(|entry| shown || !entry.name.starts_with('.'))
+                            .cloned(),
+                    );
+                    apply(request, order_entries(entries, &sort, first), None);
+                    return;
+                }
+                Some(listing) => Some(listing.0.borrow().entries.clone()),
+                None => None,
+            };
             let (sender, receiver) = mpsc::channel::<Scanned>();
             let before = hooks::BEFORE_SCAN.with(|hook| hook.borrow().clone());
             let scanned = here.clone();
@@ -1131,7 +1265,10 @@ impl Panel {
                 if let Some(before) = before {
                     before(&scanned);
                 }
-                let _ = sender.send(read_directory(&scanned, shown, &sort, first, &mask));
+                let _ = sender.send(match restat {
+                    Some(entries) => restat_found(&entries, shown, &sort, first, &mask),
+                    None => read_directory(&scanned, shown, &sort, first, &mask),
+                });
             });
             if !repeats.is_running() {
                 if let Ok((listing, problem)) = receiver.recv() {
@@ -1144,7 +1281,7 @@ impl Panel {
                 Ok((listing, problem)) => apply(request, listing, problem),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if listed.borrow().as_ref() != Some(&here) {
+                    if listed.borrow().as_ref() != Some(&request.place) {
                         // Somewhere new: its rows are not the last directory's.
                         items.set(Vec::new());
                         error.set(None);
@@ -1198,15 +1335,15 @@ impl Panel {
             // Peeked, not read: the rescan must not depend on the tags, or
             // every Insert would re-read the directory.
             let mut tags = marked.get_untracked();
-            if listed.borrow().as_ref() != Some(&here) {
+            if listed.borrow().as_ref() != Some(&request.place) {
                 tags.clear();
                 quick_search.set(None);
                 name_scroll.set(0);
             } else if !tags.is_empty() {
-                tags.retain(|name| listing.iter().any(|entry| &entry.name == name));
+                tags.retain(|key| listing.iter().any(|entry| &entry.key() == key));
             }
             marked.set(tags);
-            *listed.borrow_mut() = Some(here.clone());
+            *listed.borrow_mut() = Some(request.place);
             let target = request.return_to;
             if let Some((directory, name, at, scrolled)) = request.keep
                 && target.is_none()
@@ -1215,7 +1352,7 @@ impl Panel {
                 // A re-read of the same directory: the cursor stays on its
                 // entry, or where the entry was if it went, and the view does
                 // not jump.
-                let found = listing.iter().position(|item| item.name == name);
+                let found = listing.iter().position(|item| item.key() == name);
                 let last = (listing.len() as i32 - 1).max(0);
                 let index = found.map_or(at.min(last), |found| found as i32);
                 items.set(listing.into_iter().map(Item::new).collect());
@@ -1262,14 +1399,32 @@ impl Panel {
     /// this one used to send it back to the top, so the file just run, or
     /// just renamed by a command, was lost.
     pub fn reload(&self) {
+        self.reload_at(None);
+    }
+
+    /// [`Panel::reload`], the cursor going to `key` ([`DirEntry::key`])
+    /// instead if it is there: the entry just renamed.
+    ///
+    /// A plain re-read leaves a re-read already pending for this directory
+    /// where it said the cursor goes: Alt+F6's rename asks for one on the new
+    /// name and then raises `FileSaved`, whose re-read of every panel on the
+    /// directory comes before the first has run (Python emits first).
+    pub fn reload_at(&self, key: Option<String>) {
+        let path = self.path.get_untracked();
+        let pending = self
+            .keep
+            .borrow()
+            .as_ref()
+            .is_some_and(|kept| kept.0 == path);
         let entry = self
             .selected
             .get_untracked()
-            .and_then(|item| item.get::<DirEntry>().cloned());
+            .and_then(|item| item.get::<DirEntry>().cloned())
+            .filter(|_| key.is_some() || !pending);
         if let Some(entry) = entry {
             *self.keep.borrow_mut() = Some((
-                self.path.get_untracked(),
-                entry.name,
+                path,
+                key.unwrap_or_else(|| entry.key()),
                 self.cursor.get_untracked(),
                 self.scroll.get_untracked(),
             ));
@@ -1295,7 +1450,7 @@ impl Panel {
         if let Some(entry) = self.selected_entry() {
             *self.keep.borrow_mut() = Some((
                 self.path.get_untracked(),
-                entry.name,
+                entry.key(),
                 self.cursor.get_untracked(),
                 self.scroll.get_untracked(),
             ));
@@ -1319,7 +1474,7 @@ impl Panel {
         if let Some(entry) = self.selected_entry() {
             *self.keep.borrow_mut() = Some((
                 self.path.get_untracked(),
-                entry.name,
+                entry.key(),
                 self.cursor.get_untracked(),
                 self.scroll.get_untracked(),
             ));
@@ -1339,7 +1494,7 @@ impl Panel {
         if let Some(entry) = self.selected_entry() {
             *self.keep.borrow_mut() = Some((
                 self.path.get_untracked(),
-                entry.name,
+                entry.key(),
                 self.cursor.get_untracked(),
                 self.scroll.get_untracked(),
             ));
@@ -1347,11 +1502,89 @@ impl Panel {
         self.show_hidden.update(|shown| !shown);
     }
 
-    /// Descend into the selected directory.
+    /// `(x, y, width)` of the name at the cursor, past its gutter, in this
+    /// panel's own cells; None when it is not on show.  Where Alt+F6's line
+    /// goes, as DN put `TInputFName` over `LastCurPos`.
+    pub fn name_cell(&self) -> Option<(i32, i32, i32)> {
+        let index = self.cursor.get_untracked();
+        let count = navkit::reactive::untracked(|| self.items.with(Vec::len)) as i32;
+        if !(0..count).contains(&index) {
+            return None;
+        }
+        let gutter = self.gutter_width.get_untracked();
+        let top = self.inset.get_untracked() + self.header.get_untracked();
+        let rows = self.rows.get_untracked();
+        match self.view_mode.get_untracked() {
+            ShowMode::List => {
+                let right = self.inset.get_untracked() + self.inner_width.get_untracked();
+                self.list_columns
+                    .get_untracked()
+                    .into_iter()
+                    .find(|&(first, _, _)| (first as i32) <= index && index < first as i32 + rows)
+                    .map(|(first, x, width)| {
+                        (
+                            x + gutter,
+                            top + index - first as i32,
+                            (width.min(right - x) - gutter).max(1),
+                        )
+                    })
+            }
+            mode => {
+                let row = index - self.scroll.get_untracked();
+                if !(0..rows).contains(&row) {
+                    return None;
+                }
+                let (x, width) = if mode == ShowMode::Detailed {
+                    let (_, x, width) = *self.detail_columns.get_untracked().first()?;
+                    (x, width)
+                } else {
+                    (1, self.name_width.get_untracked().max(1))
+                };
+                Some((x + gutter, top + row, (width - gutter).max(1)))
+            }
+        }
+    }
+
+    /// Show `listing` in place of the directory, the cursor at its top.
+    pub fn show_found(&self, listing: Found) {
+        *self.keep.borrow_mut() = None;
+        self.found.set(Some(listing));
+    }
+
+    /// `..` in a *Find:* listing: `ChangeUp`, back to the directory it was
+    /// shown at, the cursor where the panel had left it.
+    pub fn leave_found(&self) {
+        if let Some(listing) = self.found.get_untracked() {
+            *self.return_to.borrow_mut() = listing.0.borrow().return_to.clone();
+            self.found.set(None);
+        }
+    }
+
+    /// A found entry's own directory, the cursor on it: DN's `_CtrlPgDn` on a
+    /// *Find:* listing (`GotoFile`).
+    pub fn go_to_entry(&self, entry: &DirEntry) {
+        let Some(directory) = entry.directory.clone() else {
+            return;
+        };
+        *self.return_to.borrow_mut() = Some(entry.name.clone());
+        self.found.set(None);
+        self.path.set(directory);
+    }
+
+    /// Descend into the selected directory -- or, in a *Find:* listing, go
+    /// back (`..`) or go to the entry, as DN's Enter did there.
     pub fn enter(&self) {
         let Some(entry) = self.selected_entry() else {
             return;
         };
+        if self.found.get_untracked().is_some() {
+            if entry.name == ".." {
+                self.leave_found();
+            } else {
+                self.go_to_entry(&entry);
+            }
+            return;
+        }
         if !entry.is_dir {
             return;
         }
@@ -1374,6 +1607,10 @@ impl Panel {
     /// DN's `_CtrlPgUp`: what choosing `..` does, from anywhere in the
     /// listing.  At the root there is nowhere to go and nothing happens.
     pub fn go_up(&self) {
+        if self.found.get_untracked().is_some() {
+            self.leave_found();
+            return;
+        }
         let path = self.path.get_untracked();
         let parent = std::fs::canonicalize(path.join("..")).unwrap_or_else(|_| path.clone());
         if parent == path {
@@ -1401,7 +1638,7 @@ impl Panel {
         if !entry.is_dir || entry.name == ".." {
             return false;
         }
-        let path = self.path.get_untracked().join(&entry.name);
+        let path = entry.path_in(&self.path.get_untracked());
         bookmarks::bookmarked_paths()
             .expect("the bookmarks")
             .contains(path.to_string_lossy().as_ref())
@@ -1409,7 +1646,30 @@ impl Panel {
 
     /// Whether `entry` is tagged.
     pub fn is_marked(&self, entry: &DirEntry) -> bool {
-        self.marked.with(|marked| marked.contains(&entry.name))
+        self.marked.with(|marked| marked.contains(&entry.key()))
+    }
+
+    /// Take the tags off the entries at `paths`: what a copy, a move or an
+    /// erase leaves of the ones it finished.
+    pub fn untag_paths(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let here = self.path.get_untracked();
+        let done: Vec<DirEntry> = navkit::reactive::untracked(|| self.entries())
+            .into_iter()
+            .filter(|entry| paths.contains(&entry.path_in(&here)))
+            .collect();
+        self.untag(&done);
+    }
+
+    /// Take `entries`' tags off: what an operation done on them leaves.
+    pub fn untag(&self, entries: &[DirEntry]) {
+        let keys: Marked = entries.iter().map(DirEntry::key).collect();
+        let marked = self.marked.get_untracked();
+        if !keys.is_disjoint(&marked) {
+            self.marked.set(marked.difference(&keys).cloned().collect());
+        }
     }
 
     /// Insert: tag or untag the entry under the cursor, and step down.
@@ -1425,8 +1685,9 @@ impl Panel {
         if entry.name != ".." {
             self.marked.update(|marked| {
                 let mut marked = marked.clone();
-                if !marked.remove(&entry.name) {
-                    marked.insert(entry.name.clone());
+                let key = entry.key();
+                if !marked.remove(&key) {
+                    marked.insert(key);
                 }
                 marked
             });
@@ -1454,7 +1715,7 @@ impl Panel {
                     && (!select || !entry.is_dir)
                     && filetypes::matches(&entry.name, &patterns) != invert
             })
-            .map(|entry| entry.name)
+            .map(|entry| entry.key())
             .collect();
         self.marked.update(|marked| {
             if select {
@@ -1475,7 +1736,7 @@ impl Panel {
             .entries()
             .into_iter()
             .filter(|entry| entry.name != ".." && (directories || !entry.is_dir))
-            .map(|entry| entry.name)
+            .map(|entry| entry.key())
             .collect();
         self.marked
             .update(|marked| marked.symmetric_difference(&flipped).cloned().collect());
@@ -1486,7 +1747,7 @@ impl Panel {
         let marked = self.marked.get();
         self.entries()
             .into_iter()
-            .filter(|entry| marked.contains(&entry.name))
+            .filter(|entry| marked.contains(&entry.key()))
             .collect()
     }
 
@@ -1778,7 +2039,12 @@ impl Panel {
 
     /// The path across the top frame, clipped to fit.
     pub fn title_text(&self) -> String {
-        let mut title = self.path.with(|path| path.to_string_lossy().into_owned());
+        // A *Find:* listing is titled with what it was found by (DN's drive
+        // name, `Find: *.c`).
+        let mut title = match self.found.get() {
+            Some(listing) => listing.0.borrow().title.clone(),
+            None => self.path.with(|path| path.to_string_lossy().into_owned()),
+        };
         let room = (self.geometry.width.get() - 4 - 2 * self.title_margin.get()).max(4);
         if char_count(&title) > room {
             let keep = (room - 3).max(0) as usize;
@@ -1817,6 +2083,24 @@ impl Panel {
             return String::new();
         } else {
             match self.selected_entry() {
+                Some(entry) if entry.directory.is_some() => {
+                    // DN's find panel gave the file's directory a row of its
+                    // own; here it is the whole path, its start cut as the
+                    // title's is.
+                    let text = entry
+                        .path_in(&self.path.get())
+                        .to_string_lossy()
+                        .into_owned();
+                    let room = (self.geometry.width.get() - 6).max(4);
+                    let text = if char_count(&text) > room {
+                        let keep = (room - 3) as usize;
+                        let skip = text.chars().count() - keep;
+                        format!("...{}", text.chars().skip(skip).collect::<String>())
+                    } else {
+                        text
+                    };
+                    format!(" {text} ")
+                }
                 Some(DirEntry {
                     name,
                     link_target: Some(target),
@@ -1848,10 +2132,14 @@ impl Panel {
             ListKey::Declined => false,
             ListKey::Taken => true,
             ListKey::Choose => {
+                if self.found.get_untracked().is_some() {
+                    self.enter();
+                    return true;
+                }
                 if let Some(entry) = self.selected_entry()
                     && !entry.is_dir
                 {
-                    let path = self.path.get_untracked().join(&entry.name);
+                    let path = entry.path_in(&self.path.get_untracked());
                     if path.is_file() && is_executable(&path) {
                         tree.emit_above(id, ExecuteFile { path }).await;
                     }

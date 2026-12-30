@@ -1,5 +1,5 @@
 use crate::widgets::shell::commands::{About, EditHistory, EditorDefaults, FileManagerDefaults, FileManagerSetup, InterfaceSetup, LocalMenuFileEdit, MenuFileEdit, NewManager, OpenTreeWindow, SetupConfirmation, StartupSetup, SystemSetup, ViewHistory};
-use crate::widgets::manager::commands::{Calculator, ChangeAttributes, ChangeLeft, ChangeRight, Copy, Delete, DeleteSingle, Edit, EditNamed, MakeDirectory, MakeLink, RenameMove, UserMenu, View, ViewAsHex, ViewAsText, HideInactive, HideLeft, HideRight, SwapPanels};
+use crate::widgets::manager::commands::{Calculator, ChangeAttributes, ChangeLeft, ChangeRight, Copy, Delete, DeleteSingle, Edit, EditNamed, FindFile, MakeDirectory, MakeLink, RenameMove, UserMenu, View, ViewAsHex, ViewAsText, HideInactive, HideLeft, HideRight, SwapPanels};
 use crate::commands::{AsciiTable, OpenSmartpad, Quit, ToggleConsole};
 use navml::commands::{CascadeWindows, CloseAllWindows, CloseWindow, NextWindow, PreviousWindow, SizeMoveWindow, TileWindows, WindowManager, ZoomWindow};
 use navml::widgets::menu::menu_bar::MenuBar;
@@ -118,6 +118,7 @@ MainMenu(MenuBar):
                 key: "Shift-F4"
         MenuItem:
             text: "~F~ind..."
+            command: FindFile
             key: "Alt-F7"
         MenuItem:
             text: "~C~opy..."

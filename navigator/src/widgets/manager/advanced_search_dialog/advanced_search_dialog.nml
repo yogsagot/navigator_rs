@@ -1,0 +1,99 @@
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+
+#: *Find File*'s *Advanced...*: DOS Navigator's `dlgAdvanceSearch`.
+#:
+#: Its four lines and its kinds, and OK, *Clear all* and Cancel -- along the
+#: bottom, where this library puts a dialog's buttons, rather than down the
+#: right.  Dates are `YYYY-MM-DD` with an optional `HH:MM`; the kinds are
+#: POSIX's, where DN's were the four DOS attributes (`crate::filefind`).
+AdvancedSearchDialog(Dialog):
+    modal_width: 52
+    modal_height: 16
+    title: "Advanced search"
+
+    #: DN's `hsFindAfter`.
+    Field:
+        id: after
+        x: 2
+        y: 2
+        width: 38
+        height: 1
+        label_text: "Date is ~a~fter"
+        label_width: 22
+        history_id: "find_after"
+
+    #: DN's `hsFindBefore`.
+    Field:
+        id: before
+        x: 2
+        y: 3
+        width: 38
+        height: 1
+        label_text: "Date is ~b~efore"
+        label_width: 22
+        history_id: "find_before"
+
+    Field:
+        id: greater
+        x: 2
+        y: 5
+        width: 36
+        height: 1
+        label_text: "Size is ~g~reater than"
+        label_width: 22
+
+    Field:
+        id: less
+        x: 2
+        y: 6
+        width: 36
+        height: 1
+        label_text: "Size is ~l~ess than"
+        label_width: 22
+
+    Label:
+        id: kinds_caption
+        x: 3
+        y: 8
+        width: 12
+        height: 1
+        text: "Kind"
+        link: Some(kinds)
+
+    CheckBoxes:
+        id: kinds
+        x: 3
+        y: 9
+        width: (parent.width - 6).max(0)
+        height: 2
+        items: vec!["E~x~ecutable".to_string(), "S~y~mbolic link".to_string(), "H~i~dden".to_string(), "R~e~ad-only".to_string()]
+
+    Button:
+        id: pick
+        text: "O~K~"
+        default: true
+        x: 3
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    #: DN's command 3222.
+    Button:
+        id: clear
+        text: "~C~lear all"
+        x: 16
+        y: (parent.height - 4).max(0)
+        width: 14
+        height: 2
+
+    Button:
+        id: abandon
+        text: "Cancel"
+        x: 32
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2

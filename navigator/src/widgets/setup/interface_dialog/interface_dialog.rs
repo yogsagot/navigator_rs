@@ -58,4 +58,4 @@ impl InterfaceDialog {
     }
 }
 
-crate::widgets::setup::setup_dialog!(InterfaceDialog, InterfaceDialogMarkup);
+crate::widgets::dialog_widget!(InterfaceDialog, InterfaceDialogMarkup);

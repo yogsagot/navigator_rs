@@ -112,7 +112,7 @@ impl DeleteDialog {
             .set(prompt_for(entries));
         let options = tree.find::<CheckBoxes>(options).expect("CheckBoxes").value;
         options.set(if SESSION.get() { RECURSIVE } else { 0 });
-        let sources: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
+        let sources: Vec<PathBuf> = entries.iter().map(|entry| entry.path_in(here)).collect();
         let dialog = tree.get_mut::<DeleteDialog>(id).expect("a DeleteDialog");
         dialog.markup.base.set_accept(move || {
             let recursive = options.get() & RECURSIVE != 0;

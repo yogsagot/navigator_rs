@@ -47,4 +47,4 @@ impl ConfirmationsDialog {
     }
 }
 
-crate::widgets::setup::setup_dialog!(ConfirmationsDialog, ConfirmationsDialogMarkup);
+crate::widgets::dialog_widget!(ConfirmationsDialog, ConfirmationsDialogMarkup);

@@ -101,4 +101,4 @@ impl EditorDefaultsDialog {
     }
 }
 
-crate::widgets::setup::setup_dialog!(EditorDefaultsDialog, EditorDefaultsDialogMarkup);
+crate::widgets::dialog_widget!(EditorDefaultsDialog, EditorDefaultsDialogMarkup);

@@ -440,7 +440,7 @@ impl AttrDialog {
         entries: &[DirEntry],
         here: &Path,
     ) -> WidgetId {
-        let paths: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
+        let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path_in(here)).collect();
         AttrDialog::insert_with(tree, frame, entries, here, gather(&paths))
     }
 
@@ -478,7 +478,7 @@ impl AttrDialog {
         let base = Dialog::build(tree, id, geometry);
         let mut markup = AttrDialogMarkup::build(tree, id, base);
         tree.geometry(markup.base.message).visible.set(false);
-        let paths: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
+        let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path_in(here)).collect();
         let survey = facts.survey;
 
         let text_of =

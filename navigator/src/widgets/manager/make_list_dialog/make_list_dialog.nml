@@ -1,0 +1,42 @@
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+
+#: Alt+L, Panel > Make list file: DOS Navigator's `dlgMakeList`.
+#:
+#: Its rows as `DN.DNR` has them, three columns wider; Help is left out,
+#: having nothing to show yet.  *Action*'s history is the command line's,
+#: `hsExecDOSCmd`, as DN's was.
+MakeListDialog(Dialog):
+    modal_width: 52
+    modal_height: 12
+    title: "Make List File"
+
+    #: DN's `hsMakeList`.
+    Field:
+        id: file_name
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: "~F~ile name"
+        label_width: 11
+        history_id: "make_list"
+
+    Field:
+        id: action
+        x: 2
+        y: 4
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: "~A~ction"
+        label_width: 11
+        history_id: "command"
+
+    CheckBoxes:
+        id: options
+        x: 4
+        y: 6
+        width: (parent.width - 6).max(0)
+        height: 2
+        items: vec!["~S~tore path names to list file".to_string(), "A~u~todetermine necessity of path names".to_string()]

@@ -57,4 +57,4 @@ impl SystemSetupDialog {
     }
 }
 
-crate::widgets::setup::setup_dialog!(SystemSetupDialog, SystemSetupDialogMarkup);
+crate::widgets::dialog_widget!(SystemSetupDialog, SystemSetupDialogMarkup);

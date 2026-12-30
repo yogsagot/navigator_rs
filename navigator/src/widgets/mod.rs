@@ -38,3 +38,96 @@ pub use shell::shell::Shell;
 pub fn char_count(text: &str) -> i32 {
     text.chars().count() as i32
 }
+
+/// A markup+Rust dialog's `Deref` to its markup half and its `Widget`
+/// implementation, every method handed to the `Dialog` it embeds -- what
+/// Python's subclass inherits.  For a dialog that overrides nothing of
+/// `Widget`: the setup dialogs, and the file manager's Alt+F7 and Alt+L ones.
+macro_rules! dialog_widget {
+    ($dialog:ident, $markup:ident) => {
+        impl ::std::ops::Deref for $dialog {
+            type Target = $markup;
+
+            fn deref(&self) -> &$markup {
+                &self.markup
+            }
+        }
+
+        impl ::navkit::Widget for $dialog {
+            fn layout(
+                &mut self,
+                _id: ::navkit::WidgetId,
+                _tree: &mut ::navkit::Tree,
+                width: i32,
+                height: i32,
+            ) {
+                ::navml::component::Component::layout(&self.markup, width, height);
+            }
+
+            fn base(&self) -> Option<&dyn ::navkit::Widget> {
+                Some(&self.markup.base)
+            }
+
+            fn base_mut(&mut self) -> Option<&mut dyn ::navkit::Widget> {
+                Some(&mut self.markup.base)
+            }
+
+            fn focus_order(&self, order: Vec<::navkit::WidgetId>) -> Vec<::navkit::WidgetId> {
+                self.markup.base.focus_order(order)
+            }
+
+            fn mounted(&mut self, id: ::navkit::WidgetId, tree: &mut ::navkit::Tree) {
+                self.markup.base.mounted(id, tree);
+            }
+
+            fn unmounting(&mut self, id: ::navkit::WidgetId, tree: &mut ::navkit::Tree) {
+                self.markup.base.unmounting(id, tree);
+            }
+
+            fn on_key<'a>(
+                &'a mut self,
+                id: ::navkit::WidgetId,
+                tree: &'a mut ::navkit::Tree,
+                event: &'a ::navkit::events::KeyEvent,
+            ) -> ::navkit::Handled<'a> {
+                self.markup.base.on_key(id, tree, event)
+            }
+
+            fn on_mouse_click<'a>(
+                &'a mut self,
+                id: ::navkit::WidgetId,
+                tree: &'a mut ::navkit::Tree,
+                event: &'a ::navkit::events::MouseClickEvent,
+            ) -> ::navkit::Handled<'a> {
+                self.markup.base.on_mouse_click(id, tree, event)
+            }
+
+            fn on_double_click<'a>(
+                &'a mut self,
+                id: ::navkit::WidgetId,
+                tree: &'a mut ::navkit::Tree,
+                event: &'a ::navkit::DoubleClickEvent,
+            ) -> ::navkit::Handled<'a> {
+                self.markup.base.on_double_click(id, tree, event)
+            }
+
+            fn on_custom_event<'a>(
+                &'a mut self,
+                id: ::navkit::WidgetId,
+                tree: &'a mut ::navkit::Tree,
+                event: &'a dyn ::navkit::events::CustomEvent,
+            ) -> ::navkit::Handled<'a> {
+                self.markup.base.on_custom_event(id, tree, event)
+            }
+
+            fn render(&self, frame: &::navkit::Frame, surface: &mut dyn ::navkit::screen::Surface) {
+                self.markup.base.render(frame, surface);
+            }
+
+            fn type_names(&self) -> Vec<&'static str> {
+                $markup::TYPE_NAMES.to_vec()
+            }
+        }
+    };
+}
+pub(crate) use dialog_widget;

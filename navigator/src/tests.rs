@@ -66,6 +66,7 @@ mod dir_length;
 mod editor;
 /// Python's `tests/test_editor_loading.py`.
 mod editor_loading;
+mod fast_rename;
 /// Python's `tests/test_file_history.py`.
 mod file_history;
 /// Python's `tests/test_fileattr.py`.
@@ -74,10 +75,12 @@ mod fileattr;
 mod filecopy;
 /// Python's `tests/test_fileerase.py`.
 mod fileerase;
+mod find_file;
 /// Python's `tests/test_linedraw.py`.
 mod linedraw;
 /// Python's `tests/test_link_dialog.py`.
 mod link_dialog;
+mod make_list;
 /// Python's `tests/test_panel_scan.py`.
 mod panel_scan;
 /// Python's `tests/test_panel_setup.py`.
@@ -5573,7 +5576,7 @@ fn only_entries_with_a_handler_behind_them_are_enabled() {
     .unwrap();
     assert_eq!(
         *seen.lock().unwrap(),
-        ["View", "Edit", "Make directory", "Exit"]
+        ["View", "Edit", "Find...", "Make directory", "Exit"]
     );
 }
 

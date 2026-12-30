@@ -1,7 +1,7 @@
 use crate::widgets::manager::commands::{ChangeAttributes, ChangeDirectory, Copy, Delete, Edit, MakeDirectory, MakeLink, RenameMove};
 use crate::widgets::manager::commands::{Rescan, SwitchPanel, ToggleTree, UserMenu, View};
 use crate::widgets::manager::commands::{ArchiveFiles, Calculator, ChangeDrive, ChangeLeft, ChangeRight, DeleteSingle, DiskInfo, EditNamed};
-use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup, SwapPanels, CountLength, CompareDir};
+use crate::widgets::manager::commands::{ExtractArchive, FastRename, FindFile, HideInactive, MakeList, PanelSetup, SwapPanels, CountLength, CompareDir, ChangeInactive};
 use crate::widgets::manager::commands::{PrintFile, QuickView, SortBy};
 use crate::widgets::shell::commands::{InsertName, InsertPath};
 use crate::widgets::manager::commands::{ToggleMark, ToggleShowMode};
@@ -83,6 +83,7 @@ Manager(Window):
         ctrl+p: HideInactive
         ctrl+u: SwapPanels
         alt+g: CountLength
+        shift+enter: ChangeInactive
         ctrl+t: ToggleTree
         ctrl+q: QuickView
         ctrl+y: ToggleShowMode
@@ -139,6 +140,7 @@ Manager(Window):
         after: "Utilities"
         MenuItem:
             text: "~M~ake list file..."
+            command: MakeList
             key: "Alt-L"
         MenuItem:
             text: "Read file ~l~ist"

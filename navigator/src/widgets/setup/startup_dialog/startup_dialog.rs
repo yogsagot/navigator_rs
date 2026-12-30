@@ -48,4 +48,4 @@ impl StartupDialog {
     }
 }
 
-crate::widgets::setup::setup_dialog!(StartupDialog, StartupDialogMarkup);
+crate::widgets::dialog_widget!(StartupDialog, StartupDialogMarkup);

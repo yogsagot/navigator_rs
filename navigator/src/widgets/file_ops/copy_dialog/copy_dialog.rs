@@ -189,7 +189,7 @@ impl CopyDialog {
         });
         let options = options.value;
         let mode = radios.value;
-        let sources: Vec<PathBuf> = entries.iter().map(|entry| here.join(&entry.name)).collect();
+        let sources: Vec<PathBuf> = entries.iter().map(|entry| entry.path_in(here)).collect();
         let dialog = tree.get_mut::<CopyDialog>(id).expect("a CopyDialog");
         // The request, or a cancel for an empty line -- what Cancel says.
         dialog.markup.base.set_accept(move || {

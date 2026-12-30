@@ -966,7 +966,7 @@ impl Shell {
             let directory = directory.to_string_lossy();
             format!("{}/", escape(directory.trim_end_matches('/')))
         } else if whole {
-            escape(&directory.join(&entry.name).to_string_lossy())
+            escape(&entry.path_in(&directory).to_string_lossy())
         } else {
             escape(&entry.name)
         };

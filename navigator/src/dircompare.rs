@@ -101,7 +101,7 @@ fn matches(
     if request.contents {
         let (here, there) = directories.expect("comparing contents needs both directories");
         // One that cannot be read is not shown to be the same.
-        return same_bytes(&here.join(&entry.name), &there.join(&other.name)).unwrap_or(false);
+        return same_bytes(&entry.path_in(here), &other.path_in(there)).unwrap_or(false);
     }
     true
 }

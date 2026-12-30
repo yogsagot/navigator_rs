@@ -2239,6 +2239,55 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   `*` shortcut and the `filtered` guard (both only spare work), the empty-pattern guard (`""` matches no name) and
   the sort index's fallback (a panel's mode is always one of `SORT_MODES`). The pty driver's `panelsetup` mode picks
   Size, unticks *Files highlight*, masks `*.txt`, and opens the dialog again.
+- Make list, Fast rename, Find file (Python's `9d1a53d81`): **a panel can show a *Find:* listing** (DN's
+  `TFindDrive`). nav's **`crate::filefind`** is the model: `FindRequest` (mask, text, case, whole words, recursive,
+  `SCOPES` `disk`/`directory`/`drives`, `advanced` with `Advanced` dates, sizes and `KINDS`), `parse_time`/
+  `parse_size`, a hand-written `TextPattern` (`re.search` over bytes: ASCII case fold, `\w` boundaries, the buffer's
+  ends counting as boundaries), `holds_in_chunks` (`CHUNK`, Python's monkeypatched constant a parameter), `roots`,
+  `mount_point`, and `search` (depth first, subdirectories sorted, a link never entered, one device unless the scope
+  is the directory) filling a `FindJob` (`Deref`s to `Job<(), ()>`; `found`, `found_count`, `directory`).
+  `FindListing` (title, origin, entries, `live`, `return_to`) is shared as **`Found`**, an `Rc` equal by identity.
+  **`DirEntry` gained `directory`** (a found entry's own; `key()` -- the full path for one, else the name -- and
+  `path_in(here)`), so tags, bookmarks, untagging (`Panel::untag`, `untag_paths`) and every join a file operation
+  makes go through them; `make_entry`, `entry_at`, `restat_found`. `Panel::found: Reactive<Option<Found>>`: the rescan
+  shows a live listing as it is and re-stats a finished one on `SCANNER`, drops one whose origin is not the panel's
+  path, and its place key is `(path, listing id)`; `show_found`, `leave_found` (`..`, back to `return_to`),
+  `go_to_entry` (Enter), `name_cell`, `reload_at(key)`; the title is the listing's, the footer a found entry's whole
+  path. **A plain `reload` leaves a re-read already pending for the same directory alone**, since Alt+F6 asks for one
+  on the new name and then raises `FileSaved`, whose re-read reaches the panel first (Python emits first).
+  Markup+Rust **`FindFileDialog`** (session state the thread's `find_file_dialog::session()`, *Advanced...* a task
+  opening **`AdvancedSearchDialog`** (`Limits`) and ticking *Advanced search*), **`FindProgress`** (*Search*, `fit`,
+  `found_text`, reading the job on a repeat), **`MakeListDialog`** (history `"make_list"` else `makelist::DEFAULT_NAME`,
+  the action from `"command"`, a blank name a cancel); their `Widget` delegation is **`crate::widgets::dialog_widget!`**,
+  the setup group's `setup_dialog!` moved up and renamed. A child id may not repeat a field of the hand-written half
+  (`kinds`, `options`): those fields are `kind_bits`, `option_bits`. Rust-only **`FastRenameLine`**
+  (`widgets/manager/fast_rename/`, an `InputLine` embedded, run as `Dialog::execute` runs a dialog: `insert_over`,
+  `execute` answering `(name, key)`): its rectangle is **bound**, since the `Shell` is a `DockLayout` that arranges
+  every child of the root but steps around a bound side; a press off it arrives as navkit's `ClickOutsideEvent`, not
+  Python's `on_mouse_click`. **`crate::makelist`**: `templates`, `line` (DN's macros by hand, `shell_quote`d),
+  `make_lines`, `STORE_PATHS`/`AUTO_PATHS`. The Manager: `find_file` (the search on a thread; a `Found` cannot cross to
+  the loop, so the task names it by id and the loop keeps it in the thread-local `SEARCHES` until it ends;
+  `refresh_found` on each tick; *No files found*), `fast_rename` (`rename_unless_taken`, a same-file target allowed;
+  the key passed on with `Waker::post`), `make_list` (Select first, *Append* asked, `write_list` on a thread; boxes in
+  the thread-local `MAKE_LIST_OPTIONS`), `change_inactive` (Shift+Enter, nav's `ChangeInactive`, through
+  `bring_side`), and `enables`: MkDir off in a listing, Shift+Enter only on a found entry, Compare only with neither
+  panel a listing. `watch_job` gained `abort` (*Cancel search?*, else `ABORT_OPERATION`) and `tick` (Python's
+  `refresh`). The editor's `say`/`ask` are `pub(crate)`. Menus: *Make list file...* and File > *Find...* name their
+  commands. `filefind::hooks::BEFORE_SEARCH` slows a search for a test. **Known differences**: a name that is not
+  UTF-8 goes into a list file lossily, where Python writes its bytes back. And Python's own: Down ending a rename that
+  moves the file lands back on it (the re-read puts the cursor on the new name after the Down), both sides alike.
+  Tests: `navigator/src/tests/find_file.rs`, `fast_rename.rs`, `make_list.rs` (Python's three); beyond Python's
+  (mutations showed them uncaught): a size of nought, the boundary before a whole word and `_`, the drives deduplicated,
+  the mount point, *before*, *less* and each kind, the job's directory, the box's text, *Cancel search?* (on a slowed
+  search), Shift+Enter off on `..` and outside a listing, Compare off with the other panel a listing, a blank mask, the
+  listing re-read in the panel's order, a panel that moved during the search, a hidden side brought back, the dialog
+  reopening as left, *Advanced* and *Clear all*; a dot-file's and the root's macros, autodetermine's three branches, a
+  template without macros, the boxes kept, a blank name; an emptied name, Left/Right ending the line, a click away, a
+  same-file target, Down with the name unchanged. Equivalent mutants left: `holds`' `+ 1` (a match not yet found
+  starts within the last `len - 1` bytes, so the byte before it is kept anyway), the one-device rule and the `seen`
+  set (only a bind mount or another file system tells them apart), and the re-read when the search ends (a live
+  listing is already in the panel's order). The pty driver's `findfile` mode finds, lays the line, Shift+Enters
+  (framed by a bare Shift) and opens Select from Alt+L.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2250,7 +2299,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `448e61db5` "Panel Options". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `9d1a53d81` "Alt+L (Make list), Alt+F6 (Fast rename), Alt+F7 (Find file)". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2264,7 +2313,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `9d1a53d81` "Alt+L (Make list), Alt+F6 (Fast rename), Alt+F7 (Find file)". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `6916c8f96` "Calculator". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

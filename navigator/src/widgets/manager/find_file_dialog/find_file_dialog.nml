@@ -1,0 +1,99 @@
+use navml::widgets::dialog::button::Button;
+use navml::widgets::dialog::check_boxes::CheckBoxes;
+use navml::widgets::dialog::dialog::Dialog;
+use navml::widgets::dialog::field::Field;
+use navml::widgets::dialog::label::Label;
+use navml::widgets::dialog::radio_buttons::RadioButtons;
+
+#: Alt+F7, Disk > Find file: DOS Navigator's `dlgFileFind`.
+#:
+#: Its rows as `DN.DNR` lays them, two columns wider and a row taller for
+#: this library's buttons; DN's own row of OK, *Advanced...* and Cancel,
+#: Help left out with nothing to show yet.  Cancel carries no letter, as the
+#: resource's did: `~C~` is *Case sensitive*'s.
+FindFileDialog(Dialog):
+    modal_width: 52
+    modal_height: 18
+    title: "Find File"
+
+    #: DN's `hsFindMask`.
+    Field:
+        id: mask
+        x: 2
+        y: 2
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: "~F~ile mask"
+        label_width: 14
+        history_id: "find_mask"
+
+    #: DN's `hsFindText`.
+    Field:
+        id: text
+        x: 2
+        y: 4
+        width: (parent.width - 4).max(0)
+        height: 1
+        label_text: "~T~ext to find"
+        label_width: 14
+        history_id: "find_text"
+
+    Label:
+        id: options_caption
+        x: 3
+        y: 6
+        width: 10
+        height: 1
+        text: "Options"
+        link: Some(options)
+
+    CheckBoxes:
+        id: options
+        x: 3
+        y: 7
+        width: (parent.width - 6).max(0)
+        height: 2
+        items: vec!["Adva~n~ced search".to_string(), "~C~ase sensitive".to_string(), "~R~ecursive search".to_string(), "~W~hole words".to_string()]
+
+    Label:
+        id: scope_caption
+        x: 3
+        y: 10
+        width: 10
+        height: 1
+        text: "Scope"
+        link: Some(scope)
+
+    RadioButtons:
+        id: scope
+        x: 3
+        y: 11
+        width: (parent.width - 6).max(0)
+        height: 2
+        items: vec!["~E~ntire disk".to_string(), "Current ~d~irectory".to_string(), "~A~ll drives".to_string()]
+
+    Button:
+        id: pick
+        text: "O~K~"
+        default: true
+        x: 3
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2
+
+    #: DN's command 3223: *Advanced search*'s own dialog.
+    Button:
+        id: advanced
+        text: "Ad~v~anced..."
+        x: 16
+        y: (parent.height - 4).max(0)
+        width: 15
+        height: 2
+
+    Button:
+        id: abandon
+        text: "Cancel"
+        x: 33
+        y: (parent.height - 4).max(0)
+        width: 11
+        height: 2

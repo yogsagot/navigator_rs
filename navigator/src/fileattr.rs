@@ -493,7 +493,14 @@ pub fn time_text(mtime: Option<i64>) -> String {
 
 /// `time.mktime`: the stamp a local broken-down time names, normalised as
 /// C's is, or `None` where Python raises `OverflowError`.
-fn make_time(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> Option<i64> {
+pub(crate) fn make_time(
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+) -> Option<i64> {
     // SAFETY: `mktime` reads and normalises the `tm` it is given.
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();

@@ -575,7 +575,7 @@ async fn check_for_over(waker: &Waker, path: &Path, append: bool) -> Option<(boo
 }
 
 /// An error box saying `message`.
-async fn say(waker: &Waker, message: String) {
+pub(crate) async fn say(waker: &Waker, message: String) {
     tell(waker, "Error", message).await;
 }
 
@@ -594,7 +594,7 @@ async fn tell(waker: &Waker, title: &'static str, message: String) {
 
 /// A `title` box asking `prompt` with `buttons`; `no`, if given, the No
 /// button's caption.
-async fn ask(
+pub(crate) async fn ask(
     waker: &Waker,
     title: &'static str,
     prompt: String,
