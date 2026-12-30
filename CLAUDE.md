@@ -2036,6 +2036,14 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
   check before the right neighbour (past the line's end the cell is a blank, which has no arm) and the left move's
   `max(0)` (`go_column` clamps). The pty driver's `linedraw` mode draws a box, a double line across it, erases,
   undoes and switches off with ^Q^M in a new file.
+- Duplicate line (Python's `aee6d1293`): **F6 in the editor is DN's `cmDuplicateLine`** (nav's `DuplicateLine` "Dupe",
+  in the editor's own table; Editor > Misc > *Duplicate line*, so the edit window's key bar shows *F6 Dupe*).
+  `FileEditor::duplicate_line` puts the file's usual break and a copy of the line after the line's own text, one
+  undo group: the line keeps its ending, the cursor stays. Tests beyond Python's (mutations showed them uncaught): a
+  CR+LF line in an LF file keeping its ending while the copy takes LF, and the typing run ended. Equivalent mutants
+  left: the seal before it (a group begun with no merge never joins typing) and putting the cursor back (an
+  insertion after the line's text never moves it). The pty driver's `dupline` mode copies two lines, undoes one and
+  opens Editor > Misc.
 - Colour is split from structure: `navigator/styles/navigator.nss` holds the rules and defines no variable (it does not
   parse alone); `navigator/styles/themes/*.nss` define every variable and no rule, and one is always loaded after it
   (`load_scheme`). `build.rs` compiles every theme in that directory into `nav`, so adding one is dropping the file
@@ -2047,7 +2055,7 @@ Navigator ported from Python to Rust, to find out whether the port is feasible.
 
 ## Progress
 
-Last ported Python commit: `cb0bc8968` "Draw lines". (`aa4d80685` "GH tests fix" needed no code:
+Last ported Python commit: `aee6d1293` "Duplicate line". (`aa4d80685` "GH tests fix" needed no code:
 Python's `print_command` bound `shutil.which` as its default when defined, so a test's stand-in never reached it;
 Rust's takes `which` as an argument from `Spooler`, which reads `printing::hooks::SPOOLER`, and the print tests pass
 with no `lp` or `lpr` on the PATH.) (`6ac687f2b` "Skills" only moves
@@ -2061,7 +2069,7 @@ Edit, which the Rust tests already had but for the parser test's "the other thre
 design" only swaps the button's markers. `f4570ef00` "file listing colors" regenerated only `default.nss` (the
 departures, and the `LIVE` marks `d5a6dcc0b` added); `200d7778d` regenerated them all. `c4a5a686b` "Screenshot
 prompt" is skipped, as the other screenshot commits: it changes only the tool and its docs.
-Next: `aee6d1293` "Duplicate line". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
+Next: `57df4c995` "Upper/lower/capitalize for the word and the line". (`c9b684dc4` and `4007bd6e6`, docs and skills only, were skipped.)
 Taken early: the subshell half of Python's `dae43e3f3` "Tests fix" (bash 5.3's `bind -X` prints no colon after the
 key, so `__nav_keys` rewrites the colon form first), since CI's `ubuntu-latest` moved to 26.04 and its bash 5.3 failed
 `an_atuin_up_binding_is_recognised_and_run`; when that commit comes up, only the rest of it is left.

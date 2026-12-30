@@ -5843,3 +5843,40 @@ fn backspace_inside_a_tab_of_a_blank_line_is_the_plain_one() {
     let seen = text_editor(b"a\n\t\t\n", keys);
     assert_eq!(seen.text, b"a\n\t\n");
 }
+
+// -- F6: duplicate line -------------------------------------------------------
+
+#[test]
+fn f6_puts_a_copy_of_the_line_under_it_and_the_cursor_stays() {
+    let seen = text_editor(b"one\r\ntwo\r\n", vec![press("right"), press("f6")]);
+    assert_eq!(seen.text, b"one\r\none\r\ntwo\r\n");
+    assert_eq!(seen.cursor, (0, 1));
+}
+
+#[test]
+fn the_last_line_without_an_ending_is_copied_too_and_undo_takes_it_back() {
+    let seen = text_editor(b"a\nlast", vec![press("down"), press("f6")]);
+    assert_eq!(seen.text, b"a\nlast\nlast");
+    let seen = text_editor(
+        b"a\nlast",
+        vec![press("down"), press("f6"), with("backspace", false, true)],
+    );
+    assert_eq!(seen.text, b"a\nlast");
+}
+
+// Beyond Python's: what mutations showed uncaught.
+
+#[test]
+fn the_line_keeps_its_ending_and_the_copy_takes_the_files_usual_one() {
+    let seen = text_editor(b"a\r\nb\nc\n", vec![press("f6")]);
+    assert_eq!(seen.text, b"a\na\r\nb\nc\n");
+}
+
+#[test]
+fn f6_ends_the_typing_run_before_it() {
+    let seen = text_editor(
+        b"a\n",
+        vec![letter('x'), press("f6"), with("backspace", false, true)],
+    );
+    assert_eq!(seen.text, b"xa\n");
+}

@@ -106,6 +106,9 @@ commands! {
     DeleteWordLeft => "";
     /// `cmDelWordRight`: ^T.
     DeleteWordRight => "";
+    /// `cmDuplicateLine`: F6, Editor > Misc > *Duplicate line* -- a copy of
+    /// the cursor's line under it, the cursor staying put.
+    DuplicateLine => "Dupe";
     /// `cmDeleteLine`: ^Y.
     DeleteLine => "";
     /// `cmDeltoEOLN`: ^Q^Y.

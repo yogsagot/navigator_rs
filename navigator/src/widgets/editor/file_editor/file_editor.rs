@@ -55,14 +55,14 @@ use crate::fileattr::{DATE_FORMAT, TIME_FORMAT};
 use crate::widgets::editor::commands::{
     AsciiTable, BlockEnd, BlockRead, BlockStart, BlockWrite, BracketPair, CalcBlock,
     CapitalizeBlock, Clear, ClipboardCopy, ClipboardCut, ClipboardPaste, CopyBlock, DeleteBack,
-    DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, FCenter, FJustify, FLeft,
-    FRight, GotoLineNumber, GotoMarker, HideBlock, IndentBlock, InsertDate, InsertLine, InsertTime,
-    LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock, MoveBlockEnd, MoveBlockStart,
-    MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp, PlaceMarker, PrintBlock,
-    Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp, SortBlock, StartSearch,
-    SwitchBack, SwitchBlock, SwitchBrackets, SwitchDrawMode, SwitchIndent, SwitchInsert,
-    SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo, UnindentBlock, UpcaseBlock, WordLeft,
-    WordRight, movement_extend,
+    DeleteChar, DeleteLine, DeleteToEnd, DeleteWordLeft, DeleteWordRight, DuplicateLine, FCenter,
+    FJustify, FLeft, FRight, GotoLineNumber, GotoMarker, HideBlock, IndentBlock, InsertDate,
+    InsertLine, InsertTime, LineEnd, LineStart, LowcaseBlock, MarkLine, MarkWord, MoveBlock,
+    MoveBlockEnd, MoveBlockStart, MoveDown, MoveLeft, MoveRight, MoveUp, NewLine, PageDown, PageUp,
+    PlaceMarker, PrintBlock, Replace, ReverseSearch, ScreenBottom, ScreenTop, ScrollDown, ScrollUp,
+    SortBlock, StartSearch, SwitchBack, SwitchBlock, SwitchBrackets, SwitchDrawMode, SwitchIndent,
+    SwitchInsert, SwitchSave, SwitchWrap, TabKey, TextEnd, TextStart, Undo, UnindentBlock,
+    UpcaseBlock, WordLeft, WordRight, movement_extend,
 };
 use navml::datetime;
 use navml::widgets::dialog::dialog::Dialog;
@@ -2675,6 +2675,21 @@ impl FileEditor {
         self.go_column(line as i64, col as i64);
     }
 
+    /// `cmDuplicateLine`: `FileLines^.AtInsert(LastY+1, GetLine(LastY))`, one
+    /// undo step.  The copy is put after the line's own text, so the line
+    /// keeps its ending and the copy takes the file's usual break before it.
+    fn duplicate_line(&self) {
+        let (line, col) = (self.line.get_untracked(), self.col.get_untracked());
+        let text = self.current();
+        self.moved();
+        self.begin(None);
+        let mut inserted = self.buffer.borrow().document.newline.text();
+        inserted.extend(&text);
+        self.insert_at(Pos::new(line, text.len()), &inserted);
+        self.end();
+        self.go_column(line as i64, col as i64);
+    }
+
     /// `MakeTab`: blanks to the next stop, or over them in overwrite.
     fn tab_key(&self) {
         let col = self.col.get_untracked();
@@ -2978,6 +2993,8 @@ impl FileEditor {
             self.undo();
         } else if command.is::<SwitchBlock>() {
             self.switch_vertical_blocks();
+        } else if command.is::<DuplicateLine>() {
+            self.duplicate_line();
         } else if command.is::<SwitchDrawMode>() {
             // `cmSwitchDrawMode`: off, single, double, off; the pen lifted.
             self.draw_mode.update(|mode| (mode + 1) % 3);
@@ -3152,6 +3169,7 @@ impl Widget for FileEditor {
             ("alt+insert", binding(CalcBlock)),
             ("alt+g", binding(GotoLineNumber)),
             ("f4", binding(SwitchDrawMode)),
+            ("f6", binding(DuplicateLine)),
             ("ctrl+p", binding(AsciiTable)),
             ("alt+left", binding(BracketPair)),
             ("alt+right", binding(BracketPair)),
@@ -3268,6 +3286,7 @@ impl Widget for FileEditor {
             EventType::of::<SwitchSave>(),
             EventType::of::<SwitchBrackets>(),
             EventType::of::<SwitchDrawMode>(),
+            EventType::of::<DuplicateLine>(),
             EventType::of::<SwitchIndent>(),
             EventType::of::<SwitchBack>(),
             EventType::of::<SwitchWrap>(),
